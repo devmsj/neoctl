@@ -135,7 +135,8 @@ export interface QueryDependencies {
 }
 
 export interface TaskNotificationSource {
-  collectUnnotifiedCompletions(sessionDir?: string): { taskId: string; agentId: string; status: string; type: string; content: string; reportStatus?: string }[];
+  /** displaySource/description are display metadata only; they never enter the notification text the model reads. */
+  collectUnnotifiedCompletions(sessionDir?: string): { taskId: string; agentId: string; status: string; type: string; content: string; reportStatus?: string; displaySource?: string; description?: string }[];
   markNotified(taskId: string): void;
   /** Semantic progress of running subagents since the main agent last saw it (consumed on collection). */
   collectProgressUpdates?(sessionDir?: string): { taskId: string; agentId: string; content: string }[];
@@ -1203,6 +1204,8 @@ function collectTaskNotifications(source?: TaskNotificationSource, sessionDir?: 
       type: task.type,
       content: task.content,
       reportStatus: task.reportStatus,
+      displaySource: task.displaySource,
+      description: task.description,
     });
   });
   // Milestones/failures of still-running subagents: compact deltas, each delivered once.

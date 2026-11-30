@@ -17,6 +17,7 @@ import { DemoTools } from "./demo-tools.js";
 import { createTextMessage } from "../types/messages.js";
 import { imageResultMetadata, type ImageResultMetadata } from "./image-result-metadata.js";
 import { subagentHeader, subagentStatusFacts } from "./status-semantics.js";
+import { agentCommForNotification, agentCommForToolResult, agentCommForToolUse, agentPeerIndex, mergeAgentComm, resolveAgentComm, type AgentPeerIndex, type UiAgentComm } from "./agent-comm.js";
 import { handlePromptConfigRequest } from "./prompt-config-protocol.js";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import fs from "node:fs/promises";
@@ -329,6 +330,8 @@ interface UiLine {
   previewStyle?: "summary";
   summaryMaxLines?: number;
   presentationLevel?: "primary" | "process";
+  /** Main agent/subagent communication shown as such (never collapsed into tool groups). */
+  agentComm?: UiAgentComm;
   resources?: UiResource[];
   live?: boolean;
   collapsible?: boolean;
@@ -894,6 +897,8 @@ export function createTaskNotificationSource(taskStore: TaskStore): TaskNotifica
         type: task.type,
         content: task.result?.content ?? task.error ?? "",
         reportStatus: task.result?.status,
+        displaySource: task.result?.content ? task.result.displaySource : undefined,
+        description: task.description,
       }));
     },
     markNotified(taskId: string) {
@@ -1356,6 +1361,7 @@ export class WebRepl {
       execProcessManager: { subscribe: () => () => undefined, subscribeOutput: () => () => undefined, list: () => [], isBackgroundRunning: () => false },
     } as unknown as WebRuntime;
     const repl = new WebRepl(runtime);
+    repl.agentPeers = () => ({ index: this.agentPeers().index, self: this.agentTask(taskId)?.description });
     const lastUsage = task.result?.usage;
     if (lastUsage) repl.status = { ...repl.status, usage: lastUsage };
     // Attached mid-run: the transcript holds every durable message; replay the in-flight remainder
@@ -1400,7 +1406,7 @@ export class WebRepl {
       observedBackgroundTasks: owner ? this.runningTerminalTasks(owner.ownerId) : [],
       observedTerminalTaskHistory: owner ? this.terminalTaskHistoryFor(owner.ownerId, owner.sessionDir) : [],
       history: repl.historyPage,
-      lines: repl.lines.map(line => line.toolError ? { ...line, toolError: this.runtime.engine.redactDisplayValue?.(line.toolError) ?? line.toolError } : line),
+      lines: ((peers) => repl.lines.map(line => repl.displayLine(line, peers)))(lazyPeers(repl.agentPeers)),
       status: repl.timedStatus(),
       busy: running,
       runControl: { ...base.runControl, state: running ? "running" : "idle", canPause: false, canResume: false, reason: undefined, timer: undefined },
@@ -1496,7 +1502,7 @@ export class WebRepl {
     }
     return {
       history: this.historyPage,
-      lines: this.lines.map(line => line.toolError ? { ...line, toolError: this.runtime.engine.redactDisplayValue?.(line.toolError) ?? line.toolError } : line),
+      lines: ((peers) => this.lines.map(line => this.displayLine(line, peers)))(lazyPeers(this.agentPeers)),
       status: this.timedStatus(),
       busy: this.runControl().canResume ? false : this.busy,
       runControl: this.runControl(),
@@ -2723,6 +2729,7 @@ export class WebRepl {
         ...replacement,
         live: false,
         presentationLevel: mergePresentationLevel(replacement.presentationLevel, liveLine.presentationLevel),
+        agentComm: mergeAgentComm(replacement.agentComm, liveLine.agentComm),
         toolDisplay: mergeToolDisplays(replacement.toolDisplay, liveLine.toolDisplay),
         toolStream: { ...liveLine.toolStream, steps, message: liveLine.toolStream?.message },
       });
@@ -2863,7 +2870,10 @@ export class WebRepl {
       return;
     }
     if (event.type === "message") {
-      if (event.message.isMeta === true) return;
+      if (event.message.isMeta === true) {
+        renderTaskNotification(event.message, (line) => this.append(line));
+        return;
+      }
       let replacedStreamingContent = false;
       if (event.message.role === "assistant" && this.assistantLineId !== undefined) {
         const text = assistantText(event.message);
@@ -2896,13 +2906,13 @@ export class WebRepl {
           if (liveLineId === undefined) {
             const existing = this.lines.find((item) => item.toolUseId === toolUseId);
             if (existing) {
-              this.replaceLine(existing.id, { ...line, toolStream: existing.toolStream, presentationLevel: mergePresentationLevel(line.presentationLevel, existing.presentationLevel), toolDisplay: mergeToolDisplays(line.toolDisplay, existing.toolDisplay) });
+              this.replaceLine(existing.id, { ...line, toolStream: existing.toolStream, presentationLevel: mergePresentationLevel(line.presentationLevel, existing.presentationLevel), agentComm: mergeAgentComm(line.agentComm, existing.agentComm), toolDisplay: mergeToolDisplays(line.toolDisplay, existing.toolDisplay) });
               return existing.id;
             }
             return this.append(line);
           }
           const liveLine = this.lines.find((item) => item.id === liveLineId);
-          this.replaceLine(liveLineId, { ...line, toolStream: liveLine?.toolStream, presentationLevel: mergePresentationLevel(line.presentationLevel, liveLine?.presentationLevel), toolDisplay: mergeToolDisplays(line.toolDisplay, liveLine?.toolDisplay) });
+          this.replaceLine(liveLineId, { ...line, toolStream: liveLine?.toolStream, presentationLevel: mergePresentationLevel(line.presentationLevel, liveLine?.presentationLevel), agentComm: mergeAgentComm(line.agentComm, liveLine?.agentComm), toolDisplay: mergeToolDisplays(line.toolDisplay, liveLine?.toolDisplay) });
           this.liveToolLineIds.delete(toolUseId);
           return liveLineId;
         }, runtimeToolResultPresenter(this.runtime));
@@ -3233,9 +3243,17 @@ export class WebRepl {
     this.queueDeltaOperation(operation);
   }
 
+  /** Names subagents in communication lines; an observer repl uses the owner's tasks and names itself. */
+  agentPeers: () => AgentPeers = () => ({ index: agentPeerIndex(sessionAgentTasks(this.runtime)) });
+
+  /** A line as it leaves the process: redacted, with the other side of any agent communication named. */
+  displayLine<T extends { toolError?: string; agentComm?: UiAgentComm }>(line: T, peers: () => AgentPeers = lazyPeers(this.agentPeers)): T {
+    return redactDisplayLine(line, this.runtime.engine, peers);
+  }
+
   private queueDeltaOperation(operation: WebLineOperation): void {
-    if (operation.type === "line.append" && operation.line.toolError) operation = { ...operation, line: { ...operation.line, toolError: this.runtime.engine.redactDisplayValue?.(operation.line.toolError) ?? operation.line.toolError } };
-    if (operation.type === "line.patch" && operation.patch.toolError) operation = { ...operation, patch: { ...operation.patch, toolError: this.runtime.engine.redactDisplayValue?.(operation.patch.toolError) ?? operation.patch.toolError } };
+    if (operation.type === "line.append") operation = { ...operation, line: this.displayLine(operation.line) };
+    if (operation.type === "line.patch") operation = { ...operation, patch: this.displayLine(operation.patch) };
     this.pendingDeltaOperations.push(operation);
     this.scheduleDeltaFlush();
   }
@@ -3720,7 +3738,7 @@ function restoredHistoryLines(runtime: Pick<WebRuntime, "engine">, page?: import
     if (line.toolUseId && line.titleStatus && historyToolLineIndexes.has(line.toolUseId)) {
       const index = historyToolLineIndexes.get(line.toolUseId)!;
       const started = lines[index];
-      lines[index] = { ...line, activity: started.activity ? { ...started.activity, phase: line.titleStatus === "success" ? "completed" : "failed" } : undefined, presentationLevel: mergePresentationLevel(line.presentationLevel, started.presentationLevel), toolDisplay: mergeToolDisplays(line.toolDisplay, started.toolDisplay) };
+      lines[index] = { ...line, activity: started.activity ? { ...started.activity, phase: line.titleStatus === "success" ? "completed" : "failed" } : undefined, presentationLevel: mergePresentationLevel(line.presentationLevel, started.presentationLevel), agentComm: mergeAgentComm(line.agentComm, started.agentComm), toolDisplay: mergeToolDisplays(line.toolDisplay, started.toolDisplay) };
       return index + 1;
     }
     lines.push(line);
@@ -4242,7 +4260,7 @@ function formatReasoningSetting(reasoning: ReasoningConfig | null | undefined): 
 
 function renderMessage(message: Message, append: (line: Omit<UiLine, "id">) => number, activeAssistantId?: number, options: { includeToolUseBlocks?: boolean; includeThinkingBlocks?: boolean; presentToolResult?: UiToolResultPresenter } = {}): boolean {
   if (message.metadata?.syntheticToolUse === true) return false;
-  if (message.role === "progress" || message.isMeta) return false;
+  if (message.role === "progress" || message.isMeta) return renderTaskNotification(message, append);
   if (message.role === "assistant" && activeAssistantId !== undefined && message.blocks.some((block) => block.type === "text")) return true;
   const parentToolName = typeof message.metadata?.tool === "string" ? message.metadata.tool : undefined;
   const parentToolUseId = message.blocks.find((block) => block.type === "tool_result")?.toolUseId;
@@ -4273,6 +4291,34 @@ function renderMessage(message: Message, append: (line: Omit<UiLine, "id">) => n
     }
   }
   return rendered;
+}
+
+/**
+ * Display boundary: free text that may echo a runtime secret (tool errors, agent communication) is redacted
+ * before it leaves the process. Lines without such fields pass through untouched (no copy).
+ */
+function redactDisplayLine<T extends { toolError?: string; agentComm?: UiAgentComm }>(line: T, engine: { redactDisplayValue?: <V>(value: V) => V }, peers?: () => AgentPeers): T {
+  if (!line.toolError && !line.agentComm) return line;
+  const redact = engine.redactDisplayValue ? engine.redactDisplayValue.bind(engine) : <V,>(value: V) => value;
+  const named = line.agentComm && peers ? resolveAgentComm(line.agentComm, peers().index, peers().self) : line.agentComm;
+  return { ...line, ...(line.toolError ? { toolError: redact(line.toolError) } : {}), ...(named ? { agentComm: redact(named) } : {}) };
+}
+
+interface AgentPeers { index: AgentPeerIndex; self?: string }
+
+/** Builds the peer lookup at most once per display pass, and only when a communication line needs it. */
+function lazyPeers(build: () => AgentPeers): () => AgentPeers {
+  let value: AgentPeers | undefined;
+  return () => (value ??= build());
+}
+
+/** A background subagent's completion delivered to the main agent: shown as its final report, never as internal meta text. */
+function renderTaskNotification(message: Message, append: (line: Omit<UiLine, "id">) => number): boolean {
+  if (!message.metadata?.taskNotification) return false;
+  const agentComm = agentCommForNotification(message);
+  if (!agentComm) return false;
+  append({ kind: "meta", title: "子代理最终汇报", text: "", messageId: message.id, presentationLevel: "primary", agentComm });
+  return true;
 }
 
 function renderToolResultMessage(message: Message, append: (line: Omit<UiLine, "id">, toolUseId: string) => number, presentToolResult?: UiToolResultPresenter): boolean {
@@ -4450,12 +4496,14 @@ function formatToolUse(toolUse: ToolUseRequest): Omit<UiLine, "id"> {
   if (toolUse.name === "plan_update" && isWebPlanPayload(toolUse.input)) return { kind: "tool", activity, toolName: toolUse.name, toolPresentation, toolUseId: toolUse.id, title: toolPresentation.label, bodyTitle: webPlanBodyTitle(toolUse.input), text: serializeWebPlanPayload(toolUse.input), presentationLevel, collapsible: true };
   if (toolUse.name === "image_create") return { kind: "tool", activity, toolName: toolUse.name, toolPresentation, toolUseId: toolUse.id, title: toolPresentation.label, bodyTitle: "图片模型处理中", text: JSON.stringify(toolUse.input ?? {}, null, 2), format: "plain", previewStyle: "summary", presentationLevel: "primary", collapsible: true };
   const summary = summarizeToolUse(toolUse.name, toolUse.input);
-  return { kind: "tool", activity, toolName: toolUse.name, toolPresentation, toolUseId: toolUse.id, title: toolPresentation.label, bodyTitle: summary.bodyTitle, text: summary.text, toolDisplay: buildToolUseDisplay(toolUse.name, toolUse.input), previewStyle: "summary", presentationLevel, collapsible: true };
+  const agentComm = agentCommForToolUse(toolUse.name, toolUse.input);
+  return { kind: "tool", activity, toolName: toolUse.name, toolPresentation, toolUseId: toolUse.id, title: toolPresentation.label, bodyTitle: summary.bodyTitle, text: summary.text, toolDisplay: buildToolUseDisplay(toolUse.name, toolUse.input), previewStyle: "summary", presentationLevel: agentComm ? "primary" : presentationLevel, ...(agentComm ? { agentComm } : {}), collapsible: true };
 }
 
 function formatToolResultLine(toolName: string, output: unknown, ok: boolean, presentToolResult?: UiToolResultPresenter): Omit<UiLine, "id"> {
   // Hidden fallback reports in historical agent payloads must not enter line.text
   // even when the frontend suppresses the ordinary result preview.
+  const agentComm = agentCommForToolResult(toolName, output, ok);
   const authorized = sanitizeAgentToolPayload(toolName, output);
   if (toolName.startsWith("subagent_")) output = authorized.value;
   const presentation = normalizeToolResultPresentation(presentToolResult?.(toolName, output, ok));
@@ -4479,7 +4527,8 @@ function formatToolResultLine(toolName: string, output: unknown, ok: boolean, pr
     live: false,
     previewStyle: formatted.full ? undefined : "summary",
     summaryMaxLines: formatted.summaryMaxLines,
-    presentationLevel: presentation?.presentationLevel ?? toolPresentationLevel(toolName, output),
+    presentationLevel: agentComm ? "primary" : presentation?.presentationLevel ?? toolPresentationLevel(toolName, output),
+    ...(agentComm ? { agentComm } : {}),
     resources,
     collapsible: true,
   };

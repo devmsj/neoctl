@@ -33,6 +33,7 @@ import TerminalOutputReader from './TerminalOutputReader.vue'
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/vue-virtual'
 import ChromeIcon from './components/ChromeIcon.vue'
 import CompactionModelView from './components/CompactionModelView.vue'
+import AgentCommCard from './components/AgentCommCard.vue'
 import ReasoningSlider from './components/ReasoningSlider.vue'
 import LoadingRing from './components/LoadingRing.vue'
 import SessionQuickList from './components/SessionQuickList.vue'
@@ -852,7 +853,13 @@ function projectActivityObservation(line){return agentObservation(terminalObserv
 const observedActivityLine=computed(()=>projectActivityObservation(activityObserved.value))
 const pinnedActivityLine=computed(()=>projectActivityObservation(activityPinnedLine.value))
 const compactionObservation = computed(() => state.status?.phase === 'compacting' ? { id: `compaction:${state.session?.sessionId}`, kind: 'system', text: state.status.compactionText || '', live: true } : null)
-const showMainObservation=computed(()=>!compactionObservation.value && !!activityObserved.value && activityObserved.value.id!==activityPinned.value && hasUnansweredToolActivity(activityLines.value))
+// The automatic preview belongs to live work: a run in progress in this view (the main agent, or the subagent
+// being viewed), or a subagent call whose task is still running. A finished run shows none, even when its last
+// step was a tool (a subagent ends on its final report).
+function subagentLineRunning(line) {
+  return !!line?.toolName?.startsWith('subagent_') && runtimeTaskIndex.value.forLine(line).some(task => task.kind === 'agent' && ['running', 'pending'].includes(task.status))
+}
+const showMainObservation=computed(()=>(showTranscriptLoading.value || subagentLineRunning(activityObserved.value)) && !compactionObservation.value && !!activityObserved.value && activityObserved.value.id!==activityPinned.value && hasUnansweredToolActivity(activityLines.value))
 const visibleLines = computed(() => {
   if (state.sessionResumeLoading) return []
   const lines = activityLines.value
@@ -2902,6 +2909,40 @@ function isInlineRichToolLine(line) {
   return isPlanToolLine(line) || isImageCreateLine(line) || lineResources(line).length > 0
 }
 
+/** Main agent/subagent communication (assignment, message, directive, report): a folded row like any tool; expanding it shows the exchange. */
+function isAgentCommLine(line) {
+  return Boolean(line?.agentComm) && line.kind !== 'error'
+}
+
+/** A background subagent's completion (not a tool call): folded row, expanded per line on demand. */
+function isAgentCommNotice(line) {
+  return isAgentCommLine(line) && !line.toolName
+}
+const expandedCommNotices = reactive(new Set())
+function toggleCommNotice(event, line) {
+  resizeMessageFromInteraction(event, () => { if (!expandedCommNotices.delete(line.id)) expandedCommNotices.add(line.id) })
+}
+function commNoticePurpose(line) {
+  const peer = line.agentComm?.peer
+  return peer ? `子代理汇报：${peer}` : '子代理汇报'
+}
+function commNoticePhase(line) {
+  const status = line.agentComm?.status
+  return status === 'failed' ? 'failed' : ['killed', 'cancelled'].includes(status) ? 'interrupted' : 'completed'
+}
+
+const agentCommHtmlCache = new Map()
+/** Communication markdown, cached by text (bounded) so re-renders and virtual remounts never re-parse. */
+function renderAgentCommMarkdown(text) {
+  const key = String(text || '')
+  let html = agentCommHtmlCache.get(key)
+  if (html !== undefined) return html
+  html = sanitizeMarkdown(marked.parse(key))
+  if (agentCommHtmlCache.size >= 200) agentCommHtmlCache.delete(agentCommHtmlCache.keys().next().value)
+  agentCommHtmlCache.set(key, html)
+  return html
+}
+
 function isPromptUsageLine(line) {
   return line?.kind === 'meta' && String(line?.title || '') === '提示词用法'
 }
@@ -2965,7 +3006,7 @@ function isToolGroup(line) {
 }
 
 function isSystemNotice(line) {
-  return !!line && !isCompactionLine(line) && !line.toolName && !line.image && ['system', 'error', 'meta'].includes(line.kind) && !isPromptUsageLine(line)
+  return !!line && !isCompactionLine(line) && !line.agentComm && !line.toolName && !line.image && ['system', 'error', 'meta'].includes(line.kind) && !isPromptUsageLine(line)
 }
 
 function isPrimaryPresentationLine(line) {
@@ -3259,6 +3300,7 @@ function isImageCreatePendingReplacementLine(line) {
 
 function shouldHideLine(line) {
   if (isGeneratedImageLine(line) && !isImageCreateLine(line)) return true
+  if (isAgentCommLine(line)) return false
   if (line?.toolPresentation?.visibility === 'hidden' && line?.kind !== 'error') return true
   if (line?.kind !== 'user') return false
   const group = userMessageGroup(line)
@@ -4961,9 +5003,21 @@ function virtualMessageKey(line) {
   return String(line?.id ?? '')
 }
 
+/** Expanded communication height without a layout read: meta line per part plus text, within the 360px viewport. */
+function agentCommEstimatedHeight(line) {
+  if (!isAgentCommLine(line)) return 0
+  const part = (text) => {
+    if (!text) return 18
+    const value = String(text)
+    return 21 + Math.min(20, Math.ceil(value.length / 55) + (value.match(/\n/g)?.length || 0)) * 19
+  }
+  return Math.min(360, part(line.agentComm.text) + (line.agentComm.reply?.text ? 6 + part(line.agentComm.reply.text) : 0))
+}
+
 function estimateVirtualMessageSize(index) {
   const line = visibleLines.value[index]
   if(historyView.value==='rows' && isActivityLine(line)) return 26 + (line.id===activityLastId.value&&showMainObservation.value?activityObservationHeight.value:0) + (line.toolName==='image_create'?286:line.resources?.length?100:0)
+  if (historyView.value==='rows' && isAgentCommNotice(line)) return 26 + (expandedCommNotices.has(line.id) ? 20 + agentCommEstimatedHeight(line) : 0)
   if (!line) return MESSAGE_VIRTUAL_ESTIMATED_HEIGHT
   if (historyView.value==='rows' && line.kind==='thinking') return 26 + (line.id===activityLastId.value&&showMainObservation.value?activityObservationHeight.value:0)
   if (isToolGroup(line)) {
@@ -5267,6 +5321,12 @@ function createMobileSession() {
                 <div v-if="line.id===activityPinned" :ref="setActivityPinnedAnchor" class="tool-pinned-observation-anchor"></div>
                 <div v-if="line.id===activityLastId" :ref="setActivityAnchor" class="tool-observation-anchor"></div>
               </div>
+              <div v-else-if="historyView==='rows' && isAgentCommNotice(line)" class="tool-history-entry agent-comm-entry" :class="{'is-tool-group-start':!isActivityLine(visibleLines[virtualRow.index-1]) && visibleLines[virtualRow.index-1]?.kind!=='thinking'}">
+                <div class="tool-activity-entry" data-tool="subagent_report" :data-phase="commNoticePhase(line)">
+                  <button class="tool-activity-row" type="button" :aria-pressed="expandedCommNotices.has(line.id)" :aria-expanded="expandedCommNotices.has(line.id)" :data-tooltip="commNoticePurpose(line)" @click="toggleCommNotice($event, line)"><ToolActivityIcon name="subagent_report" :phase="commNoticePhase(line)" :paused="activityPaused"/><span class="activity-purpose">{{ commNoticePurpose(line) }}</span><svg v-if="expandedCommNotices.has(line.id)" class="activity-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3h8l-1 7 4 4v2H5v-2l4-4zM12 16v6"/></svg></button>
+                </div>
+                <section v-if="expandedCommNotices.has(line.id)" class="tool-observation is-pinned is-rich is-comm" aria-label="活动内容"><div class="tool-observation-viewport" tabindex="0"><AgentCommCard :comm="line.agentComm" :render="renderAgentCommMarkdown" :open-agent="observeAgent" :clamp="false" /></div></section>
+              </div>
               <div v-else-if="historyView==='rows' && line.kind==='thinking'" class="thinking-history-entry">
                 <button type="button" class="tool-activity-row thinking-activity-row" :aria-pressed="activityPinned===line.id" @click="toggleActivityObservation(line)"><ToolActivityIcon class="reasoning-icon" name="thinking" :phase="line.live?'running':'completed'" :paused="activityPaused"/><span class="activity-purpose">思考</span><svg v-if="activityPinned===line.id" class="activity-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3h8l-1 7 4 4v2H5v-2l4-4zM12 16v6"/></svg></button>
                 <div v-if="line.id===activityPinned" :ref="setActivityPinnedAnchor" class="tool-pinned-observation-anchor"></div>
@@ -5506,7 +5566,7 @@ function createMobileSession() {
               </div></div></Transition>
             </Teleport>
             <Teleport v-if="historyView==='rows' && activityPinnedAnchor" :to="activityPinnedAnchor">
-              <ToolObservation @height="measureObservationRow(activityPinnedAnchor)" :render-text="renderLine" v-if="pinnedActivityLine" variant="pinned" :line="pinnedActivityLine" :terminal-revision="terminalOutputRevisions.get(pinnedActivityLine?.observation?.session_id || pinnedActivityLine?.activity?.input?.session_id)||0" :owner-session-id="viewTerminalOwnerId" :images="observationImages(activityPinnedLine)" :paused="activityPaused" />
+              <ToolObservation @height="measureObservationRow(activityPinnedAnchor)" :render-text="renderLine" v-if="pinnedActivityLine" variant="pinned" :line="pinnedActivityLine" :terminal-revision="terminalOutputRevisions.get(pinnedActivityLine?.observation?.session_id || pinnedActivityLine?.activity?.input?.session_id)||0" :owner-session-id="viewTerminalOwnerId" :images="observationImages(activityPinnedLine)" :paused="activityPaused" :comm-render="renderAgentCommMarkdown" :comm-open="observeAgent" @details="openToolDetail" />
             </Teleport>
             <ToolObservation v-if="compactionObservation" class="compaction-observation" variant="main" :line="compactionObservation" :owner-session-id="state.session?.sessionId" :paused="activityPaused" />
             <!-- One persistent status row: the run state on the left changes while streaming, the agent switch on the right stays mounted. -->

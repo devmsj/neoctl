@@ -81,6 +81,9 @@ export interface TaskNotificationPayload {
   content: string;
   /** Final report completeness ("completed" | "incomplete"); a completed task can carry an incomplete report. */
   reportStatus?: string;
+  /** Provenance of content (display authorization) and the task description; metadata only, not model text. */
+  displaySource?: string;
+  description?: string;
 }
 
 export function createTaskNotificationMessage(payload: TaskNotificationPayload): Message {
@@ -100,6 +103,8 @@ export function createTaskNotificationMessage(payload: TaskNotificationPayload):
         status: payload.status,
         type: payload.type,
         ...(payload.reportStatus ? { reportStatus: payload.reportStatus } : {}),
+        ...(payload.displaySource ? { displaySource: payload.displaySource } : {}),
+        ...(payload.description ? { description: payload.description } : {}),
       },
     },
   };

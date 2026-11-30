@@ -2,13 +2,16 @@
 import { computed, nextTick, onMounted, onUpdated, onBeforeUnmount, ref, watch } from 'vue'
 import { activityContent, activityPhase, terminalPhase } from '../tool-activity.mjs'
 import ActivityPlan from './ActivityPlan.vue'
+import AgentCommCard from './AgentCommCard.vue'
 import TerminalOutputReader from '../TerminalOutputReader.vue'
 import TerminalText from './TerminalText.vue'
 import ToolActivityIcon from './ToolActivityIcon.vue'
 import { createObservationIdle } from '../observation-idle.mjs'
 import { appUrl } from '../app-url.mjs'
-const props=defineProps({renderText:Function,line:Object,images:{type:Array,default:()=>[]},paused:Boolean,ownerSessionId:String,terminalRevision:Number,variant:{type:String,default:'main'}})
-const emit=defineEmits(['height'])
+const props=defineProps({renderText:Function,line:Object,images:{type:Array,default:()=>[]},paused:Boolean,ownerSessionId:String,terminalRevision:Number,variant:{type:String,default:'main'},commRender:Function,commOpen:Function})
+const emit=defineEmits(['height','details'])
+// An expanded main agent/subagent exchange shows the communication itself (who, what, status), not tool output.
+const comm=computed(()=>props.variant==='pinned'&&props.commRender&&props.line?.agentComm&&props.line.kind!=='error'?props.line.agentComm:null)
 const idleHidden=ref(false)
 const root=ref(null)
 let sizeObserver, lastReportedHeight = -1
@@ -29,7 +32,7 @@ function manualScroll(){if(props.variant==='pinned'){manual=true;cancel()}}
 function manualKey(event){if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(event.key))manualScroll()}
 function cancel(){scrollGeneration++;cancelAnimationFrame(frame);frame=0}
 const idle=createObservationIdle({
- atBottom:()=>{const el=viewport.value;return !!el && !props.paused && el.scrollHeight-el.clientHeight-el.scrollTop<=2},
+ atBottom:()=>{if(comm.value)return false;const el=viewport.value;return !!el && !props.paused && el.scrollHeight-el.clientHeight-el.scrollTop<=2},
  onHidden:value=>{idleHidden.value=value;nextTick(reportHeight)},
 })
 let contentObserver
@@ -38,20 +41,27 @@ onMounted(()=>{
  if(viewport.value)contentObserver.observe(viewport.value,{childList:true,subtree:true,characterData:true})
  idle.check()
 })
-watch(()=>[props.line?.id,content.value,phase.value,props.terminalRevision,props.images,props.paused],()=>{idle.changed();nextTick(idle.check)},{flush:'post'})
+// What is actually shown, by value. Snapshots, re-projections and parent re-renders hand over new but equal
+// objects (and a fresh images array); comparing identities made an idle-hidden preview reappear for nothing.
+const listKey=list=>Array.isArray(list)?`${list.length}:${JSON.stringify(list.at(-1)??null)}`:''
+const contentKey=computed(()=>{const c=content.value;return [c.mode,c.text??'',c.command??'',c.draft?1:0,c.mode==='plan'?JSON.stringify(c.items??null):'',listKey(c.entries),listKey(c.matches),listKey(c.results),listKey(c.tasks)].join('\u0000')})
+const imagesKey=computed(()=>props.images.map(i=>i.imageId||i.previewUrl).join(','))
+watch(()=>[props.line?.id,contentKey.value,phase.value,props.terminalRevision,imagesKey.value,props.paused].join('\u0001'),()=>{idle.changed();nextTick(idle.check)},{flush:'post'})
 onBeforeUnmount(()=>{idle.dispose();contentObserver?.disconnect()})
-watch(()=>[props.line?.id,content.value.mode,content.value.text,content.value.items,props.images.map(i=>i.imageId||i.previewUrl).join(','),props.paused],async(values,old)=>{
+watch(()=>[props.line?.id,contentKey.value,imagesKey.value,props.paused],async(values,old)=>{
+ if(old&&values.every((value,i)=>value===old[i]))return
  cancel();const generation=scrollGeneration;if(values[0]!==old?.[0])manual=false
  await nextTick();const el=viewport.value;if(generation!==scrollGeneration||!el||manual||props.paused)return
  if(content.value.mode==='read'&&!matchMedia('(prefers-reduced-motion: reduce)').matches){const start=performance.now();el.scrollTop=0;const scroll=now=>{el.scrollTop=(el.scrollHeight-el.clientHeight)*Math.min(1,(now-start)/1800);if(now-start<1800)frame=requestAnimationFrame(scroll);else idle.check()};frame=requestAnimationFrame(scroll)}
- else if(!['plan'].includes(content.value.mode))el.scrollTop=el.scrollHeight
+ else if(!['plan'].includes(content.value.mode)&&!comm.value)el.scrollTop=el.scrollHeight
  idle.check()
 },{immediate:true})
 onBeforeUnmount(cancel)
 </script>
-<template><Transition name="observation-idle" @after-leave="reportHeight" @after-enter="reportHeight"><section v-show="!idleHidden" ref="root" class="tool-observation" :class="[ 'is-'+variant, {'is-rich':content.mode==='plan'||images.length,'is-paused':paused}]" :inert="variant==='main'" :data-phase="phase" :aria-label="content.draft?'生成草稿':'活动内容'">
+<template><Transition name="observation-idle" @after-leave="reportHeight" @after-enter="reportHeight"><section v-show="!idleHidden" ref="root" class="tool-observation" :class="[ 'is-'+variant, {'is-rich':content.mode==='plan'||images.length||comm,'is-comm':comm,'is-paused':paused}]" :inert="variant==='main'" :data-phase="phase" :aria-label="content.draft?'生成草稿':'活动内容'">
 <div ref="viewport" class="tool-observation-viewport" :tabindex="variant==='pinned'?0:undefined" @scroll="idle.check" @load.capture="idle.changed" @wheel="manualScroll" @touchstart="manualScroll" @keydown="manualKey" @observation-output="followOutput">
-<div v-if="content.mode==='thinking' && renderText" class="observation-thinking" v-html="renderText(line)"></div>
+<AgentCommCard v-if="comm" :comm="comm" :live="line.live===true" :render="commRender" :open-agent="commOpen" :clamp="false" :has-detail="Boolean(line.toolUseId)" @detail="emit('details',line)"/>
+<div v-else-if="content.mode==='thinking' && renderText" class="observation-thinking" v-html="renderText(line)"></div>
 <ActivityPlan v-else-if="content.mode==='plan'" :items="content.items"/>
 <div v-else-if="content.mode==='entries'" class="observation-list"><div v-for="(entry,i) in content.entries" :key="i"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path v-if="entry.type==='directory'" d="M3 7V4h7l3 3h8v13H3z"/><path v-else d="M6 3h8l4 4v14H6zM14 3v5h4"/></svg><span>{{entry.name||entry.path}}</span></div></div>
 <div v-else-if="content.mode==='matches'" class="observation-matches"><section v-for="(match,i) in content.matches" :key="i"><small>{{match.file}}:{{match.line}}</small><pre>{{match.text}}</pre></section></div>
