@@ -117,6 +117,46 @@
   background: var(--chrome-surface) !important; color: var(--chrome-text) !important;
   font-size: calc(12px * var(--appearance-ui-scale, 1)); line-height: 1.8; tab-size: 2; box-shadow: none !important;
 }
+/* Compaction model view: same surfaces, lines, radius and accent as the other context dialogs. */
+:root[data-theme] .compaction-model-view > .compaction-detail-stats + * { margin-top: 4px; }
+:root[data-theme] .compaction-sequence > .compaction-model-section + .compaction-model-section { border-top-color: var(--chrome-line-soft); }
+:root[data-theme] :is(.compaction-user-index, .compaction-user-head time, .compaction-image-label, .compaction-model-state) { color: var(--chrome-faint); }
+:root[data-theme] .compaction-model-state.error { color: var(--chrome-danger); }
+:root[data-theme] :is(.compaction-step, .compaction-tag.pending, .compaction-delivery.pixels) { background: var(--chrome-accent-soft) !important; color: var(--chrome-accent) !important; }
+:root[data-theme] .compaction-step { border-radius: var(--appearance-radius, 5px); }
+:root[data-theme] :is(.compaction-image figcaption code, .compaction-raw-toggle[aria-pressed='true'], .compaction-inline-button) { color: var(--chrome-accent); }
+:root[data-theme] .compaction-user-card {
+  border: var(--appearance-border-width, 1px) solid var(--chrome-line-soft) !important; border-radius: var(--appearance-radius, 6px) !important;
+  background: var(--chrome-surface) !important; box-shadow: none !important;
+}
+:root[data-theme] .compaction-user-card.pending { border-color: color-mix(in srgb, var(--chrome-accent) 38%, var(--chrome-line-soft)) !important; box-shadow: inset 2px 0 0 var(--chrome-accent) !important; }
+:root[data-theme] .compaction-user-text { color: var(--chrome-text); }
+:root[data-theme] :is(.compaction-tag, .compaction-delivery) { border-color: var(--chrome-line-soft); border-radius: var(--appearance-radius, 4px); color: var(--chrome-muted); }
+:root[data-theme] :is(.compaction-tag.truncated, .compaction-tag.warn) { color: var(--amber, var(--chrome-muted)); }
+:root[data-theme] .compaction-tag.warn { border-color: color-mix(in srgb, var(--amber, var(--chrome-muted)) 45%, transparent); }
+/* Dark surfaces: line-soft is nearly the dialog color, so cards/tags/dividers use the regular line. */
+:root[data-theme='dark'] :is(.compaction-user-card, .compaction-tag, .compaction-delivery, .compaction-image-thumb) { border-color: var(--chrome-line, var(--chrome-line-soft)) !important; }
+:root[data-theme='dark'] :is(.compaction-load-earlier, .compaction-sequence > .compaction-model-section + .compaction-model-section) { border-color: var(--chrome-line, var(--chrome-line-soft)) !important; }
+:root[data-theme='dark'] .compaction-user-card { background: color-mix(in srgb, var(--chrome-panel) 55%, var(--chrome-surface)) !important; }
+/* Inline text action: opt out of the 44px dialog-button chrome. */
+:root[data-theme] [role='dialog'] .compaction-raw-toggle {
+  min-height: 26px; height: 26px; padding: 0 8px; border-color: transparent !important; border-radius: var(--appearance-radius, 5px) !important;
+  background: transparent !important; color: var(--chrome-muted); box-shadow: none !important;
+}
+:root[data-theme] [role='dialog'] .compaction-raw-toggle:hover { background: var(--chrome-hover) !important; color: var(--chrome-text); }
+:root[data-theme] [role='dialog'] .compaction-raw-toggle[aria-pressed='true'] { color: var(--chrome-accent); }
+:root[data-theme] [role='dialog'] .compaction-load-earlier { min-height: 36px; }
+:root[data-theme] .compaction-load-earlier {
+  border: var(--appearance-border-width, 1px) dashed var(--chrome-line-soft) !important; border-radius: var(--appearance-radius, 6px) !important;
+  background: transparent !important; color: var(--chrome-muted); box-shadow: none !important;
+}
+:root[data-theme] .compaction-load-earlier:hover:not(:disabled) { border-color: var(--chrome-accent) !important; background: var(--chrome-hover) !important; color: var(--chrome-accent); }
+:root[data-theme] .compaction-image-thumb {
+  border: var(--appearance-border-width, 1px) solid var(--chrome-line-soft) !important; border-radius: var(--appearance-radius, 6px) !important;
+  background: var(--chrome-panel) !important; color: var(--chrome-faint); box-shadow: none !important;
+}
+:root[data-theme] .compaction-image-thumb:hover:not(:disabled) { border-color: var(--chrome-accent) !important; }
+:root[data-theme] :is(.compaction-raw-toggle, .compaction-load-earlier, .compaction-image-thumb):focus-visible { outline: 2px solid var(--chrome-accent); outline-offset: 2px; }
 :root[data-theme] .runtime-plugin-list { gap: 0; }
 :root[data-theme] .runtime-plugin-row { min-height: 64px; gap: 16px; padding: 8px 0; border-width: 0 0 var(--appearance-border-width, 1px) !important; border-radius: 0 !important; box-shadow: none !important; }
 :root[data-theme] .runtime-plugin-row:last-child { border-bottom: 0 !important; }
@@ -132,6 +172,8 @@
   :root[data-theme] .runtime-context-bar button { min-height: 36px; padding-inline: 7px; }
   :root[data-theme] .compaction-context-actions { gap: 8px; }
   :root[data-theme] .compaction-detail-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  :root[data-theme] .compaction-image { width: calc(50% - 5px); }
+  :root[data-theme] .compaction-user-card { padding: 9px 10px 10px; }
   :root[data-theme] :is(.runtime-context-modal-content, .runtime-context-detail-content) { padding: 14px; }
 }
 @media (prefers-reduced-motion: reduce) {

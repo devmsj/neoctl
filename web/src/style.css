@@ -1438,6 +1438,76 @@ dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-s
 .compaction-detail-stats dt { color: var(--muted); font-size: calc(10px * var(--appearance-ui-scale, 1)); }
 .compaction-detail-stats dd { overflow: visible; color: var(--text); font-family: var(--appearance-code-font, var(--mono)); font-size: calc(12px * var(--appearance-ui-scale, 1)); text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
 .compaction-detail-content pre { max-height: 330px; }
+/* Model-visible window of one compaction (loaded on demand inside the compaction dialog). */
+.compaction-model-view { min-width: 0; display: grid; align-content: start; }
+.compaction-sequence { margin: 0; padding: 0; display: grid; list-style: none; }
+.compaction-model-section { min-width: 0; display: grid; gap: 10px; margin-top: 18px; }
+.compaction-sequence > .compaction-model-section + .compaction-model-section { padding-top: 16px; border-top: var(--appearance-border-width, 1px) solid var(--line-soft); }
+.compaction-model-section-head { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.runtime-context-detail-content .compaction-model-section-head h3 { margin: 0; display: inline-flex; align-items: center; gap: 8px; }
+.compaction-facts { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.runtime-context-detail-content pre.compaction-notice { margin: 0; max-height: 160px; white-space: pre-wrap; }
+.compaction-step {
+  width: 18px; height: 18px; display: inline-grid; place-items: center;
+  background: var(--purple-soft); color: var(--purple);
+  font-family: var(--appearance-code-font, var(--mono)); font-size: calc(10px * var(--appearance-ui-scale, 1)); letter-spacing: 0;
+}
+.compaction-model-state { padding: 18px 12px; color: var(--faint); font-size: calc(12px * var(--appearance-ui-scale, 1)); text-align: center; }
+.compaction-model-state.error { color: var(--red); }
+.compaction-inline-button { margin-left: 8px; padding: 0; border: 0; background: transparent; color: var(--purple); font: inherit; text-decoration: underline; cursor: pointer; }
+.compaction-load-earlier {
+  min-height: 34px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: var(--appearance-border-width, 1px) dashed var(--line); background: transparent; color: var(--muted);
+  font-size: calc(11.5px * var(--appearance-ui-scale, 1)); cursor: pointer;
+}
+.compaction-load-earlier .chrome-icon { transform: rotate(-90deg); }
+.compaction-load-earlier:hover:not(:disabled) { border-color: var(--purple); color: var(--purple); }
+.compaction-load-earlier:disabled { cursor: progress; opacity: .7; }
+.compaction-user-list { margin: 0; padding: 0; display: grid; gap: 8px; list-style: none; }
+.compaction-user-card {
+  min-width: 0; display: grid; gap: 8px; padding: 10px 12px 12px;
+  border: var(--appearance-border-width, 1px) solid var(--line-soft); background: var(--surface);
+}
+.compaction-user-card.pending { border-color: color-mix(in srgb, var(--purple) 32%, var(--line-soft)); box-shadow: inset 2px 0 0 var(--purple); }
+.compaction-user-head { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: calc(11px * var(--appearance-ui-scale, 1)); }
+.compaction-user-index { color: var(--faint); font-family: var(--appearance-code-font, var(--mono)); }
+.compaction-user-head time { color: var(--faint); }
+.compaction-tag {
+  height: 20px; display: inline-flex; align-items: center; padding: 0 7px;
+  border: var(--appearance-border-width, 1px) solid var(--line-soft); color: var(--muted);
+  font-size: calc(10.5px * var(--appearance-ui-scale, 1)); white-space: nowrap;
+}
+.compaction-tag.pending { border-color: transparent; background: var(--purple-soft); color: var(--purple); }
+.compaction-tag.truncated { border-style: dashed; color: var(--amber); }
+.compaction-tag.warn { border-color: color-mix(in srgb, var(--amber) 45%, transparent); color: var(--amber); }
+.compaction-raw-toggle {
+  margin-left: auto; height: 24px; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px;
+  border: var(--appearance-border-width, 1px) solid transparent; background: transparent; color: var(--muted);
+  font-size: calc(11px * var(--appearance-ui-scale, 1)); cursor: pointer;
+}
+.compaction-raw-toggle:hover { border-color: var(--line-soft); color: var(--text); }
+.compaction-raw-toggle[aria-pressed='true'] { color: var(--purple); }
+.compaction-user-body { min-width: 0; display: grid; gap: 10px; }
+.compaction-user-text {
+  margin: 0; max-height: 240px; overflow: auto; color: var(--text);
+  font-size: calc(12.5px * var(--appearance-ui-scale, 1)); line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.runtime-context-detail-content pre.compaction-user-raw { max-height: 320px; }
+.runtime-context-detail-content pre.compaction-checkpoint { max-height: 420px; }
+.compaction-image-row { display: flex; flex-wrap: wrap; gap: 10px; }
+.compaction-image { width: 168px; margin: 0; display: grid; align-content: start; gap: 6px; }
+.compaction-image-thumb {
+  width: 100%; aspect-ratio: 16 / 10; display: grid; place-items: center; padding: 0; overflow: hidden;
+  border: var(--appearance-border-width, 1px) solid var(--line-soft); background: var(--panel-soft); color: var(--faint); cursor: zoom-in;
+}
+.compaction-image-thumb:disabled { cursor: default; }
+.compaction-image-thumb:hover:not(:disabled) { border-color: var(--purple); }
+.compaction-image-thumb img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.compaction-image figcaption { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: calc(10.5px * var(--appearance-ui-scale, 1)); line-height: 1.5; }
+.compaction-image figcaption code { color: var(--purple); font-family: var(--appearance-code-font, var(--mono)); font-size: calc(11px * var(--appearance-ui-scale, 1)); font-weight: 700; }
+.compaction-image-label { color: var(--faint); }
+.compaction-delivery { padding: 0 6px; border: var(--appearance-border-width, 1px) dashed var(--line-soft); color: var(--muted); white-space: nowrap; }
+.compaction-delivery.pixels { border-style: solid; border-color: transparent; background: var(--purple-soft); color: var(--purple); }
 .message {
   display: grid;
   grid-template-columns: 24px minmax(0, 1fr);

@@ -32,6 +32,7 @@ import { renderMath } from './math-markdown.mjs'
 import TerminalOutputReader from './TerminalOutputReader.vue'
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/vue-virtual'
 import ChromeIcon from './components/ChromeIcon.vue'
+import CompactionModelView from './components/CompactionModelView.vue'
 import ReasoningSlider from './components/ReasoningSlider.vue'
 import LoadingRing from './components/LoadingRing.vue'
 import SessionQuickList from './components/SessionQuickList.vue'
@@ -2930,6 +2931,22 @@ function openCompactionDetail(line) {
   focusContextDialog('.compaction-detail-modal')
   state.compactionDetailLineId = line.id
   document.body.classList.add('runtime-context-open')
+}
+
+/** One page of the model-visible window of the open compaction line; loaded only when the dialog is open. */
+async function fetchCompactionDetailPage(before, limit) {
+  const compaction = compactionDetailLine.value?.compaction
+  const url = new URL(runtimeUrl('/api/compaction-detail'), location.href)
+  url.searchParams.set('sessionId', String(state.session?.sessionId || runtimeSessionId || ''))
+  url.searchParams.set('offset', String(compaction?.transcriptOffset ?? -1))
+  if (limit) url.searchParams.set('limit', String(limit))
+  if (before !== undefined) url.searchParams.set('before', String(before))
+  // Observed subagent lines locate records in the child transcript.
+  if (agentView.taskId) url.searchParams.set('observe', agentView.taskId)
+  const res = await appFetch(url.pathname + url.search)
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok || body?.error || !body?.users) throw new Error(body?.error || '压缩记录加载失败')
+  return body
 }
 
 function closeCompactionDetail() {
@@ -6103,16 +6120,15 @@ function createMobileSession() {
           <button type="button" aria-label="关闭" @click="closeCompactionDetail"><ChromeIcon name="close" /></button>
         </header>
         <div class="runtime-context-detail-content compaction-detail-content">
-          <dl class="compaction-detail-stats">
-            <div><dt>压缩方式</dt><dd :title="compactionDetailLine.compaction.fallbackReason || undefined">{{ compactionModeText(compactionDetailLine) }}</dd></div>
-            <div><dt>发生时间</dt><dd>{{ formatSessionTime(compactionDetailLine.compaction.createdAt) }}</dd></div>
-            <div><dt>新窗口消息</dt><dd>{{ compactionDetailLine.compaction.newWindowMessages }}</dd></div>
-            <div><dt>保留用户消息</dt><dd>{{ compactionDetailLine.compaction.preservedUserMessages }}</dd></div>
-            <div><dt>释放字符</dt><dd>{{ compactNumber(compactionDetailLine.compaction.charsFreed) }}</dd></div>
-            <div><dt>图片引用</dt><dd>{{ compactionDetailLine.compaction.imageCount || 0 }}</dd></div>
-          </dl>
-          <h3>续接上下文</h3>
-          <pre tabindex="0" aria-label="续接上下文">{{ compactionDetailLine.compaction.continuationState || compactionDetailLine.compaction.summary || '未提供续接上下文' }}</pre>
+          <CompactionModelView
+            :compaction="compactionDetailLine.compaction"
+            :fetch-page="fetchCompactionDetailPage"
+            :image-url="scopedImageUrl"
+            :format-time="formatSessionTime"
+            :compact-number="compactNumber"
+            :mode-text="compactionModeText(compactionDetailLine)"
+            @preview="openImagePreview"
+          />
         </div>
       </section>
     </div>

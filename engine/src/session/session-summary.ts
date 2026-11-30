@@ -31,14 +31,23 @@ function stamp(stat: Stats): string {
   return [stat.dev, stat.ino, stat.birthtimeMs, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
 }
 function identity(stat: Stats): string { return [process.platform === "win32" ? 0 : stat.dev, stat.ino, stat.birthtimeMs].join(":"); }
-function keyFor(file: string, agentId?: string): string { return JSON.stringify([file, agentId ?? null]); }
+/** Every agent id ever used in a key (a handful): lets forget build exact keys instead of scanning all keys. */
+const knownAgents = new Set<string | null>();
+function keyFor(file: string, agentId?: string): string { knownAgents.add(agentId ?? null); return JSON.stringify([file, agentId ?? null]); }
 function rootOf(file: string): string { return path.dirname(path.dirname(file)); }
 const emptyScan = (): ScanState => ({ offset: 0, lines: 0, state: { entryCount: 0, messages: 0, contentReplacements: 0 } });
 
+/**
+ * Called for every session folder without a transcript on each list (hundreds per call), so it must be O(agents),
+ * never a scan of all cached keys: exact keys are rebuilt from the few agent ids that ever appeared in a key.
+ */
 export function forgetTranscriptSummary(file: string): void {
-  for (const key of cache.keys()) if (JSON.parse(key)[0] === file) cache.delete(key);
   const index = loadedIndexes.get(rootOf(file));
-  if (index) for (const key of index.keys()) if (JSON.parse(key)[0] === file) { index.delete(key); scheduleIndexSave(rootOf(file)); }
+  for (const agentId of knownAgents) {
+    const key = JSON.stringify([file, agentId]);
+    cache.delete(key);
+    if (index?.delete(key)) scheduleIndexSave(rootOf(file));
+  }
 }
 
 export async function readTranscriptSummary(file: string, stat: Stats, agentId?: string): Promise<TranscriptSummary> {
@@ -113,7 +122,14 @@ function indexFor(root: string): Promise<Map<string, IndexEntry>> {
       .catch(() => [])
       .then(entries => {
         const map = new Map<string, IndexEntry>();
-        for (const [key, value] of entries as [string, IndexEntry][]) if (isIndexEntry(value)) map.set(key, value);
+        for (const [key, value] of entries as [string, IndexEntry][]) {
+          if (!isIndexEntry(value)) continue;
+          let agentId: unknown;
+          try { agentId = (JSON.parse(key) as unknown[])[1]; } catch { continue; }
+          if (agentId !== null && typeof agentId !== "string") continue;
+          knownAgents.add(agentId);
+          map.set(key, value);
+        }
         loadedIndexes.set(root, map);
         return map;
       });

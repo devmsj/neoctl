@@ -238,7 +238,8 @@ export class SessionStore {
         const index = cursor++;
         const sessionId = normalizeRequestedSessionId(directories[index]!.name)!;
         const sessionDir = path.join(root, sessionId);
-        checkSessionPaths(sessionDir);
+        // No per-folder synchronous checkSessionPaths: the root was checked above, a Dirent directory is never a
+        // symlink/junction, and the transcript gets the same file/link/nlink checks from the lstat below.
         const transcriptPath = path.join(sessionDir, "transcript.jsonl");
         const stat = await fsp.lstat(transcriptPath).catch(() => undefined);
         if (!stat) { forgetTranscriptSummary(transcriptPath); continue; }

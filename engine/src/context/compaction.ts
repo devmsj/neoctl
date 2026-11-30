@@ -78,8 +78,16 @@ export interface Compactor {
 export const CLEARED_TOOL_RESULT_CONTENT = "[Old tool result content cleared]";
 const COMPACT_USER_MESSAGE_MAX_TOKENS = 20_000;
 const COMPACT_SINGLE_USER_MAX_TOKENS = 2_000;
-const HISTORICAL_USER_PREFIX = "Historical user message, not a new request. It may be completed or superseded. Use the checkpoint and later user messages to determine what remains; retain still-valid constraints, but do not restart work merely because it is quoted here.\n<historical_user_message>";
-const HISTORICAL_USER_SUFFIX = "</historical_user_message>";
+/** Stated once, before the oldest preserved historical user message (not repeated per message: it counts against the preservation budget). */
+export const HISTORICAL_USER_NOTICE = "Text inside historical_user_message tags is an earlier user message preserved across context compaction, not a new request. It may be completed or superseded. Use the checkpoint and later user messages to determine what remains; retain still-valid constraints, but do not restart work merely because it is quoted.";
+export const HISTORICAL_USER_OPEN = "<historical_user_message>";
+export const HISTORICAL_USER_SUFFIX = "</historical_user_message>";
+/** Legacy per-message wrapper written by earlier versions; still recognised when unwrapping persisted windows. */
+export const HISTORICAL_USER_PREFIX = "Historical user message, not a new request. It may be completed or superseded. Use the checkpoint and later user messages to determine what remains; retain still-valid constraints, but do not restart work merely because it is quoted here.\n<historical_user_message>";
+/** Wrapper/notice blocks owned by compaction (never user text). */
+export function isHistoricalWrapperText(text: string): boolean {
+  return text === HISTORICAL_USER_OPEN || text === HISTORICAL_USER_SUFFIX || text === HISTORICAL_USER_NOTICE || text === HISTORICAL_USER_PREFIX;
+}
 
 export class DeterministicCompactor implements Compactor {
   async compact(messages: readonly Message[], options: ContextBudgetOptions = {}): Promise<CompactionResult> {
@@ -542,28 +550,45 @@ function selectRecentUserMessages(messages: readonly Message[], tokenBudget: num
       && message.blocks.some(block => block.type === "tool_use" || (block.type === "text" && block.text.trim())));
   const selected: Message[] = [];
   let remaining = tokenBudget;
+  // The shared notice is emitted once (before the oldest historical message); its cost is
+  // reserved when the first historical message is selected so the total stays within budget.
+  const noticeTokens = estimateTextTokens(HISTORICAL_USER_NOTICE);
+  let noticeReserved = false;
 
   for (let index = users.length - 1; index >= 0 && remaining > 0; index -= 1) {
     const message = unwrapHistoricalUserMessage(users[index]);
-    const render = (source: Message) => markPreservedUserMessage(source, Boolean(pending && users[index] === latest));
+    const isPending = Boolean(pending && users[index] === latest);
+    const noticeCost = isPending || noticeReserved ? 0 : noticeTokens;
+    const available = remaining - noticeCost;
+    if (available <= 0) break;
+    const render = (source: Message) => markPreservedUserMessage(source, isPending);
     const preserved = render(message);
     const tokens = estimateMessageTokens(preserved);
-    if (tokens <= remaining && tokens <= COMPACT_SINGLE_USER_MAX_TOKENS) {
-      selected.push(preserved);
+    let kept: Message | undefined;
+    if (tokens <= available && tokens <= COMPACT_SINGLE_USER_MAX_TOKENS) {
+      kept = preserved;
       remaining -= tokens;
-      continue;
+    } else {
+      const truncated = truncateUserMessageToTokenBudget(message, Math.min(available, COMPACT_SINGLE_USER_MAX_TOKENS), render, archive);
+      if (truncated) {
+        kept = render(truncated);
+        remaining -= estimateMessageTokens(kept);
+      }
     }
-
-    const truncated = truncateUserMessageToTokenBudget(message, Math.min(remaining, COMPACT_SINGLE_USER_MAX_TOKENS), render, archive);
-    if (truncated) {
-      const preview = render(truncated);
-      selected.push(preview);
-      remaining -= estimateMessageTokens(preview);
+    if (kept) {
+      selected.push(kept);
+      if (noticeCost) { remaining -= noticeCost; noticeReserved = true; }
     }
     // A long message must not evict all older, shorter requests.
     if (remaining < 1) break;
   }
-  return selected.reverse();
+  selected.reverse();
+  const oldestHistorical = selected.findIndex(message => message.metadata?.compactUserHistory === true);
+  if (oldestHistorical >= 0) {
+    const message = selected[oldestHistorical]!;
+    selected[oldestHistorical] = { ...message, blocks: [{ type: "text", text: HISTORICAL_USER_NOTICE }, ...message.blocks] };
+  }
+  return selected;
 }
 
 function isRealUserMessage(message: Message): boolean {
@@ -576,10 +601,22 @@ function estimateMessageTokens(message: Message): number {
 
 function unwrapHistoricalUserMessage(message: Message): Message {
   if (message.metadata?.compactUserHistory !== true) return message;
-  const first = message.blocks[0], last = message.blocks.at(-1);
+  const lead = historicalWrapperLead(message.blocks);
+  const last = message.blocks.at(-1);
   // Only unwrap our own exact boundary blocks; do not parse user-authored markup.
-  if (first?.type !== "text" || first.text !== HISTORICAL_USER_PREFIX || last?.type !== "text" || last.text !== HISTORICAL_USER_SUFFIX) return message;
-  return { ...message, blocks: message.blocks.slice(1, -1) };
+  if (!lead || last?.type !== "text" || last.text !== HISTORICAL_USER_SUFFIX || message.blocks.length < lead + 1) return message;
+  return { ...message, blocks: message.blocks.slice(lead, -1) };
+}
+
+/**
+ * Number of leading compaction-owned blocks of a wrapped historical message:
+ * [notice?, open] (current format) or [legacy prefix]. 0 when not wrapped by us.
+ */
+export function historicalWrapperLead(blocks: readonly MessageBlock[]): number {
+  const text = (index: number) => { const block = blocks[index]; return block?.type === "text" ? block.text : undefined; };
+  if (text(0) === HISTORICAL_USER_PREFIX || text(0) === HISTORICAL_USER_OPEN) return 1;
+  if (text(0) === HISTORICAL_USER_NOTICE && text(1) === HISTORICAL_USER_OPEN) return 2;
+  return 0;
 }
 
 function markPreservedUserMessage(message: Message, pending: boolean): Message {
@@ -588,7 +625,7 @@ function markPreservedUserMessage(message: Message, pending: boolean): Message {
     ...message,
     isMeta: pending ? message.isMeta : true,
     blocks: pending ? blocks : [
-      { type: "text", text: HISTORICAL_USER_PREFIX },
+      { type: "text", text: HISTORICAL_USER_OPEN },
       ...blocks,
       { type: "text", text: HISTORICAL_USER_SUFFIX },
     ],

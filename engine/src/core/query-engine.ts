@@ -27,7 +27,7 @@ import { applyRuntimeContextForPromptCache, applyToolResultBudget, ensureToolRes
 import { abortableWork } from "./abortable-stream.js";
 import type { CompactionStarted } from "./compaction-progress.js";
 import { SessionImageStore } from "./session-images.js";
-import { query } from "./query.js";
+import { applyImageRetention, query } from "./query.js";
 import { finalizeAgentTool } from "./run-agent.js";
 import type { TerminalReason } from "./state.js";
 import { SessionStore, type SessionDisplayEntry, type SessionStoreSnapshot, type SessionSummary, type SessionTitleKind } from "../session/session-store.js";
@@ -839,6 +839,9 @@ export class QueryEngine {
     };
   }
 
+  /** Transcript records of this engine are tagged with this agent id. */
+  getAgentId(): string { return this.agentId; }
+
   getHistoryMessages(): Message[] {
     return this.history.map(cloneMessage);
   }
@@ -936,7 +939,8 @@ export class QueryEngine {
     const budgeted = this.sessionStore?.toolResultMemory
       ? (await this.sessionStore.toolResultMemory.applyBudget(windowMessages)).messages
       : applyToolResultBudget(windowMessages);
-    const messagesForMetrics = applyRuntimeContextForPromptCache(ensureToolResultPairing(budgeted), promptSnapshot.userContext ?? {}, promptSnapshot.systemContext ?? {});
+    // Same pixel policy as the request (historical images are placeholders), so the status matches what the model receives.
+    const messagesForMetrics = applyRuntimeContextForPromptCache(applyImageRetention(ensureToolResultPairing(budgeted)), promptSnapshot.userContext ?? {}, promptSnapshot.systemContext ?? {});
     return this.contextTokenCalibration.apply(buildContextMetrics({
       model: this.currentModel,
       contextWindowTokensOverride: this.currentContextWindowTokens,

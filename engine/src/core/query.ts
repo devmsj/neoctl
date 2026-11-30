@@ -41,6 +41,7 @@ import { readImageNoteForStoragePathSync, type ImageRetention } from "./image-no
 import { withCompactionProgress, type CompactionStarted } from "./compaction-progress.js";
 import { SessionImageStore } from "./session-images.js";
 import { getImageRegistryFromMessages } from "./message-pipeline.js";
+import { isHistoricalUserMessage, omitHistoricalUserImagePixels } from "./historical-images.js";
 
 export interface SessionSettingsPatch {
   model?: string;
@@ -1110,6 +1111,13 @@ export function applyImageRetention(messages: readonly Message[]): Message[] {
     const message = messages[index];
     if (message.role === "assistant") assistantTurnsSinceImage += 1;
     if (!message.blocks.some((block) => block.type === "image")) continue;
+    // Historical user messages preserved by compaction never carry pixels, whatever their retention
+    // (user attachments default to pinned): the model loads them on demand via image_inspect.
+    if (isHistoricalUserMessage(message)) {
+      next[index] = omitHistoricalUserImagePixels(message);
+      changed = true;
+      continue;
+    }
 
     const retentionPolicy = resolveMessageImageRetention(message);
     if (!retentionPolicy) continue;

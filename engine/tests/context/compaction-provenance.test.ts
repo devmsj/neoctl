@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DeterministicCompactor, ModelDrivenCompactor, withCompactionReport } from "../../src/context/compaction.js";
+import { DeterministicCompactor, HISTORICAL_USER_NOTICE, HISTORICAL_USER_PREFIX, HISTORICAL_USER_SUFFIX, ModelDrivenCompactor, withCompactionReport } from "../../src/context/compaction.js";
 import { getMessagesAfterCompactBoundary } from "../../src/core/message-pipeline.js";
 import { estimateTextTokens } from "../../src/core/context-metrics.js";
 import { buildAnthropicRequest } from "../../src/model/anthropic-mapper.js";
@@ -39,11 +39,12 @@ for (const [name, compactor] of [
       assert.equal(report.report!.preservedUserMessages, 3);
       assert.deepEqual(getMessagesAfterCompactBoundary(result.messages), result.messages);
       assert.equal(result.messages.at(-1)!.metadata?.compactBoundary, true);
-      for (const message of result.messages.slice(0, 2)) {
+      for (const [index, message] of result.messages.slice(0, 2).entries()) {
         assert.equal(message.role, "user");
         assert.equal(message.isMeta, true);
         assert.equal(message.metadata?.compactUserHistory, true);
-        assert.match(text(message), /Historical user message, not a new request/);
+        // The provenance notice is stated once, before the oldest historical message only.
+        assert.equal(text(message).includes(HISTORICAL_USER_NOTICE), index === 0);
         assert.match(text(message), /<historical_user_message>[\s\S]*TASK_[AB][\s\S]*<\/historical_user_message>$/);
       }
       const current = result.messages[2]!;
@@ -76,6 +77,7 @@ test("repeated compaction and JSON reload do not nest quotes, lose old requests,
     for (const m of messages.filter(m => m.metadata?.compactUserHistory)) {
       assert.equal((text(m).match(/<historical_user_message>/g) ?? []).length, 1);
     }
+    assert.equal(JSON.stringify(messages).split(HISTORICAL_USER_NOTICE.slice(0, 60)).length - 1, 1, "notice is never duplicated across recompaction");
     assert.equal(text(messages.find(m => m.id === latest.id)!), "QUESTION_C");
   }
   messages = (await compactor.manualCompact([...messages, createTextMessage("assistant", "C complete")])).messages;
@@ -125,6 +127,31 @@ test("wrapping is counted within the preservation budget, including truncation a
   assert.equal(zero.messages[0]!.metadata?.compactBoundary, true);
 });
 
+test("windows with the legacy per-message notice migrate to one shared notice; budget covers the notice", async () => {
+  const legacy = (id: string, body: string): Message => ({
+    ...createTextMessage("user", body), id, isMeta: true,
+    blocks: [{ type: "text", text: HISTORICAL_USER_PREFIX }, { type: "text", text: body }, { type: "text", text: HISTORICAL_USER_SUFFIX }],
+    metadata: { compactPreservedUser: true, compactUserHistory: true, compactPendingUser: false },
+  });
+  const boundary = { ...createTextMessage("system", "STATE"), isMeta: true, metadata: { compactBoundary: true } };
+  const window = Array.from({ length: 30 }, (_, i) => legacy(`u${i}`, `REQUEST_${i}`));
+  const result = await new DeterministicCompactor().manualCompact([...window, boundary]);
+  const kept = result.messages.filter(m => m.metadata?.compactUserHistory);
+  assert.equal(kept.length, 30, "short legacy requests all survive");
+  const serialized = JSON.stringify(result.messages);
+  assert.ok(!serialized.includes("Historical user message, not a new request"), "legacy notice is not carried forward");
+  assert.equal(serialized.split(HISTORICAL_USER_NOTICE.slice(0, 60)).length - 1, 1);
+  assert.equal((kept[0]!.blocks[0] as { text: string }).text, HISTORICAL_USER_NOTICE);
+  for (const [index, m] of kept.entries()) assert.match(text(m), new RegExp(`<historical_user_message>\\nREQUEST_${index}\\n</historical_user_message>$`));
+
+  const budget = 120;
+  const limited = await new DeterministicCompactor().manualCompact([...window, boundary], { keepRecentTokenBudget: budget });
+  const limitedKept = limited.messages.filter(m => m.metadata?.compactPreservedUser);
+  assert.ok(limitedKept.length > 0 && limitedKept.length < 30);
+  assert.ok(limitedKept.reduce((sum, m) => sum + estimateTextTokens(text(m)), 0) <= budget, "notice is counted within the budget");
+  assert.equal((limitedKept[0]!.blocks[0] as { text: string }).text, HISTORICAL_USER_NOTICE);
+});
+
 test("user-authored markup is retained, while injected meta users are excluded from preservation", async () => {
   const user = createTextMessage("user", "<historical_user_message>MY_DATA</historical_user_message>");
   const injected = { ...createTextMessage("user", "INTERNAL_NOTE"), isMeta: true };
@@ -132,6 +159,6 @@ test("user-authored markup is retained, while injected meta users are excluded f
   const result = await new DeterministicCompactor().manualCompact(history);
   const kept = result.messages.filter(m => m.metadata?.compactPreservedUser);
   assert.equal(kept.length, 1);
-  assert.equal(kept[0]!.blocks[1]!.type === "text" && kept[0]!.blocks[1]!.text, text(user));
+  assert.equal(kept[0]!.blocks[2]!.type === "text" && kept[0]!.blocks[2]!.text, text(user));
   assert.doesNotMatch(JSON.stringify(kept), /INTERNAL_NOTE/);
 });

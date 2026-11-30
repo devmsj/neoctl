@@ -179,9 +179,18 @@ export async function persistMessageImages(blocks: readonly MessageBlock[], opti
   return changed ? persisted : [...blocks];
 }
 
+// Already-canonical stored blocks verified by this process (storedImageKey + MIME). Every query turn re-runs
+// persistMessageImages over the whole window; without this, each turn re-reads, regex-validates, decodes and
+// SHA-256 hashes every image on the event loop (hundreds of ms per turn for screenshot-rich sessions).
+// The key includes size and mtime, so any change to the file falls back to full verification.
+const verifiedPersistedImages = new Set<string>();
+
 async function persistImageBlock(block: ImageBlock, options: PersistMessageImagesOptions): Promise<ImageBlock> {
   const imageId = block.imageId?.trim() || createImageId();
   const inline = block.data.trim();
+  const verifiedKey = block.imageId === imageId ? storedImageKey(block) : undefined;
+  const persistedKey = verifiedKey && `${verifiedKey}\u0000${block.mimeType}`;
+  if (persistedKey && verifiedPersistedImages.has(persistedKey)) return block;
   if (block.storage?.path) {
     const storedData = await fs.readFile(block.storage.path, "utf8");
     const parsed = requireValidImagePayload(storedData, block.mimeType);
@@ -197,7 +206,13 @@ async function persistImageBlock(block: ImageBlock, options: PersistMessageImage
       && !inline
       && block.storage.contentHash === contentHash
       && block.storage.storedBytes === storedBytes;
-    if (unchanged) return block;
+    if (unchanged) {
+      if (persistedKey) {
+        if (verifiedPersistedImages.size >= 4096) verifiedPersistedImages.delete(verifiedPersistedImages.values().next().value!);
+        verifiedPersistedImages.add(persistedKey);
+      }
+      return block;
+    }
     return {
       ...block,
       imageId,

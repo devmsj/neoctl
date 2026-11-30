@@ -69,6 +69,7 @@ import type { NeoPluginResource } from "../plugins/plugin-system.js";
 import type { AgentEvent, ContextMetrics } from "../types/events.js";
 import { createImageId, userDisplayText, type Message, type MessageBlock, type ToolUseRequest } from "../types/messages.js";
 import { readToolCallDetail, toolErrorText, allowToolDetailRequest, sanitizeAgentToolPayload, redactToolDetail } from "./tool-call-detail.js";
+import { buildCompactionDetail, compactionDetailMessages, readCompactCheckpointAt, type CompactionDetailPayload } from "./compaction-detail.js";
 import { terminalFacts, terminalPreviews, terminalResultText } from "./terminal-presentation.js";
 import { toolDetailFieldsFromDetail } from "./tool-detail-fields.js";
 import { globalModelSpeedStore, type ModelSpeedLive, type ModelSpeedSample } from "../core/model-speed.js";
@@ -223,6 +224,8 @@ interface UiLineImage {
 interface UiCompactionReport extends CompactionReport {
   createdAt?: string;
   current?: boolean;
+  /** Byte offset of the compact record; the model-visible window is fetched lazily via /api/compaction-detail. */
+  transcriptOffset?: number;
 }
 
 interface UiResource {
@@ -2286,7 +2289,36 @@ export class WebRepl {
     this.lines = this.lines.map((line) => line.compaction
       ? { ...line, compaction: { ...line.compaction, current: false } }
       : line);
-    return this.append(compactionLine(report, createdAt, true));
+    // The checkpoint is recorded before the compaction event is published, so the last offset is this record.
+    const offset = this.runtime.engine.getLastCompactOffset?.();
+    return this.append(compactionLine(report, createdAt, true, typeof offset === "number" && offset >= 0 ? offset : undefined));
+  }
+
+  /**
+   * The model-visible window produced by one compaction, paged by preserved user message. Reads a single
+   * compact record at a validated line offset (never the archive), and caches the returned messages so their
+   * thumbnails resolve without falling back to a full transcript scan.
+   */
+  async compactionDetail(sessionId: string, offset: number, before: number | undefined, limit: number | undefined, observeTaskId?: string): Promise<CompactionDetailPayload | undefined> {
+    const session = this.runtime.engine.snapshot().session;
+    if (!session?.sessionDir || sessionId !== session.sessionId) return undefined;
+    let transcriptPath = session.transcriptPath, agentId = this.runtime.engine.getAgentId?.() ?? "main", recordSessionId: string | undefined = session.sessionId;
+    if (observeTaskId) {
+      const observer = this.observers.get(observeTaskId);
+      if (!observer) return undefined;
+      transcriptPath = path.join(session.sessionDir, "subagents", observer.agentId, "transcript.jsonl");
+      agentId = observer.agentId;
+      recordSessionId = undefined;
+    }
+    const checkpoint = await readCompactCheckpointAt(transcriptPath, offset, agentId, recordSessionId);
+    if (!checkpoint) return undefined;
+    const detail = buildCompactionDetail(checkpoint, { before, limit });
+    for (const message of compactionDetailMessages(checkpoint, detail)) {
+      this.historyMessages.delete(message.id);
+      this.historyMessages.set(message.id, message);
+    }
+    while (this.historyMessages.size > 1000) this.historyMessages.delete(this.historyMessages.keys().next().value!);
+    return detail;
   }
 
   private appendLineText(id: number, text: string): void {
@@ -3332,7 +3364,7 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
       const body = await readJsonBody<{ clearCache?: boolean; reason?: string }>(req);
       return sendJson(res, await router.requestClientReload(body));
     }
-    if (["/api/tool-call-detail", "/api/terminal-output"].includes(url.pathname) && !allowToolDetailRequest(req.headers.origin, req.headers.host, req.headers["sec-fetch-site"] as string | undefined)) {
+    if (["/api/tool-call-detail", "/api/terminal-output", "/api/compaction-detail"].includes(url.pathname) && !allowToolDetailRequest(req.headers.origin, req.headers.host, req.headers["sec-fetch-site"] as string | undefined)) {
       return sendJson(res, { error: "详情访问被拒绝" }, 403);
     }
     if (req.method === "GET" && url.pathname === "/api/sessions/running") return sendJson(res, { runningSessionIds: await router.runningSessionIds() });
@@ -3351,6 +3383,12 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
       const detail = await repl.toolCallDetail(url.searchParams.get("sessionId") ?? "", url.searchParams.get("toolUseId") ?? "", url.searchParams.get("messageId") ?? undefined, observeTaskId);
       if (!detail) return sendJson(res, { error: "调用详情不可获取或无权访问" }, 404);
       return sendJson(res, detail);
+    }
+    if (req.method === "GET" && url.pathname === "/api/compaction-detail") {
+      res.setHeader("Cache-Control", "no-store");
+      const optionalInt = (name: string) => url.searchParams.has(name) ? Number(url.searchParams.get(name)) : undefined;
+      const detail = await repl.compactionDetail(url.searchParams.get("sessionId") ?? "", Number(url.searchParams.get("offset") ?? -1), optionalInt("before"), optionalInt("limit"), observeTaskId);
+      return detail ? sendJson(res, detail) : sendJson(res, { error: "压缩记录不可获取或无权访问" }, 404);
     }
     if (req.method === "GET" && url.pathname === "/api/terminal-output") {
       res.setHeader("Cache-Control", "no-store");
@@ -3716,7 +3754,7 @@ function restoredHistoryLines(runtime: Pick<WebRuntime, "engine">, page?: import
       continue;
     }
     const report = entry.report ?? legacyCompactionReport(entry.reason);
-    append(compactionLine(report, entry.createdAt, page ? historyOffset === runtime.engine.getLastCompactOffset() : entryIndex === lastCompactionIndex));
+    append(compactionLine(report, entry.createdAt, page ? historyOffset === runtime.engine.getLastCompactOffset() : entryIndex === lastCompactionIndex, historyOffset));
   }
   // Legacy histories can reuse call IDs. Ambiguous associations stay unknown.
   for (const line of lines) {
@@ -4356,7 +4394,8 @@ function legacyCompactionReport(reason: CompactionReason | undefined): Compactio
   };
 }
 
-function compactionLine(report: CompactionReport, createdAt = new Date().toISOString(), current = true): Omit<UiLine, "id"> {
+/** transcriptOffset locates the compact record so its full model-visible window can be fetched on demand (never inlined). */
+function compactionLine(report: CompactionReport, createdAt = new Date().toISOString(), current = true, transcriptOffset?: number): Omit<UiLine, "id"> {
   return {
     kind: "meta",
     title: "Context compaction",
@@ -4364,7 +4403,7 @@ function compactionLine(report: CompactionReport, createdAt = new Date().toISOSt
     collapsible: false,
     text: formatCompactionReportSummary(report),
     format: "plain",
-    compaction: { ...report, createdAt, current },
+    compaction: { ...report, createdAt, current, ...(Number.isSafeInteger(transcriptOffset) && transcriptOffset! >= 0 ? { transcriptOffset } : {}) },
   };
 }
 

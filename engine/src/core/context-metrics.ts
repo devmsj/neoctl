@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import type { ToolDefinition } from "../tools/tool.js";
 import type { ContextMetrics, PromptCacheDiagnostics } from "../types/events.js";
@@ -21,25 +22,32 @@ function getEncoder(): ((text: string) => number[]) | undefined {
   return _encode;
 }
 
-const TOKEN_CACHE_MAX = 128;
+/**
+ * BPE is synchronous and costs ~3ms per 8K chunk, so a 130K-token window is ~0.4s of blocked event loop.
+ * Every chunk (estimateTextTokens never passes more than CHUNK_CHARS) is cached by content: windows grow
+ * append-only, so all but the trailing chunks hit. Long keys are hashed; only counts are retained.
+ */
+const TOKEN_CACHE_MAX = 32_768;
+const TOKEN_CACHE_INLINE_KEY_CHARS = 256;
+const CHUNK_CHARS = 8192;
 const _tokenCache = new Map<string, number>();
+
+function tokenCacheKey(text: string): string {
+  return text.length <= TOKEN_CACHE_INLINE_KEY_CHARS ? `s:${text}` : `h:${text.length}:${createHash("sha1").update(text).digest("base64")}`;
+}
 
 function cachedTokenCount(text: string): number {
   if (!text) return 0;
-  const cacheKey = text.length <= 4096 ? text : undefined;
-  if (cacheKey) {
-    const cached = _tokenCache.get(cacheKey);
-    if (cached !== undefined) return cached;
-  }
+  const cacheKey = tokenCacheKey(text);
+  const cached = _tokenCache.get(cacheKey);
+  if (cached !== undefined) return cached;
   const encode = getEncoder();
   const count = encode ? encode(text).length : heuristicTokenCount(text);
-  if (cacheKey) {
-    if (_tokenCache.size >= TOKEN_CACHE_MAX) {
-      const first = _tokenCache.keys().next().value;
-      if (first !== undefined) _tokenCache.delete(first);
-    }
-    _tokenCache.set(cacheKey, count);
+  if (_tokenCache.size >= TOKEN_CACHE_MAX) {
+    const first = _tokenCache.keys().next().value;
+    if (first !== undefined) _tokenCache.delete(first);
   }
+  _tokenCache.set(cacheKey, count);
   return count;
 }
 
@@ -106,10 +114,10 @@ function normalizePositiveInteger(value: number | undefined): number | undefined
 
 export function estimateTextTokens(text: string): number {
   if (!text) return 0;
-  if (text.length <= 8192) return cachedTokenCount(text);
+  if (text.length <= CHUNK_CHARS) return cachedTokenCount(text);
   let total = 0;
-  for (let i = 0; i < text.length; i += 8192) {
-    total += cachedTokenCount(text.slice(i, i + 8192));
+  for (let i = 0; i < text.length; i += CHUNK_CHARS) {
+    total += cachedTokenCount(text.slice(i, i + CHUNK_CHARS));
   }
   return total;
 }
