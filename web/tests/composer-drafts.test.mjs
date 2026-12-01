@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createComposerDrafts, composerDraftKey, PENDING_NEW_SESSION } from '../src/composer-drafts.mjs'
+import { createComposerDrafts, composerDraftKey, labelAttachments, PENDING_NEW_SESSION } from '../src/composer-drafts.mjs'
 
 const A = composerDraftKey('a'), B = composerDraftKey('b')
 const draft = (text, attachments = []) => ({ text, attachments })
@@ -26,12 +26,12 @@ test('a new session keeps its live text when it receives an id, including in-fli
   drafts.adopt(composerDraftKey('n')) // id assigned: rename only, no swap
   assert.equal(drafts.owner, composerDraftKey('n'))
   assert.equal(drafts.isLive(uploadOwner), true)
-  assert.equal(drafts.appendAttachments(uploadOwner, [{ label: '[file#1]' }]), false, 'still live: caller appends to the composer')
+  assert.equal(drafts.appendAttachments(uploadOwner, [{ kind: 'file', name: 'a.txt' }]), false, 'still live: caller appends to the composer')
   drafts.adopt(B) // unrelated id changes never steal ownership
   assert.equal(drafts.owner, composerDraftKey('n'))
   assert.deepEqual(drafts.switchTo(A, draft('new text')), draft('A text'))
-  assert.equal(drafts.appendAttachments(uploadOwner, [{ label: '[file#2]' }]), true)
-  assert.deepEqual(drafts.switchTo(composerDraftKey('n'), draft('')), draft('new text', [{ label: '[file#2]' }]))
+  assert.equal(drafts.appendAttachments(uploadOwner, [{ kind: 'file', name: 'b.txt' }]), true)
+  assert.deepEqual(drafts.switchTo(composerDraftKey('n'), draft('')), draft('new text', [{ kind: 'file', name: 'b.txt', label: '[file#1]' }]))
 })
 
 test('a fresh new session does not reuse a stale rename', () => {
@@ -42,8 +42,8 @@ test('a fresh new session does not reuse a stale rename', () => {
   drafts.switchTo(PENDING_NEW_SESSION, draft(''))
   const owner = drafts.owner
   drafts.switchTo(A, draft('second new'))
-  assert.equal(drafts.appendAttachments(owner, [{ label: 'x' }]), true)
-  assert.deepEqual(drafts.switchTo(PENDING_NEW_SESSION, draft('')), draft('second new', [{ label: 'x' }]))
+  assert.equal(drafts.appendAttachments(owner, [{ kind: 'image', name: 'x.png' }]), true)
+  assert.deepEqual(drafts.switchTo(PENDING_NEW_SESSION, draft('')), draft('second new', [{ kind: 'image', name: 'x.png', label: '[img#1]' }]))
   assert.equal(drafts.has(composerDraftKey('n1')), false)
 })
 
@@ -68,6 +68,22 @@ test('deleting a session drops its draft and frees the live composer', () => {
   // The caller clears the live composer after release(); the replacement session then loads.
   assert.deepEqual(drafts.switchTo(A, draft('')), draft(''))
   assert.equal(drafts.size, 0, 'nothing stored for a released session')
+})
+
+test('new attachments are labeled after the composer they join, including restored drafts', () => {
+  const restored = [{ kind: 'image', label: '[img#3]' }, { kind: 'file', label: '[file#5]' }]
+  const added = labelAttachments(restored, [{ kind: 'image', name: '' }, { kind: 'file', name: 'n.txt' }])
+  assert.deepEqual(added.map(item => item.label), ['[img#6]', '[file#7]'])
+  assert.equal(added[0].name, '[img#6]', 'unnamed items fall back to their label')
+  assert.equal(added[1].name, 'n.txt')
+  assert.deepEqual(labelAttachments([], [{ kind: 'image' }]).map(item => item.label), ['[img#1]'])
+
+  const drafts = createComposerDrafts()
+  drafts.adopt(A)
+  drafts.switchTo(B, draft('', [{ kind: 'image', label: '[img#3]' }]))
+  drafts.appendAttachments(A, [{ kind: 'image' }])
+  const labels = drafts.switchTo(A, draft('')).attachments.map(item => item.label)
+  assert.deepEqual(labels, ['[img#3]', '[img#4]'])
 })
 
 test('admin views are keyed by owner', () => {

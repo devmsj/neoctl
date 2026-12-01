@@ -188,6 +188,34 @@ test('an upload finishing after a switch is attached to the session it started i
   } finally { await ui.close() }
 })
 
+test('an image added after switching back gets a label distinct from the restored draft', async () => {
+  const api = sessionApi()
+  const ui = await createObservabilityBrowser(observabilitySnapshot(), api.handle)
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64')
+  const addImage = async (page, name) => {
+    const images = page.locator('.composer .image-attachment')
+    const before = await images.count()
+    await page.locator('input[type="file"]').setInputFiles({ name, mimeType: 'image/png', buffer: png })
+    await until(async () => (await images.count()) > before, `${name} attached`)
+  }
+  try {
+    const { page } = ui, input = composerInput(page)
+    await page.locator('.quick-session').first().waitFor()
+    await addImage(page, 'one.png')
+    await openSession(page, 'Other')
+    await openSession(page, 'First')
+    await addImage(page, 'two.png')
+    await input.fill('两张图')
+    await input.press('Enter')
+    await until(() => api.submits.length === 1, 'submit')
+    const labels = api.submits[0].body.attachments.map(item => item.label)
+    assert.equal(labels.length, 2)
+    assert.equal(new Set(labels).size, 2, `labels must be unique: ${labels.join(' ')}`)
+    for (const label of labels) assert.ok(api.submits[0].body.text.includes(label))
+    assert.deepEqual(ui.errors, [])
+  } finally { await ui.close() }
+})
+
 test('typing on a large draft stays fast', async () => {
   const ui = await createObservabilityBrowser(observabilitySnapshot(), twoSessions, process.env.NEO_WEB_DIST ? { dist: process.env.NEO_WEB_DIST } : {})
   try {

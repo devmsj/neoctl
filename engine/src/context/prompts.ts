@@ -41,9 +41,6 @@ export function buildDefaultSystemPromptSections(enabledTools: readonly string[]
         "Only tools supplied in this request are callable. Tool availability is controlled by runtime configuration; instructions mentioning other tools do not enable them. If a requested tool is unavailable, explain that it is unavailable in the current configuration rather than claiming the provider cannot support it.",
         enabledTools.includes("plan_update") ? "For tasks with multiple meaningful steps, call plan_update to create and maintain a visible execution plan." : "",
         enabledTools.includes(FRAMEWORK_FEEDBACK_TOOL) ? FRAMEWORK_FEEDBACK_PROMPT : "",
-        enabledTools.length
-          ? `Available tools are provided separately. Stable tool prefix: ${enabledTools.join(", ")}.`
-          : "Available tools are provided separately by the runtime.",
         `Tool results use a default context budget of ${DEFAULT_TOOL_RESULT_BUDGET_CHARS} serialized characters unless a tool specifies a larger default. Use maxResultChars on an individual call to override it within 1-${MAX_TOOL_RESULT_BUDGET_CHARS}. Larger results are saved to the session tool-results directory and replaced with a stable preview.`,
         hasLoadImageTool
           ? ""

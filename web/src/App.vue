@@ -19,7 +19,7 @@ import { useToolObservation, hasUnansweredToolActivity } from "./use-tool-observ
 import { createRuntimeLines, indexRuntimeTasks } from './runtime-lines.mjs'
 import { createTranscriptLookup } from './transcript-lookup.mjs'
 import { composerRunAction } from './run-control.mjs'
-import { createComposerDrafts, composerDraftKey, PENDING_NEW_SESSION } from './composer-drafts.mjs'
+import { createComposerDrafts, composerDraftKey, labelAttachments, PENDING_NEW_SESSION } from './composer-drafts.mjs'
 import { executionLabel } from './execution-label.mjs'
 import { retrySecondsRemaining } from './retry-countdown.mjs'
 import './retry-countdown.css'
@@ -366,7 +366,6 @@ const state = reactive({
   composerDropActive: false,
   composerDropMode: 'prompt',
   attachments: [],
-  attachmentCounter: 0,
   uploadingFiles: false,
   uploadProgress: 0,
   messageImagePreviews: [],
@@ -1133,7 +1132,7 @@ onMounted(async () => {
       // Synchronous items first, so a session switch during image reads cannot move them to another session.
       for (const file of files) {
         if (file.kind === 'directory') input.value += (input.value && !input.value.endsWith('\n') ? '\n' : '') + file.absolutePath
-        else if (!isImage(file)) state.attachments.push({ ...file, localReference: true, label: `[file#${++state.attachmentCounter}]` })
+        else if (!isImage(file)) state.attachments.push(...labelAttachments(state.attachments, [{ ...file, kind: 'file', localReference: true }]))
       }
       for (const file of files) {
         if (isImage(file)) {
@@ -1777,7 +1776,6 @@ function applySync(payload) {
     terminalOutputRevisions.clear()
     runtimeLines.replace([])
     state.messageImagePreviews = state.messageImagePreviews.filter((item) => item.sessionId === incomingSessionId)
-    state.attachmentCounter = 0
   }
   const snapshotLines = transcriptHistory.sync(incomingSessionId, payload.history, payload.lines || [])
   runtimeLines.replace(incomingSessionId === previousSessionId && !viewChanged ? reconcileActivitySnapshot(snapshotLines, state.lines) : snapshotLines)
@@ -4591,13 +4589,11 @@ async function uploadFiles(files) {
       if (actualImageType) {
         if (state.modelSettings?.imageInput === false) throw new Error("当前主模型未启用图片输入，请先在模型库确认能力或切换模型。");
         const payload = await fileToDataUrlPayload(new File([file], file.name, { type: actualImageType }), (fraction) => progress.update(index, fraction * 0.9))
-        const label = `[img#${++state.attachmentCounter}]`
         if (payload.compressionRate > 0) compressionRates.push(payload.compressionRate)
         uploaded.push({
           kind: 'image',
           imageId: createClientImageId(),
-          label,
-          name: file.name || label,
+          name: file.name || '',
           mimeType: payload.mimeType,
           data: payload.data,
           previewUrl: payload.previewUrl,
@@ -4610,8 +4606,7 @@ async function uploadFiles(files) {
       if (!result?.file?.absolutePath) throw new Error('upload response missing path')
       uploaded.push({
         kind: 'file',
-        label: `[file#${++state.attachmentCounter}]`,
-        name: result.file.name || file.name || `附件 ${state.attachmentCounter}`,
+        name: result.file.name || file.name || '',
         mimeType: result.file.mimeType || file.type || 'application/octet-stream',
         size: Number(result.file.size || file.size || 0),
         absolutePath: result.file.absolutePath,
@@ -4621,7 +4616,8 @@ async function uploadFiles(files) {
       progress.complete(index)
     }
     // Attachments belong to the session they were added in, even if the user switched meanwhile.
-    if (!composerDrafts.appendAttachments(draftOwner, uploaded)) state.attachments.push(...uploaded)
+    // Labels are assigned against the composer they land in (live or stashed), never a session-global counter.
+    if (!composerDrafts.appendAttachments(draftOwner, uploaded)) state.attachments.push(...labelAttachments(state.attachments, uploaded))
     progress.succeed()
     if (compressionRates.length) setTimeout(() => notify(compressionToastText(compressionRates)), 0)
     notify(`已上传 ${uploaded.length} 个附件`)

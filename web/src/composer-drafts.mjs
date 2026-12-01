@@ -6,6 +6,21 @@ export function composerDraftKey(sessionId, ownerUsername = '') {
   return `${ownerUsername || ''}:${sessionId || ''}`
 }
 
+const ATTACHMENT_LABEL = /^\[(?:img|file)#(\d+)\]$/
+
+/**
+ * Label new attachments after those already in the composer they join, so labels stay unique within
+ * one submission even when a stashed draft (with its own labels) comes back after a session switch.
+ */
+export function labelAttachments(existing, attachments) {
+  let last = 0
+  for (const item of existing || []) last = Math.max(last, Number(ATTACHMENT_LABEL.exec(item?.label || '')?.[1] || 0))
+  return attachments.map((item) => {
+    const label = `[${item.kind === 'image' ? 'img' : 'file'}#${++last}]`
+    return { ...item, label, name: item.name || label }
+  })
+}
+
 export function createComposerDrafts() {
   const drafts = new Map()
   // A pending/id-less session that later received its id: old key -> new key, for in-flight sends/uploads.
@@ -58,7 +73,7 @@ export function createComposerDrafts() {
       key = resolve(key)
       if (key === null || key === owner) return false
       const draft = drafts.get(key) || { text: '', attachments: [] }
-      drafts.set(key, { text: draft.text, attachments: [...draft.attachments, ...attachments] })
+      drafts.set(key, { text: draft.text, attachments: [...draft.attachments, ...labelAttachments(draft.attachments, attachments)] })
       return true
     },
     /** True when `key` (following id assignment) is the session shown in the live composer. */
