@@ -299,6 +299,7 @@ function formatToolOutputPreview(output: unknown, fallback: string): string {
   if (typeof output === "string") return output;
   if (!isRecord(output)) return fallback;
   if (isReadOutputLike(output)) return formatReadOutputPreview(output);
+  if (typeof output.query === "string" && Array.isArray(output.files)) return formatGroupedGrepPreview(output);
   if (isGrepOutputLike(output)) return formatGrepOutputPreview(output);
   if (isTextEditOutputLike(output)) return formatTextEditOutputPreview(output);
   return fallback;
@@ -311,7 +312,7 @@ function isReadOutputLike(output: Record<string, unknown>): boolean {
 function formatReadOutputPreview(output: Record<string, unknown>): string {
   const lines = ["read result", `file: ${output.path}`];
   if (typeof output.startLine === "number" && typeof output.endLine === "number" && typeof output.totalLines === "number") {
-    const more = [output.hasMoreBefore === true ? "more before" : undefined, output.hasMoreAfter === true ? "more after" : undefined]
+    const more = [output.hasMoreBefore === true || output.startLine > 1 ? "more before" : undefined, output.hasMoreAfter === true || output.endLine < output.totalLines ? "more after" : undefined]
       .filter((value): value is string => Boolean(value))
       .join(", ");
     lines.push(`range: lines ${output.startLine}-${output.endLine} of ${output.totalLines}${more ? ` (${more})` : ""}`);
@@ -378,6 +379,15 @@ function isPatchHunkPreviewLike(value: unknown): value is { oldStart: number; ol
     Array.isArray(value.lines) &&
     value.lines.every((line) => typeof line === "string")
   );
+}
+
+function formatGroupedGrepPreview(output: Record<string, unknown>): string {
+  const lines = [`grep ${String(output.query)} in ${String(output.path ?? "")}: ${String(output.matches ?? 0)} match(es)${output.truncated === true ? ", truncated" : ""}`];
+  for (const file of Array.isArray(output.files) ? output.files : []) {
+    if (!isRecord(file) || typeof file.file !== "string" || !Array.isArray(file.lines)) continue;
+    lines.push(file.file, ...file.lines.filter((line): line is string => typeof line === "string").map((line) => `  ${line}`));
+  }
+  return lines.join("\n");
 }
 
 function isGrepOutputLike(output: Record<string, unknown>): boolean {

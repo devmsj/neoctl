@@ -20,6 +20,14 @@ export function withToolRuntimeInput(schema: JsonSchema, tool: Tool<any>): JsonS
   };
 }
 
+/** The result budget that actually applies to one call: the per-call override, else the tool/default budget. */
+export function resolveToolResultBudget(input: unknown, tool: Pick<Tool<any>, "metadata">): number {
+  const effectiveDefault = Math.max(tool.metadata.maxResultSizeChars ?? 0, DEFAULT_TOOL_RESULT_BUDGET_CHARS);
+  const requested = input && typeof input === "object" && !Array.isArray(input) ? (input as { maxResultChars?: unknown }).maxResultChars : undefined;
+  if (typeof requested !== "number" || !Number.isFinite(requested) || Math.floor(requested) < 1) return effectiveDefault;
+  return Math.min(Math.floor(requested), MAX_TOOL_RESULT_BUDGET_CHARS);
+}
+
 /** Keep native description parameters; do not leak injected fields to plugins/MCP. */
 export function stripToolRuntimeInput<T>(input: T, tool: Tool<any>): T {
   if (!input || typeof input !== "object" || Array.isArray(input)) return input;

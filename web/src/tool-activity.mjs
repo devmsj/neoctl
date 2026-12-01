@@ -1,4 +1,5 @@
 import { fallbackDescriptor, fallbackText } from './tool-fallback.mjs'
+import { fileObservation } from './file-observation.mjs'
 export function terminalPhase(line, record) {
   const phase = activityPhase(line)
   if (phase === 'interrupted' || phase === 'generating' || phase === 'queued') return phase
@@ -32,6 +33,8 @@ export function activityContent(line) {
   const p = line.activity?.input || {}, phase = activityPhase(line), draft = phase === 'generating'
   // Image operations show only the model's prompt, never parameter/result JSON.
   if (line.toolName === 'image_create') return { mode: 'text', text: typeof p.prompt === 'string' ? p.prompt : '' }
+  const file = fileObservation(line, phase)
+  if (file) return file
   const previews = line.toolDisplay?.previews || []
   const stream = line.toolStream || {}, result = line.observation || {}
   const output = stream.chunks?.length ? stream.chunks.map(c => c.text || '').join('') : [stream.stdout,stream.stderr,stream.output].filter(Boolean).join('\n')
@@ -41,23 +44,13 @@ export function activityContent(line) {
     // History is restored structurally by Core; never infer a plan from prose.
     if (Array.isArray(result.items || items)) return { mode: 'plan', items:result.items || items }
   }
-  if (!draft && line.toolName==='file_list' && result.type==='file')return {mode:'entries',entries:[{path:result.path,type:'file'}]}
-  if (!draft && line.toolName==='file_list' && Array.isArray(result.entries)) return {mode:'entries',entries:result.entries}
   if (!draft && line.toolName==='web_search' && Array.isArray(result.results)) return {mode:'search',results:result.results}
-  if (!draft && line.toolName==='file_search' && Array.isArray(result.matches)) return {mode:'matches',matches:result.matches}
-  if (!draft && line.toolName==='file_read' && typeof result.content==='string') return {mode:'read',text:result.content}
   if (!draft && line.toolName?.startsWith('subagent_')) {
     if(Array.isArray(result.tasks))return {mode:'tasks',tasks:result.tasks}
     const visible=result.displaySource==='agent_report'||result.displaySource==='visible_text'
     const nested=[result.result,result.output,result.report].find(r=>r&&typeof r==='object'&&(r.displaySource==='agent_report'||r.displaySource==='visible_text'))
     if(visible||nested)return {mode:'text',text:(nested||result).content||''}
   }
-  if (line.toolName === 'file_edit') {
-    if (draft || phase === 'queued' || phase === 'running') return { mode: 'diff', text: [typeof p.oldString === 'string' ? p.oldString.split('\n').map(s=>'-'+s).join('\n') : '', typeof p.newString === 'string' ? p.newString.split('\n').map(s=>'+'+s).join('\n') : ''].filter(Boolean).join('\n'), draft: true }
-    return { mode: 'diff', text: result.patch?.map(h=>`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@\n${(h.lines||[]).join('\n')}`).join('\n') || previews.filter(x=>x.kind==='diff').map(x=>x.content).join('\n') || line.toolError || '', draft: false }
-  }
-  if (line.toolName === 'file_write' && (draft || phase === 'queued' || phase === 'running')) return { mode: 'text', text: p.content || '', draft: true }
-  if (line.toolName === 'file_write' && result.patch?.length) return {mode:'diff',text:result.patch.map(h=>`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@\n${(h.lines||[]).join('\n')}`).join('\n')}
   if (line.toolName === 'image_note' && result.recorded?.length) return {mode:'text',text:result.recorded.map(r=>[r.note?.caption,...(r.note?.detectedText||[])].filter(Boolean).join('\n')).join('\n\n')}
   if(line.toolName==='subagent_message')return {mode:'text',text:p.message||line.toolError||''}
   if(line.toolName==='subagent_report')return {mode:'text',text:p.content||line.toolError||''}
@@ -65,7 +58,9 @@ export function activityContent(line) {
   if (line.toolName === 'framework_feedback') return {mode:'text',text:p.body||p.title||result.title||''}
   if (['terminal_run','terminal_control'].includes(line.toolName)) return { mode:'terminal', command:p.cmd || result.command || previews.find(x=>x.label==='命令')?.content || p.chars || '', text:output || [result.stdout,result.stderr].filter(Boolean).join('\n') || previews.filter(x=>x.label!=='命令').map(x=>x.content).join('\n') || line.toolError || '', phase }
   if (draft) return { mode:'text', text:p.query || p.prompt || p.message || p.content || p.title || p.path || '' }
-  return { mode: previews.some(x=>x.kind==='diff') ? 'diff' : line.toolName==='file_read' ? 'read' : 'text', text:output || previews.map(x=>x.content).join('\n') || stream.steps?.map(s=>s.message).join('\n') || line.toolError || (line.toolName?.startsWith('subagent_') ? '' : line.text || '') }
+  // A call line's text is its purpose, already shown on the row; only a finished result's text is content.
+  const resultText = !line.toolName || (line.titleStatus && !line.toolName.startsWith('subagent_')) ? line.text || '' : ''
+  return { mode: previews.some(x=>x.kind==='diff') ? 'diff' : 'text', text:output || previews.map(x=>x.content).join('\n') || stream.steps?.map(s=>s.message).join('\n') || line.toolError || resultText }
 }
 export function agentObservation(line,tasks=[]) {
   if(!['subagent_run','subagent_output','subagent_get','subagent_resume'].includes(line?.toolName))return line

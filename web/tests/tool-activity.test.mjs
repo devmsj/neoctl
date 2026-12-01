@@ -34,13 +34,15 @@ test('all builtins have icon and real argument fallback without decorative separ
  assert.ok(toolIcons.plugin);assert.equal(activityPurpose(line('file_read',{description:'真实目的',path:'x'})),'真实目的')
 })
 test('draft editing differs from committed patch and interrupted draft is not applied',()=>{
- const input={oldString:'old',newString:'new'};assert.equal(activityContent(line('file_edit',input)).draft,true)
- const committed=activityContent(line('file_edit',input,'completed',{observation:{patch:[{oldStart:1,oldLines:1,newStart:1,newLines:1,lines:['-actual','+applied']}]}}));assert.ok(committed.text.includes('+applied'));assert.ok(!committed.text.includes('+new'))
- assert.equal(activityContent(line('file_edit',input,'interrupted')).text,'')
+ const input={oldString:'old',newString:'new'};const draft=activityContent(line('file_edit',input));assert.equal(draft.draft,true)
+ assert.deepEqual(draft.rows.map(row=>[row.kind,row.n,row.text]),[['del',undefined,'old'],['add',undefined,'new']],'a draft has no line numbers yet')
+ const committed=activityContent(line('file_edit',input,'completed',{titleStatus:'success',observation:{path:'a.ts',replacements:1,startLines:[12]}}))
+ assert.equal(committed.draft,false);assert.deepEqual(committed.rows.map(row=>[row.kind,row.n]),[['del',12],['add',12]],'committed rows are numbered from where the edit landed')
+ assert.equal(activityContent(line('file_edit',input,'interrupted')).draft,false)
  assert.equal(activityPhase(line('terminal_run',{},'running',{toolStream:{phase:'cancelled'}})),'interrupted')
 })
 test('structured tools project actual output, no generated fixture content',()=>{
- for(const [toolName,result,mode] of [['file_list',{entries:[{name:'actual'}]},'entries'],['file_search',{matches:[{text:'actual'}]},'matches'],['web_search',{results:[{title:'actual'}]},'search'],['file_read',{content:'actual'},'read'],['subagent_list',{tasks:[{task_id:'actual'}]},'tasks']])assert.equal(activityContent(line(toolName,{},'completed',{observation:result})).mode,mode)
+ for(const [toolName,result,mode] of [['file_list',{entries:['actual/']},'entries'],['file_search',{files:[{file:'a.ts',lines:['1:actual']}]},'matches'],['web_search',{results:[{title:'actual'}]},'search'],['file_read',{content:'1\tactual'},'read'],['subagent_list',{tasks:[{task_id:'actual'}]},'tasks']])assert.equal(activityContent(line(toolName,{},'completed',{observation:result})).mode,mode)
  assert.equal(activityContent(line('subagent_get',{},'completed',{observation:{content:'hidden'}})).text,'')
  assert.equal(activityContent(line('subagent_get',{},'completed',{observation:{content:'approved',displaySource:'visible_text'}})).text,'approved')
 })
@@ -91,7 +93,8 @@ test('pinning a subagent row shows what it reported to the main agent, in order,
 
 test('interrupted lifecycle wins over generic tool failure and listing a file stays structural',()=>{
  assert.equal(activityPhase(line('file_write',{},'interrupted',{titleStatus:'failure'})),'interrupted');
- assert.deepEqual(activityContent(line('file_list',{},'completed',{observation:{type:'file',path:'actual.txt'}})),{mode:'entries',entries:[{type:'file',path:'actual.txt'}]});
+ const single=activityContent(line('file_list',{},'completed',{observation:{type:'file',path:'C:\\dir\\actual.txt'}}));
+ assert.equal(single.mode,'entries');assert.deepEqual(single.entries,[{name:'actual.txt',type:'file',depth:0}]);
 });
 
 test('explicit model purpose is shown alone throughout each tool lifecycle',()=>{

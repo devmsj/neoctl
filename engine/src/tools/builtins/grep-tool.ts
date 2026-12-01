@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { executionFs as fs } from "../../execution/filesystem.js";
 import path from "node:path";
 import type { Tool, ToolResult, ToolUseContext } from "../tool.js";
+import { resolveToolResultBudget } from "../runtime-input.js";
 import { resolveBundledRipgrepBinary } from "./ripgrep-binary.js";
 
 export interface GrepToolInput {
@@ -18,51 +19,25 @@ export interface GrepToolInput {
   maxColumns: number;
 }
 
-export interface GrepMatch {
+/** One file's hits in ripgrep order: `N:text` for a match, `N-text` for a context line. */
+export interface GrepFileResult {
   file: string;
-  line: number;
-  column?: number;
-  text: string;
-  textTruncated?: {
-    originalLength: number;
-    maxChars: number;
-  };
-  submatches: Array<{ start: number; end: number; text: string }>;
-  contextBefore?: GrepContextLine[];
-  contextAfter?: GrepContextLine[];
-}
-
-export interface GrepContextLine {
-  file: string;
-  line: number;
-  text: string;
-  textTruncated?: {
-    originalLength: number;
-    maxChars: number;
-  };
+  lines: string[];
 }
 
 export interface GrepToolOutput {
   query: string;
-  cwd: string;
-  grepPath: string;
-  returnedMatches: number;
-  totalMatchesKnown: number | null;
-  truncated: boolean;
-  matches: GrepMatch[];
-  transportTruncation?: {
-    reason: "resultSize";
-    originalLength: number;
-    matchesBeforeTransport: number;
-    omittedMatches: number;
-    maxChars: number;
-  };
+  /** Search root; every `files[].file` is relative to it. */
+  path: string;
+  matches: number;
+  truncated?: true;
+  files: GrepFileResult[];
   errors?: string[];
 }
 
 export const grepTool: Tool<GrepToolInput> = {
   name: "file_search",
-  description: "Grep files with the bundled ripgrep binary. Accepts absolute paths and cwd-relative paths. It does not exclude heavy directories by default; pass explicit negated glob filters such as !node_modules/** when you want to skip them.",
+  description: "Grep files with the bundled ripgrep binary. Accepts absolute paths and cwd-relative paths. It does not exclude heavy directories by default; pass explicit negated glob filters such as !node_modules/** when you want to skip them. Results are grouped by file (relative to path); each line is `N:text` for a match or `N-text` for context.",
   inputSchema: {
     type: "object",
     properties: {
@@ -88,13 +63,11 @@ export const grepTool: Tool<GrepToolInput> = {
     readOnly: true,
     concurrent: true,
     visible: true,
-    maxResultSizeChars: 24000,
     searchHint: "grep files with bundled ripgrep",
     ignoreUnknownInputProperties: true,
   },
   mapResult(result, request) {
-    if (request.input && typeof request.input === "object" && typeof (request.input as { maxResultChars?: unknown }).maxResultChars === "number") return result.output;
-    return shrinkGrepOutputForTransport(result.output, 21000);
+    return fitGrepOutput(result.output, resolveToolResultBudget(request.input, this));
   },
   validate(input) {
     const record = input as Partial<GrepToolInput>;
@@ -137,7 +110,7 @@ export const grepTool: Tool<GrepToolInput> = {
     if (!stat) return { ok: false, output: { error: `grep.path does not exist: ${target}` } };
 
     options.onProgress?.({ toolName: "file_search", message: `Searching with bundled rg (${platformKey})` });
-    return runRipgrep(executablePath, root, target, input);
+    return runRipgrep(executablePath, root, target, stat.isDirectory() ? target : path.dirname(target), input);
   },
 };
 
@@ -146,29 +119,40 @@ function workingDirectory(context: ToolUseContext): string {
   return path.resolve(snapshot.cwd ?? process.cwd());
 }
 
-async function runRipgrep(
-  executablePath: string,
-  root: string,
-  target: string,
-  input: GrepToolInput,
-): Promise<ToolResult> {
+interface GrepLine {
+  file: string;
+  line: number;
+  text: string;
+  match: boolean;
+}
+
+interface GrepParseState {
+  lines: GrepLine[];
+  matches: number;
+  errors: string[];
+  maxResults: number;
+  contextLines: number;
+  /** Context lines still accepted after the last allowed match. */
+  trailing: number;
+  truncated: boolean;
+  stopped: boolean;
+}
+
+async function runRipgrep(executablePath: string, root: string, target: string, base: string, input: GrepToolInput): Promise<ToolResult> {
   const args = buildArgs(input, target);
-  const state: GrepParseState = {
-    matches: [],
-    errors: [],
-    pendingContext: [],
-    maxResults: input.maxResults,
-    maxContextLines: input.contextLines,
-    truncated: false,
-    stopped: false,
-    overflowedMaxResults: false,
-  };
+  const state: GrepParseState = { lines: [], matches: 0, errors: [], maxResults: input.maxResults, contextLines: input.contextLines, trailing: -1, truncated: false, stopped: false };
   let stderr = "";
   let stdoutBuffer = "";
 
   const launch = executionLaunch(executablePath, args, root, {});
   const child = spawn(launch.file, launch.args, { cwd: launch.cwd, env: launch.env, windowsHide: true });
   child.stdin.end();
+
+  const stop = () => {
+    state.stopped = true;
+    if (launch.signal) launch.signal("SIGTERM");
+    else child.kill();
+  };
 
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk: string) => {
@@ -178,13 +162,8 @@ async function runRipgrep(
     while (newline >= 0) {
       const line = stdoutBuffer.slice(0, newline).trim();
       stdoutBuffer = stdoutBuffer.slice(newline + 1);
-      if (line) handleJsonLine(line, root, state);
-      if (shouldStopGrep(state)) {
-        state.stopped = true;
-        if (launch.signal) launch.signal("SIGTERM");
-        else child.kill();
-        break;
-      }
+      if (line) handleJsonLine(line, state);
+      if (state.stopped) { stop(); break; }
       newline = stdoutBuffer.indexOf("\n");
     }
   });
@@ -201,33 +180,19 @@ async function runRipgrep(
 
     child.on("close", (code) => {
       const remaining = stdoutBuffer.trim();
-      if (remaining && !state.stopped) handleJsonLine(remaining, root, state);
-      const matches = state.matches.slice(0, input.maxResults);
-      const truncated = state.truncated || state.matches.length > input.maxResults;
-
-      const output: GrepToolOutput = {
-        query: input.query,
-        cwd: root,
-        grepPath: target,
-        returnedMatches: matches.length,
-        totalMatchesKnown: truncated ? null : matches.length,
-        truncated,
-        matches,
-        errors: state.errors.length ? state.errors : undefined,
-      };
-
-      if (code === 0 || code === 1 || truncated) {
-        resolve({ ok: true, output, summary: `${matches.length}${truncated ? "+" : ""} match(es)` });
+      if (remaining && !state.stopped) handleJsonLine(remaining, state);
+      const output = buildGrepOutput(input.query, base, state);
+      if (code === 0 || code === 1 || state.truncated) {
+        resolve({ ok: true, output, summary: `${state.matches}${state.truncated ? "+" : ""} match(es)` });
         return;
       }
-
       resolve({ ok: false, output: { ...output, error: stderr.trim() || `rg exited with code ${code}` } });
     });
   });
 }
 
 function buildArgs(input: GrepToolInput, target: string): string[] {
-  const args = ["--json", "--color=never", "--line-number", "--column", "--with-filename", "--max-columns", String(input.maxColumns)];
+  const args = ["--json", "--color=never", "--line-number", "--with-filename", "--max-columns", String(input.maxColumns)];
   if (input.caseMode === "smart") args.push("--smart-case");
   if (input.caseMode === "insensitive") args.push("--ignore-case");
   if (input.fixedStrings) args.push("--fixed-strings");
@@ -238,179 +203,99 @@ function buildArgs(input: GrepToolInput, target: string): string[] {
   return args;
 }
 
-function handleJsonLine(line: string, root: string, state: GrepParseState): void {
+/** ripgrep emits lines per file in order, so keeping its order keeps every match with its own context. */
+function handleJsonLine(raw: string, state: GrepParseState): void {
+  let event: RipgrepJsonEvent;
   try {
-    const event = JSON.parse(line) as RipgrepJsonEvent;
-    if (event.type === "match") {
-      if (state.matches.length >= state.maxResults) {
-        state.truncated = true;
-        state.overflowedMaxResults = true;
-        return;
-      }
-      const match = mapMatchEvent(event, root);
-      if (state.pendingContext.length) {
-        match.contextBefore = state.pendingContext.slice(-state.maxContextLines);
-        state.pendingContext = [];
-      }
-      state.matches.push(match);
-      if (state.matches.length >= state.maxResults) state.truncated = true;
-      return;
-    }
-
-    if (event.type === "context" && state.maxContextLines > 0) {
-      const context = mapContextEvent(event, root);
-      const lastMatch = state.matches[state.matches.length - 1];
-      if (!lastMatch) {
-        state.pendingContext = [...state.pendingContext, context].slice(-state.maxContextLines);
-        return;
-      }
-      const contextAfter = [...(lastMatch.contextAfter ?? []), context].slice(0, state.maxContextLines);
-      lastMatch.contextAfter = contextAfter;
-    }
+    event = JSON.parse(raw) as RipgrepJsonEvent;
   } catch (error) {
     state.errors.push(error instanceof Error ? error.message : String(error));
+    return;
   }
-}
-
-function mapMatchEvent(event: RipgrepJsonEvent, root: string): GrepMatch {
-  const text = normalizeLine(event.data.lines.text);
-  return {
-    file: relativeEventPath(root, event),
-    line: event.data.line_number,
-    column: event.data.submatches[0]?.start + 1,
-    text,
-    submatches: event.data.submatches.map((submatch) => ({
-      start: submatch.start,
-      end: submatch.end,
-      text: submatch.match.text,
-    })),
-  };
-}
-
-function mapContextEvent(event: RipgrepJsonEvent, root: string): GrepContextLine {
-  return {
-    file: relativeEventPath(root, event),
-    line: event.data.line_number,
-    text: normalizeLine(event.data.lines.text),
-  };
-}
-
-function relativeEventPath(root: string, event: RipgrepJsonEvent): string {
-  return path.relative(root, event.data.path.text) || event.data.path.text;
-}
-
-function normalizeLine(text: string): string {
-  return text.replace(/[\r\n]+$/, "");
-}
-
-function shouldStopGrep(state: GrepParseState): boolean {
-  if (!state.truncated) return false;
-  if (state.overflowedMaxResults) return true;
-  if (state.maxContextLines === 0) return true;
-  const lastMatch = state.matches[state.matches.length - 1];
-  return (lastMatch?.contextAfter?.length ?? 0) >= state.maxContextLines;
-}
-
-function shrinkGrepOutputForTransport(output: unknown, maxChars: number): unknown {
-  if (!isGrepOutput(output)) return output;
-  const boundedOutput = boundLongGrepLines(output);
-  const serialized = JSON.stringify(boundedOutput);
-  if (serialized.length <= maxChars) return boundedOutput;
-
-  const originalMatches = boundedOutput.matches;
-  const transportTruncation = {
-    reason: "resultSize" as const,
-    originalLength: serialized.length,
-    matchesBeforeTransport: originalMatches.length,
-    omittedMatches: originalMatches.length,
-    maxChars,
-  };
-  const compacted: GrepToolOutput = {
-    ...boundedOutput,
-    returnedMatches: 0,
-    matches: [],
-    truncated: true,
-    totalMatchesKnown: boundedOutput.truncated ? boundedOutput.totalMatchesKnown : originalMatches.length,
-    transportTruncation,
-  };
-
-  for (let count = originalMatches.length; count >= 0; count -= 1) {
-    compacted.matches = originalMatches.slice(0, count);
-    compacted.returnedMatches = compacted.matches.length;
-    compacted.transportTruncation = {
-      reason: transportTruncation.reason,
-      originalLength: transportTruncation.originalLength,
-      matchesBeforeTransport: transportTruncation.matchesBeforeTransport,
-      maxChars: transportTruncation.maxChars,
-      omittedMatches: originalMatches.length - count,
-    };
-    const candidate = JSON.stringify(compacted);
-    if (candidate.length <= maxChars) return compacted;
+  if (event.type !== "match" && event.type !== "context") return;
+  const match = event.type === "match";
+  if (match && state.matches >= state.maxResults) {
+    state.truncated = true;
+    state.stopped = true;
+    return;
   }
-
-  return compacted;
-}
-
-function isGrepOutput(output: unknown): output is GrepToolOutput {
-  return typeof output === "object" && output !== null && Array.isArray((output as Partial<GrepToolOutput>).matches);
-}
-
-function boundLongGrepLines(output: GrepToolOutput): GrepToolOutput {
-  return {
-    ...output,
-    matches: output.matches.map((match) => ({
-      ...match,
-      ...truncateTextField(match.text, MAX_MATCH_TEXT_CHARS),
-      submatches: match.submatches.map((submatch) => ({
-        ...submatch,
-        text: truncatePlainText(submatch.text, MAX_SUBMATCH_TEXT_CHARS),
-      })),
-      contextBefore: match.contextBefore?.map(truncateContextLine),
-      contextAfter: match.contextAfter?.map(truncateContextLine),
-    })),
-  };
-}
-
-function truncateContextLine(line: GrepContextLine): GrepContextLine {
-  return {
-    ...line,
-    ...truncateTextField(line.text, MAX_CONTEXT_TEXT_CHARS),
-  };
-}
-
-function truncateTextField(text: string, maxChars: number): { text: string; textTruncated?: { originalLength: number; maxChars: number } } {
-  if (text.length <= maxChars) return { text };
-  return {
-    text: `${text.slice(0, maxChars)}...[truncated ${text.length - maxChars} chars]`,
-    textTruncated: { originalLength: text.length, maxChars },
-  };
-}
-
-function truncatePlainText(text: string, maxChars: number): string {
-  return text.length <= maxChars ? text : `${text.slice(0, maxChars)}...[truncated ${text.length - maxChars} chars]`;
+  const previous = state.lines[state.lines.length - 1];
+  const file = event.data.path?.text;
+  if (typeof file !== "string") return;
+  if (!match && state.trailing >= 0) {
+    if (state.trailing === 0 || previous?.file !== file) { state.stopped = true; return; }
+    state.trailing -= 1;
+  }
+  state.lines.push({ file, line: event.data.line_number, text: (event.data.lines?.text ?? "[non-UTF-8 line]").replace(/[\r\n]+$/, ""), match });
+  if (!match) return;
+  state.matches += 1;
+  if (state.matches >= state.maxResults) {
+    state.truncated = true;
+    state.trailing = state.contextLines;
+    if (state.trailing === 0) state.stopped = true;
+  }
 }
 
 const MAX_MATCH_TEXT_CHARS = 4000;
 const MAX_CONTEXT_TEXT_CHARS = 2000;
-const MAX_SUBMATCH_TEXT_CHARS = 500;
 
-interface GrepParseState {
-  matches: GrepMatch[];
-  errors: string[];
-  pendingContext: GrepContextLine[];
-  maxResults: number;
-  maxContextLines: number;
-  truncated: boolean;
-  stopped: boolean;
-  overflowedMaxResults: boolean;
+function buildGrepOutput(query: string, base: string, state: GrepParseState): GrepToolOutput {
+  const files: GrepFileResult[] = [];
+  let current: GrepFileResult | undefined;
+  let currentPath = "";
+  for (const item of state.lines) {
+    if (!current || item.file !== currentPath) {
+      currentPath = item.file;
+      const relative = path.relative(base, item.file);
+      current = { file: !relative || relative.startsWith("..") || path.isAbsolute(relative) ? item.file : relative, lines: [] };
+      files.push(current);
+    }
+    current.lines.push(`${item.line}${item.match ? ":" : "-"}${boundText(item.text, item.match ? MAX_MATCH_TEXT_CHARS : MAX_CONTEXT_TEXT_CHARS)}`);
+  }
+  const output: GrepToolOutput = { query, path: base, matches: state.matches, files };
+  if (state.truncated) output.truncated = true;
+  if (state.errors.length) output.errors = state.errors;
+  return output;
+}
+
+function boundText(text: string, maxChars: number): string {
+  return text.length <= maxChars ? text : `${text.slice(0, maxChars)}…[+${text.length - maxChars} chars]`;
+}
+
+/** Drop trailing lines to fit the effective budget, so the result never degrades to a persisted preview. */
+function fitGrepOutput(output: unknown, budget: number): unknown {
+  if (!isGrepOutput(output) || JSON.stringify(output).length <= budget) return output;
+  const fitted: GrepToolOutput = { ...output, matches: 0, truncated: true, files: [] };
+  let used = JSON.stringify(fitted).length + 8;
+  outer: for (const file of output.files) {
+    const head = JSON.stringify({ file: file.file, lines: [] }).length + 1;
+    if (used + head > budget) break;
+    const kept: GrepFileResult = { file: file.file, lines: [] };
+    for (const line of file.lines) {
+      const cost = JSON.stringify(line).length + 1;
+      if (used + head + cost > budget) {
+        if (kept.lines.length) fitted.files.push(kept);
+        break outer;
+      }
+      kept.lines.push(line);
+      used += cost;
+      if (/^\d+:/.test(line)) fitted.matches += 1;
+    }
+    used += head;
+    fitted.files.push(kept);
+  }
+  return fitted;
+}
+
+function isGrepOutput(output: unknown): output is GrepToolOutput {
+  return typeof output === "object" && output !== null && Array.isArray((output as Partial<GrepToolOutput>).files);
 }
 
 interface RipgrepJsonEvent {
   type: string;
   data: {
-    path: { text: string };
-    lines: { text: string };
+    path?: { text?: string };
+    lines?: { text?: string };
     line_number: number;
-    submatches: Array<{ start: number; end: number; match: { text: string } }>;
   };
 }

@@ -71,13 +71,15 @@ try {
   assert.equal(await page.locator('.tool-observation').count(),1);
   await page.locator('[data-tool=file_edit] .tool-activity-row').click();
   assert.equal(await page.locator('.activity-pin').count(),1);
-  assert.equal(await page.locator('.is-pinned .observation-diff .added').innerText(),'+new');
-  assert.equal(await page.locator('.is-pinned .observation-diff .removed').innerText(),'-old');
+  assert.equal(await page.locator('.is-pinned .fo-head .fo-name').innerText(),'a.ts');
+  assert.equal(await page.locator('.is-pinned .fo-row.is-add .fo-t').innerText(),'new');
+  assert.equal(await page.locator('.is-pinned .fo-row.is-add .fo-n').innerText(),'+','a draft has no line number yet');
+  assert.equal(await page.locator('.is-pinned .fo-row.is-del .fo-t').innerText(),'old');
   await page.evaluate(()=>window.__streams.at(-1).handlers.delta({data:JSON.stringify({sessionId:'fake-image-create',operations:[{type:'line.activity.input',id:'edit',changes:[{op:'append',path:['newString'],value:' suffix'}]}]})}));
-  await page.locator('.is-pinned .observation-diff .added').filter({hasText:'+new suffix'}).waitFor();
-  await page.evaluate(()=>window.__streams.at(-1).handlers.delta({data:JSON.stringify({sessionId:'fake-image-create',operations:[{type:'line.patch',id:'edit',patch:{live:false,titleStatus:'success',activity:{phase:'completed',input:{path:'a.ts',oldString:'old',newString:'new'}},observation:{patch:[{oldStart:1,oldLines:1,newStart:1,newLines:1,lines:['-actual','+applied']}]}}}]})}));
-  await page.locator('.is-pinned .observation-diff .added').filter({hasText:'+applied'}).waitFor();
-  assert.equal(await page.locator('.is-pinned .observation-diff.is-draft').count(),0);
+  await page.locator('.is-pinned .fo-row.is-add .fo-t').filter({hasText:'new suffix'}).waitFor();
+  await page.evaluate(()=>window.__streams.at(-1).handlers.delta({data:JSON.stringify({sessionId:'fake-image-create',operations:[{type:'line.patch',id:'edit',patch:{live:false,titleStatus:'success',activity:{phase:'completed',input:{path:'a.ts',oldString:'old',newString:'new'}},observation:{path:'a.ts',replacements:1,startLines:[7]}}}]})}));
+  await page.locator('.is-pinned .fo-row.is-add .fo-n').filter({hasText:'7'}).waitFor();
+  assert.equal(await page.locator('.is-pinned .fo.is-draft').count(),0);
   await page.locator('[data-tool=plan_update] .tool-activity-row').click();
   assert.equal(await page.locator('.is-pinned .activity-plan .activity-plan').count(),1);
   assert.ok(!(await page.locator('.tool-observation.is-pinned').innerText()).includes('进行中'));
@@ -130,8 +132,9 @@ try {
   await page.waitForTimeout(1000);
   const observerLayout=()=>page.evaluate(()=>{const root=document.querySelector('.tool-observation.is-pinned'),view=root.querySelector('.tool-observation-viewport'),anchor=root.parentElement,next=document.querySelector('.message.assistant');return {root:root.getBoundingClientRect().height,view:view.getBoundingClientRect().height,anchor:anchor.getBoundingClientRect().height,anchorBottom:anchor.getBoundingClientRect().bottom,rootBottom:root.getBoundingClientRect().bottom,nextTop:next?.getBoundingClientRect().top,scroll:view.scrollHeight,client:view.clientHeight}});
   let layout=await observerLayout();
-  assert.equal(layout.view,36,'two text lines use their real height without trailing blank lines');
-  assert.equal(layout.root,50,'pinned observer adds compact padding and dashed border');
+  // A 20px file header, then two 18px text lines.
+  assert.equal(layout.view,20+36,'two text lines use their real height without trailing blank lines');
+  assert.equal(layout.root,20+50,'pinned observer adds compact padding and dashed border');
   assert.equal(layout.anchor,layout.root+6,'pinned anchor includes only the six-pixel top gap');
   assert.equal(layout.anchorBottom,layout.rootBottom,'no reserved blank space after the observer');
   assert.ok(Math.abs(layout.nextTop-layout.rootBottom)<=1,'hidden main leaves no reserved space');
@@ -149,9 +152,9 @@ try {
   await page.locator('.is-pinned .tool-observation-viewport').hover();await page.mouse.wheel(0,120);await page.waitForTimeout(150);
   assert.ok(await page.locator('.is-pinned .tool-observation-viewport').evaluate(el=>el.scrollTop)>0,'pin supports mouse scrolling');
   await deliver([{type:'line.patch',id:'sized-read',patch:{observation:{content:'one short line'}}}]);
-  await page.waitForTimeout(200);layout=await observerLayout();assert.equal(layout.view,18,'window shrinks again when content becomes short');assert.equal(layout.anchor,38);
+  await page.waitForTimeout(200);layout=await observerLayout();assert.equal(layout.view,20+18,'window shrinks again when content becomes short');assert.equal(layout.anchor,20+38);
   await deliver([{type:'line.patch',id:'sized-read',patch:{observation:{content:''}}}]);
-  await page.waitForTimeout(200);layout=await observerLayout();assert.equal(layout.view,0,'empty content does not reserve a text window');
+  await page.waitForTimeout(200);layout=await observerLayout();assert.equal(layout.view,20,'empty content keeps only the file header, no text window');
   await deliver([{type:'line.patch',id:'plan',patch:{activity:{phase:'completed',input:{items:[{description:'One compact task',status:'pending'}]}}}}]);
   await page.locator('[data-tool=plan_update] .tool-activity-row').click();
   await page.waitForTimeout(200);layout=await observerLayout();assert.equal(layout.view,24,'one plan item fits compact text and padding');
@@ -163,7 +166,7 @@ try {
   await page.waitForTimeout(1100);
   assert.equal(await page.locator('.tool-observation.is-main').count(),1);
   assert.equal(await page.locator('.tool-observation.is-pinned').count(),1);
-  assert.equal(await page.locator('.is-main pre').innerText(),'new automatic target');
+  assert.equal(await page.locator('.is-main .fo-row .fo-t').innerText(),'new automatic target');
   assert.equal(await page.locator('.tool-history-entry').filter({has:page.locator('[data-tool=plan_update]')}).locator('.tool-observation.is-pinned').count(),1,'pin lives directly below its own tool');
   assert.equal(await page.locator('.is-main').evaluate(el=>el.inert),true);
   assert.equal(await page.locator('.is-main').evaluate(el=>getComputedStyle(el).pointerEvents),'none');

@@ -4715,11 +4715,12 @@ function formatListToolResult(output: Record<string, unknown>, ok: boolean): str
 
   const pathValue = typeof output.path === "string" ? output.path : "";
   const returnedEntries = typeof output.returnedEntries === "number" ? output.returnedEntries : undefined;
-  const totalFiles = typeof output.totalFiles === "number" ? output.totalFiles : undefined;
-  const totalDirectories = typeof output.totalDirectories === "number" ? output.totalDirectories : undefined;
+  const totalFiles = typeof output.files === "number" ? output.files : typeof output.totalFiles === "number" ? output.totalFiles : undefined;
+  const totalDirectories = typeof output.dirs === "number" ? output.dirs : typeof output.totalDirectories === "number" ? output.totalDirectories : undefined;
   const entries = Array.isArray(output.entries) ? output.entries : [];
   const names = entries
     .map((entry) => {
+      if (typeof entry === "string") return entry;
       if (!isRecord(entry) || typeof entry.name !== "string") return undefined;
       return entry.type === "directory" ? `${entry.name}/` : entry.name;
     })
@@ -4748,8 +4749,8 @@ function formatReadToolResult(output: Record<string, unknown>, ok: boolean): str
   const startLine = typeof output.startLine === "number" ? output.startLine : undefined;
   const endLine = typeof output.endLine === "number" ? output.endLine : undefined;
   const totalLines = typeof output.totalLines === "number" ? output.totalLines : undefined;
-  const hasMoreBefore = output.hasMoreBefore === true;
-  const hasMoreAfter = output.hasMoreAfter === true;
+  const hasMoreBefore = output.hasMoreBefore === true || (startLine ?? 1) > 1;
+  const hasMoreAfter = output.hasMoreAfter === true || (endLine !== undefined && totalLines !== undefined && endLine < totalLines);
   const content = typeof output.content === "string" ? output.content.trimEnd() : "";
   const contentLines = content ? content.split("\n") : [];
 
@@ -4800,6 +4801,21 @@ function formatWebSearchToolResult(output: Record<string, unknown>, ok: boolean)
 function formatGrepToolResult(output: Record<string, unknown>, ok: boolean): string {
   const error = typeof output.error === "string" ? output.error : undefined;
   if (!ok || error) return ["search failed", error ?? formatReplData(output, 1200)].join("\n");
+  if (Array.isArray(output.files)) {
+    const count = typeof output.matches === "number" ? output.matches : 0;
+    const grouped = [`${count}${output.truncated === true ? "+" : ""} ${count === 1 ? "match" : "matches"}`, `${dimAnsi("query")} ${String(output.query ?? "")}`, `${dimAnsi("path")} ${String(output.path ?? "")}`];
+    let shown = 0;
+    for (const file of output.files) {
+      if (!isRecord(file) || typeof file.file !== "string" || !Array.isArray(file.lines) || shown >= GREP_MATCH_PREVIEW_COUNT) continue;
+      grouped.push("", file.file);
+      for (const line of file.lines) {
+        if (typeof line !== "string") continue;
+        grouped.push(/^\d+:/.test(line) ? `  ${line}` : dimAnsi(`  ${line}`));
+        if (/^\d+:/.test(line)) shown += 1;
+      }
+    }
+    return grouped.join("\n");
+  }
 
   const query = typeof output.query === "string" ? output.query : undefined;
   const grepPath = typeof output.grepPath === "string" ? output.grepPath : undefined;

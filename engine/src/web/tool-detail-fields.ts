@@ -92,7 +92,8 @@ export function classifyToolDetailFields(source: SanitizedToolFieldsSource): Too
   const file = spec?.category.startsWith('file-') === true;
   let actualPath = absent('actualPath', file ? 'not-provided' : 'not-applicable');
   if (file) {
-    const returned = field('actualPath', 'result', canonicalName === 'file_search' ? 'grepPath' : 'path');
+    const legacyGrep = canonicalName === 'file_search' && !!output && own(output, 'grepPath');
+    const returned = field('actualPath', 'result', legacyGrep ? 'grepPath' : 'path');
     actualPath = returned.state === 'provided' && absolute(returned.value) ? returned : field('actualPath', 'input', 'path', !(spec?.required ?? []).includes('path'));
   }
   let object = spec?.object ? field('object', 'input', spec.object) : absent('object', spec ? 'not-applicable' : 'not-provided');
@@ -117,7 +118,7 @@ export function classifyToolDetailFields(source: SanitizedToolFieldsSource): Too
   const resultValue = record(source.output);
   const emptyResult = outputState === 'complete' && source.output !== undefined && (empty(source.output)
     || (canonicalName === 'web_search' && !!resultValue && own(resultValue, 'results') && empty(resultValue.results))
-    || (canonicalName === 'file_search' && !!resultValue && own(resultValue, 'matches') && empty(resultValue.matches)));
+    || (canonicalName === 'file_search' && !!resultValue && own(resultValue, 'matches') && (empty(resultValue.matches) || resultValue.matches === 0)));
   return {
     toolName: source.toolName, canonicalName, category: spec?.category ?? 'other',
     purpose: metadata('purpose'), subject: metadata('subject'), object, keyParameters,

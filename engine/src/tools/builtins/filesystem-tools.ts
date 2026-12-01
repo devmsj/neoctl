@@ -2,6 +2,7 @@ import { readArchivedUserMessage } from "../../session/user-message-archive.js";
 import { executionFs as fs } from "../../execution/filesystem.js";
 import path from "node:path";
 import type { Tool, ToolResult, ToolUseContext } from "../tool.js";
+import { resolveToolResultBudget } from "../runtime-input.js";
 
 export interface ReadFileToolInput {
   path: string;
@@ -20,7 +21,7 @@ export interface ListDirectoryToolInput {
 
 export const readFileTool: Tool<ReadFileToolInput> = {
   name: "file_read",
-  description: "Read a text file by line range. Use offset and limit to inspect specific locations without loading the whole file.",
+  description: "Read a text file by line range. Use offset and limit to inspect specific locations without loading the whole file. Content lines are `N<TAB>text`; the line number and tab are not part of the file. Continue after endLine when endLine < totalLines.",
   inputSchema: {
     type: "object",
     properties: {
@@ -36,7 +37,6 @@ export const readFileTool: Tool<ReadFileToolInput> = {
     readOnly: true,
     concurrent: true,
     visible: true,
-    maxResultSizeChars: 30000,
     searchHint: "read a file line range",
     ignoreUnknownInputProperties: true,
   },
@@ -80,32 +80,62 @@ export const readFileTool: Tool<ReadFileToolInput> = {
     const totalLines = lines.length === 1 && lines[0] === "" ? 0 : lines.length;
     const startIndex = Math.min(Math.max(0, input.offset - 1), totalLines);
     const endIndex = Math.min(totalLines, startIndex + input.limit);
-    const selected = lines.slice(startIndex, endIndex).map((line, index) => ({
-      line: startIndex + index + 1,
-      text: line,
-    }));
-
-    return {
-      ok: true,
-      output: {
-        path: target,
-        offset: input.offset,
-        limit: input.limit,
-        startLine: selected[0]?.line,
-        endLine: selected[selected.length - 1]?.line,
-        totalLines,
-        hasMoreBefore: startIndex > 0,
-        hasMoreAfter: endIndex < totalLines,
-        content: selected.map((line) => `${String(line.line).padStart(4, " ")} | ${line.text}`).join("\n"),
-      },
-      summary: selected.length ? `lines ${selected[0].line}-${selected[selected.length - 1].line} of ${totalLines}` : `0 lines of ${totalLines}`,
+    const selected = lines.slice(startIndex, endIndex);
+    const output: ReadFileOutput = {
+      path: target,
+      startLine: selected.length ? startIndex + 1 : undefined,
+      endLine: selected.length ? startIndex + selected.length : undefined,
+      totalLines,
+      content: selected.map((line, index) => `${startIndex + index + 1}\t${line}`).join("\n"),
     };
+    return { ok: true, output, summary: selected.length ? `lines ${output.startLine}-${output.endLine} of ${totalLines}` : `0 lines of ${totalLines}` };
+  },
+  mapResult(result, request) {
+    const target = (request.input as { path?: unknown } | undefined)?.path;
+    if (typeof target === "string" && target.startsWith("neo://session/")) return result.output;
+    return fitReadOutput(result.output, resolveToolResultBudget(request.input, this));
   },
 };
 
+/** Lines are `N<TAB>text`; the range is endLine/totalLines, so callers continue with offset=endLine+1. */
+export interface ReadFileOutput {
+  path: string;
+  startLine?: number;
+  endLine?: number;
+  totalLines: number;
+  content: string;
+}
+
+const READ_LINE_MAX_CHARS = 2000;
+
+/** Keep whole lines within the effective budget instead of replacing the read with a persisted preview. */
+function fitReadOutput(output: unknown, budget: number): unknown {
+  if (!isReadOutput(output) || output.startLine === undefined) return output;
+  if (JSON.stringify(output).length <= budget) return output;
+  const lines = output.content.split("\n").map((line) => {
+    const tab = line.indexOf("\t");
+    const text = line.slice(tab + 1);
+    return text.length > READ_LINE_MAX_CHARS ? `${line.slice(0, tab + 1 + READ_LINE_MAX_CHARS)}…[+${text.length - READ_LINE_MAX_CHARS} chars]` : line;
+  });
+  const overhead = JSON.stringify({ ...output, content: "" }).length + 16;
+  let used = overhead;
+  let count = 0;
+  for (const line of lines) {
+    const cost = JSON.stringify(line).length - 1;
+    if (count > 0 && used + cost > budget) break;
+    used += cost;
+    count += 1;
+  }
+  return { ...output, endLine: output.startLine + count - 1, content: lines.slice(0, count).join("\n") };
+}
+
+function isReadOutput(value: unknown): value is ReadFileOutput {
+  return !!value && typeof value === "object" && typeof (value as ReadFileOutput).content === "string" && typeof (value as ReadFileOutput).totalLines === "number";
+}
+
 export const listDirectoryTool: Tool<ListDirectoryToolInput> = {
   name: "file_list",
-  description: "List a file or directory. Recursive listings are bounded and skip heavy directories by default; use exclude/maxDepth to control scope.",
+  description: "List a file or directory. Recursive listings are bounded and skip heavy directories by default; use exclude/maxDepth to control scope. Each entry is one line relative to path: two spaces of indent per depth, directories end with \"/\", files show their size.",
   inputSchema: {
     type: "object",
     properties: {
@@ -127,13 +157,11 @@ export const listDirectoryTool: Tool<ListDirectoryToolInput> = {
     readOnly: true,
     concurrent: true,
     visible: true,
-    maxResultSizeChars: 30000,
     searchHint: "list directory entries and file counts",
     ignoreUnknownInputProperties: true,
   },
   mapResult(result, request) {
-    if (request.input && typeof request.input === "object" && typeof (request.input as { maxResultChars?: unknown }).maxResultChars === "number") return result.output;
-    return shrinkDirectoryOutputForTransport(result.output, 26000);
+    return shrinkDirectoryOutputForTransport(result.output, resolveToolResultBudget(request.input, this));
   },
   validate(input) {
     const record = input as Partial<ListDirectoryToolInput>;
@@ -183,7 +211,7 @@ export const listDirectoryTool: Tool<ListDirectoryToolInput> = {
 };
 
 async function listDirectory(target: string, input: ListDirectoryToolInput): Promise<ToolResult> {
-  const entries: ListedEntry[] = [];
+  const entries: string[] = [];
   const extensionCounts = new Map<string, number>();
   const excludedCounts = new Map<string, number>();
   const maxDepth = input.maxDepth ?? (input.recursive ? 4 : 0);
@@ -215,15 +243,7 @@ async function listDirectory(target: string, input: ListDirectoryToolInput): Pro
       }
 
       if (entries.length < input.maxEntries) {
-        entries.push({
-          path: fullPath,
-          name: child.name,
-          type: child.isDirectory() ? "directory" : child.isFile() ? "file" : "other",
-          size: childStat.size,
-          mtime: childStat.mtime.toISOString(),
-          depth,
-          extension: child.isFile() ? path.extname(child.name) || undefined : undefined,
-        });
+        entries.push(formatListEntry(child.name, depth, child.isDirectory() ? "directory" : child.isFile() ? "file" : "other", childStat.size));
       } else {
         truncated = true;
       }
@@ -234,25 +254,28 @@ async function listDirectory(target: string, input: ListDirectoryToolInput): Pro
 
   await visit(target, 0);
 
-  return {
-    ok: true,
-    output: {
-      path: target,
-      type: "directory",
-      recursive: input.recursive,
-      maxDepth,
-      exclude,
-      totalFiles,
-      totalDirectories,
-      returnedEntries: entries.length,
-      truncated,
-      truncation: truncated ? { reason: "maxEntries", maxEntries: input.maxEntries } : undefined,
-      excludedCounts: Object.fromEntries([...excludedCounts.entries()].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))),
-      extensionCounts: Object.fromEntries([...extensionCounts.entries()].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))),
-      entries,
-    },
-    summary: `${totalFiles} file(s), ${totalDirectories} directory(s)${truncated ? ", truncated" : ""}`,
-  };
+  const sortedCounts = (counts: Map<string, number>) => Object.fromEntries([...counts.entries()].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0])));
+  const output: DirectoryOutput = { path: target, type: "directory", files: totalFiles, dirs: totalDirectories, entries };
+  if (truncated) output.truncated = true;
+  if (excludedCounts.size) output.excluded = sortedCounts(excludedCounts);
+  if (input.recursive && extensionCounts.size) output.extensions = sortedCounts(extensionCounts);
+  return { ok: true, output, summary: `${totalFiles} file(s), ${totalDirectories} directory(s)${truncated ? ", truncated" : ""}` };
+}
+
+/** One line per entry: two spaces per depth, directories end with "/", files carry a size after two spaces. */
+function formatListEntry(name: string, depth: number, type: "directory" | "file" | "other", size: number): string {
+  const indent = "  ".repeat(depth);
+  if (type === "directory") return `${indent}${name}/`;
+  return type === "file" ? `${indent}${name}  ${formatByteSize(size)}` : `${indent}${name}`;
+}
+
+function formatByteSize(size: number): string {
+  if (size < 1024) return `${size}B`;
+  const units = ["KB", "MB", "GB"];
+  let value = size / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+  return `${value >= 10 ? Math.round(value) : Math.round(value * 10) / 10}${units[unit]}`;
 }
 
 const DEFAULT_LIST_EXCLUDES = [
@@ -299,29 +322,15 @@ function entrySortRank(entry: { isDirectory(): boolean; isFile(): boolean; name:
 
 function shrinkDirectoryOutputForTransport(output: unknown, maxChars: number): unknown {
   if (!isDirectoryOutput(output)) return output;
-  const serialized = JSON.stringify(output);
-  if (serialized.length <= maxChars) return output;
-
-  const originalEntries = output.entries;
-  const compacted: DirectoryOutput = {
-    ...output,
-    returnedEntries: 0,
-    entries: [],
-    transportTruncation: {
-      reason: "resultSize",
-      originalLength: serialized.length,
-      entriesBeforeTransport: originalEntries.length,
-      maxChars,
-    },
-  };
-
-  for (let count = Math.min(originalEntries.length, output.returnedEntries); count >= 0; count -= 1) {
-    compacted.entries = originalEntries.slice(0, count);
-    compacted.returnedEntries = compacted.entries.length;
-    const candidate = JSON.stringify(compacted);
-    if (candidate.length <= maxChars) return compacted;
+  if (JSON.stringify(output).length <= maxChars) return output;
+  const compacted: DirectoryOutput = { ...output, truncated: true, entries: [] };
+  let used = JSON.stringify(compacted).length;
+  for (const entry of output.entries) {
+    const cost = JSON.stringify(entry).length + 1;
+    if (used + cost > maxChars) break;
+    compacted.entries.push(entry);
+    used += cost;
   }
-
   return compacted;
 }
 
@@ -337,34 +346,13 @@ function looksBinary(buffer: Buffer): boolean {
   return false;
 }
 
-interface ListedEntry {
-  path: string;
-  name: string;
-  type: "directory" | "file" | "other";
-  size: number;
-  mtime: string;
-  depth: number;
-  extension?: string;
-}
-
-interface DirectoryOutput {
+export interface DirectoryOutput {
   path: string;
   type: "directory";
-  recursive: boolean;
-  maxDepth: number;
-  exclude: string[];
-  totalFiles: number;
-  totalDirectories: number;
-  returnedEntries: number;
-  truncated: boolean;
-  truncation?: { reason: string; maxEntries: number };
-  transportTruncation?: {
-    reason: "resultSize";
-    originalLength: number;
-    entriesBeforeTransport: number;
-    maxChars: number;
-  };
-  excludedCounts: Record<string, number>;
-  extensionCounts: Record<string, number>;
-  entries: ListedEntry[];
+  files: number;
+  dirs: number;
+  entries: string[];
+  truncated?: true;
+  excluded?: Record<string, number>;
+  extensions?: Record<string, number>;
 }

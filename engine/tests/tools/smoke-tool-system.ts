@@ -260,24 +260,13 @@ async function main(): Promise<void> {
     { id: "write", name: "file_write", input: { description: "Run the smoke test operation", path: path.join(tempDir, "nested", "write.txt"), content: "full\ncontent\n" } },
     context,
   );
-  const grepOutput = toolOutput(grep[grep.length - 1]) as {
-    cwd?: string;
-    grepPath?: string;
-    returnedMatches?: number;
-    totalMatchesKnown?: number | null;
-  };
-  const truncatedGrepOutput = toolOutput(truncatedGrep[truncatedGrep.length - 1]) as {
-    returnedMatches?: number;
-    totalMatchesKnown?: number | null;
-    truncated?: boolean;
-  };
-  const contextGrepOutput = toolOutput(contextGrep[contextGrep.length - 1]) as {
-    matches?: Array<{ contextBefore?: unknown[]; contextAfter?: unknown[] }>;
-  };
+  type GrepSmokeOutput = { path?: string; matches?: number; truncated?: boolean; files?: Array<{ file: string; lines: string[] }> };
+  const grepOutput = toolOutput(grep[grep.length - 1]) as GrepSmokeOutput;
+  const truncatedGrepOutput = toolOutput(truncatedGrep[truncatedGrep.length - 1]) as GrepSmokeOutput;
+  const contextGrepOutput = toolOutput(contextGrep[contextGrep.length - 1]) as GrepSmokeOutput;
   const recursiveListOutput = toolOutput(recursiveList[recursiveList.length - 1]) as {
-    exclude?: string[];
-    excludedCounts?: Record<string, number>;
-    entries?: Array<{ name: string; path: string }>;
+    excluded?: Record<string, number>;
+    entries?: string[];
   };
   const execOutput = toolOutput(exec[exec.length - 1]) as {
     exit_code?: number | null;
@@ -288,20 +277,9 @@ async function main(): Promise<void> {
   const execFailureOutput = toolOutput(execFailure[execFailure.length - 1]) as {
     exit_code?: number | null;
   };
-  const editCreateOutput = toolOutput(editCreate[editCreate.length - 1]) as {
-    operation?: string;
-    replacements?: number;
-    patch?: unknown[];
-  };
-  const editReplaceAllOutput = toolOutput(editReplaceAll[editReplaceAll.length - 1]) as {
-    operation?: string;
-    replacements?: number;
-    patch?: unknown[];
-  };
-  const editCrlfWithLfOldStringOutput = toolOutput(editCrlfWithLfOldString[editCrlfWithLfOldString.length - 1]) as {
-    operation?: string;
-    replacements?: number;
-  };
+  const editCreateOutput = toolOutput(editCreate[editCreate.length - 1]) as { created?: boolean; lines?: number };
+  const editReplaceAllOutput = toolOutput(editReplaceAll[editReplaceAll.length - 1]) as { replacements?: number; startLines?: number[] };
+  const editCrlfWithLfOldStringOutput = toolOutput(editCrlfWithLfOldString[editCrlfWithLfOldString.length - 1]) as { replacements?: number; startLines?: number[]; normalized?: boolean };
   const webSearchOutput = toolOutput(webSearch[webSearch.length - 1]) as {
     provider?: string;
     returnedResults?: number;
@@ -409,10 +387,7 @@ async function main(): Promise<void> {
     total?: number;
     items?: Array<{ status?: string; subitems?: Array<{ status?: string }> }>;
   };
-  const writeOutput = toolOutput(write[write.length - 1]) as {
-    operation?: string;
-    bytesAfter?: number;
-  };
+  const writeOutput = toolOutput(write[write.length - 1]) as { created?: boolean; lines?: number };
   const started = Date.now();
   const batch = await runTools(
     [
@@ -442,8 +417,9 @@ async function main(): Promise<void> {
       generatedLargeDefinition?.inputSchema.properties?.maxResultChars?.description === "Override result budget for this call. Default 48000; range 1-200000 serialized characters.",
     grepOk: toolOk(grep[grep.length - 1]),
     grepFindsFile: JSON.stringify(grep[grep.length - 1]).includes("grep-tool.ts"),
-    grepFields: grepOutput.cwd !== undefined && grepOutput.grepPath !== undefined,
-    grepKnownTotal: grepOutput.returnedMatches === grepOutput.totalMatchesKnown,
+    grepFields: grepOutput.path !== undefined && Array.isArray(grepOutput.files) && grepOutput.truncated === undefined,
+    grepGroupedRelativePaths: (grepOutput.files ?? []).every((item) => !item.file.startsWith("..") && !path.isAbsolute(item.file) && item.lines.every((line) => /^\d+[:-]/.test(line))),
+    grepCountMatchesLines: grepOutput.matches === (grepOutput.files ?? []).reduce((sum, item) => sum + item.lines.filter((line) => /^\d+:/.test(line)).length, 0),
     grepNoLegacyRoot: !JSON.stringify(grep[grep.length - 1]).includes('"root"'),
     truncatedGrepOk: toolOk(truncatedGrep[truncatedGrep.length - 1]),
     webSearchOk: toolOk(webSearch[webSearch.length - 1]),
@@ -479,16 +455,14 @@ async function main(): Promise<void> {
       String(planTool.description).includes("split it into subitems") &&
       JSON.stringify(planTool.inputSchema).includes("subitems"),
     truncatedGrepCounts:
-      truncatedGrepOutput.returnedMatches === 1 &&
-      truncatedGrepOutput.totalMatchesKnown === null &&
+      truncatedGrepOutput.matches === 1 &&
       truncatedGrepOutput.truncated === true,
     contextGrepOk: toolOk(contextGrep[contextGrep.length - 1]),
-    contextGrepLines:
-      (contextGrepOutput.matches?.some((match) => (match.contextBefore?.length ?? 0) > 0) ?? false) ||
-      (contextGrepOutput.matches?.some((match) => (match.contextAfter?.length ?? 0) > 0) ?? false),
+    contextGrepLines: (contextGrepOutput.files ?? []).some((item) => item.lines.some((line) => /^\d+-/.test(line))),
     readOk: toolOk(read[read.length - 1]),
     readLineMetadata: JSON.stringify(read[read.length - 1]).includes('"startLine":1'),
     readContent: JSON.stringify(read[read.length - 1]).includes("spawn"),
+    readCompactLines: /"content":"1\\t/.test(JSON.stringify(read[read.length - 1])) && !JSON.stringify(read[read.length - 1]).includes('"offset"'),
     listOk: toolOk(list[list.length - 1]),
     listFindsFile: JSON.stringify(list[list.length - 1]).includes("grep-tool.ts"),
     simpleReadOnlyToolsTolerateDescription:
@@ -498,15 +472,11 @@ async function main(): Promise<void> {
       toolOk(editWithDescription[editWithDescription.length - 1]) &&
       toolOk(writeWithDescription[writeWithDescription.length - 1]),
     recursiveListOk: toolOk(recursiveList[recursiveList.length - 1]),
-    recursiveListDefaultExcludes:
-      recursiveListOutput.exclude?.includes(".git") === true &&
-      recursiveListOutput.exclude?.includes(".idea") === true &&
-      recursiveListOutput.exclude?.includes(".agent-tasks") === true,
     recursiveListTracksExcluded:
-      recursiveListOutput.excludedCounts?.[".idea"] !== undefined &&
-      recursiveListOutput.excludedCounts?.[".agent-tasks"] !== undefined,
+      recursiveListOutput.excluded?.[".idea"] !== undefined &&
+      recursiveListOutput.excluded?.[".agent-tasks"] !== undefined,
     recursiveListEntriesClean:
-      recursiveListOutput.entries?.every((entry) => ![".git", ".idea", ".agent-tasks", "node_modules", "dist"].includes(entry.name)) === true,
+      recursiveListOutput.entries?.every((entry) => ![".git", ".idea", ".agent-tasks", "node_modules", "dist"].includes(entry.trim().replace(/\/$|  \S+$/, ""))) === true,
     disabledToolHidden,
     disabledToolRestored,
     legacyExecAliasesRemoved:
@@ -529,24 +499,27 @@ async function main(): Promise<void> {
       interactiveWriteOutput.stdout?.includes("received:hello") === true,
     editCreateOk:
       toolOk(editCreate[editCreate.length - 1]) &&
-      editCreateOutput.operation === "create" &&
-      editCreateOutput.replacements === 1 &&
-      (editCreateOutput.patch?.length ?? 0) > 0,
+      editCreateOutput.created === true &&
+      editCreateOutput.lines === 3 &&
+      !JSON.stringify(editCreate[editCreate.length - 1]).includes("alpha"),
     editAmbiguousRejected: !toolOk(editAmbiguous[editAmbiguous.length - 1]),
     editReplaceAllOk:
       toolOk(editReplaceAll[editReplaceAll.length - 1]) &&
-      editReplaceAllOutput.operation === "edit" &&
       editReplaceAllOutput.replacements === 2 &&
+      JSON.stringify(editReplaceAllOutput.startLines) === "[1,3]" &&
+      !JSON.stringify(editReplaceAll[editReplaceAll.length - 1]).includes("gamma") &&
       (await fs.readFile(path.join(tempDir, "sample.txt"), "utf8")).includes("gamma\nbeta\ngamma"),
     editCrlfWithLfOldStringOk:
       toolOk(editCrlfWithLfOldString[editCrlfWithLfOldString.length - 1]) &&
-      editCrlfWithLfOldStringOutput.operation === "edit" &&
       editCrlfWithLfOldStringOutput.replacements === 1 &&
+      JSON.stringify(editCrlfWithLfOldStringOutput.startLines) === "[1]" &&
+      editCrlfWithLfOldStringOutput.normalized === true &&
       (await fs.readFile(crlfPath, "utf8")) === "uno\r\ndos\r\nthree\r\n",
     writeOk:
       toolOk(write[write.length - 1]) &&
-      writeOutput.operation === "create" &&
-      writeOutput.bytesAfter === Buffer.byteLength("full\ncontent\n") &&
+      writeOutput.created === true &&
+      writeOutput.lines === 2 &&
+      !JSON.stringify(write[write.length - 1]).includes("full\\ncontent") &&
       (await fs.readFile(path.join(tempDir, "nested", "write.txt"), "utf8")) === "full\ncontent\n",
     batchMessages: batch.messages.length === 2,
     batchConcurrent: elapsedMs < 110,

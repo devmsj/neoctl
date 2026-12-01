@@ -213,7 +213,8 @@ const finishedLines=repl.snapshot(false).lines.filter(line=>line.toolUseId===dra
 assert.equal(finishedLines.length,1);
 assert.equal(finishedLines[0]?.activity?.phase,'completed');
 assert.equal(finishedLines[0]?.activity?.input.newString,'new');
-assert.ok(Array.isArray(finishedLines[0]?.observation?.patch));
+assert.deepEqual(finishedLines[0]?.observation?.startLines, [1], 'legacy patch results are projected to their start line');
+assert.equal(finishedLines[0]?.observation?.patch, undefined, 'the page never receives the patch body');
 console.log("web history smoke ok");
 
 // The additional hidden image message projects pixels only, tied to its source call.

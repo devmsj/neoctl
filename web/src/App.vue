@@ -939,9 +939,19 @@ const showMainObservation=computed(()=>(showTranscriptLoading.value || subagentL
 // The live preview keeps the last few observed steps of the current tool phase, oldest first; it resets
 // when the phase ends (the preview closes) or the viewed agent changes.
 const feedIds = ref([])
+// A step from before the last assistant reply belongs to an earlier phase, even if it is briefly still the observed one.
+function inCurrentToolPhase(lines, id) {
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const line = lines[index]
+    if (line.id === id) return true
+    if (line.kind === 'assistant' && typeof line.text === 'string' && line.text.trim()) return false
+  }
+  return false
+}
 watch(() => showMainObservation.value ? activityObserved.value?.id ?? null : null, id => {
   if (id == null) { if (!showMainObservation.value && feedIds.value.length) feedIds.value = []; return }
-  if (!feedIds.value.includes(id)) feedIds.value = [...feedIds.value, id].slice(-3)
+  if (feedIds.value.includes(id) || !inCurrentToolPhase(activityLines.value, id)) return
+  feedIds.value = [...feedIds.value, id].slice(-3)
 }, { immediate: true })
 watch(agentViewKey, () => { feedIds.value = [] })
 // A step the user pinned is shown in its pinned window, never a second time in the feed.

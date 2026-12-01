@@ -4739,28 +4739,19 @@ function buildToolResultDisplay(toolName: string, output: unknown, ok: boolean):
   let subject = toolDisplaySubject(toolName, data);
   let purpose = stringValue(data.description);
 
-  if ((toolName === "file_edit" || toolName === "file_write") && isEditToolOutput(data)) {
-    subject = data.path;
-    pushToolPreview(previews, undefined, "diff", compactEditDiff(data));
+  if (FILE_TOOLS.has(toolName)) {
+    // Content lives once, in the observation projection (plus the call input for edits/writes).
+    subject = toolName === "file_search" ? stringValue(data.query) : stringValue(data.path) || subject;
+    if (toolName === "file_read" && numberValue(data.startLine) !== undefined && numberValue(data.endLine) !== undefined) pushToolFact(facts, "范围", `${data.startLine}–${data.endLine} 行`);
   } else if (isExecOutput(data)) {
     subject = undefined;
     purpose = stringValue(data.description);
     pushToolPreview(previews, "命令", "code", data.command);
     previews.push(...terminalPreviews(data));
     facts.push(...terminalFacts(data));
-  } else if (toolName === "file_search") {
-    subject = stringValue(data.query) || stringValue(data.grepPath) || stringValue(data.path);
-    pushToolPreview(previews, undefined, "list", grepPreview(data));
   } else if (toolName === "web_search") {
     subject = stringValue(data.query);
     pushToolPreview(previews, undefined, "list", searchPreview(data));
-  } else if (toolName === "file_read") {
-    subject = stringValue(data.path);
-    if (numberValue(data.startLine) !== undefined && numberValue(data.endLine) !== undefined) pushToolFact(facts, "范围", `${data.startLine}–${data.endLine} 行`);
-    pushToolPreview(previews, undefined, "code", data.content);
-  } else if (toolName === "file_list") {
-    subject = stringValue(data.path);
-    pushToolPreview(previews, undefined, "list", listPreview(data));
   } else if (toolName === "image_create") {
     subject = stringValue(data.semanticName);
     pushToolFact(facts, "图片", `${numberValue(data.returnedImages) ?? arrayLength(data.images)} 张`);
@@ -4803,36 +4794,12 @@ function pushToolPreview(previews: UiToolPreview[], label: string | undefined, k
   previews.push({ label, kind, content: truncate(content, 1400) });
 }
 
-function compactEditDiff(output: EditToolOutputLike): string {
-  const lines: string[] = [];
-  for (const hunk of output.patch.slice(0, 3)) {
-    lines.push(`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`);
-    lines.push(...hunk.lines.slice(0, 14));
-  }
-  return lines.join("\n");
-}
-
-function grepPreview(data: Record<string, unknown>): string {
-  if (!Array.isArray(data.matches)) return "";
-  return data.matches.slice(0, 5).filter(isRecord).map((match) => {
-    const file = stringValue(match.file) || "";
-    const line = numberValue(match.line);
-    const text = stringValue(match.text) || "";
-    return `${file}${line !== undefined ? `:${line}` : ""}  ${text}`.trim();
-  }).filter(Boolean).join("\n");
-}
-
 function searchPreview(data: Record<string, unknown>): string {
   if (!Array.isArray(data.results)) return "";
   return data.results.slice(0, 4).filter(isRecord).map((result) => {
     const title = stringValue(result.title) || stringValue(result.url) || "";
     return title;
   }).filter(Boolean).join("\n");
-}
-
-function listPreview(data: Record<string, unknown>): string {
-  if (!Array.isArray(data.entries)) return "";
-  return data.entries.slice(0, 8).filter(isRecord).map((entry) => stringValue(entry.path) || stringValue(entry.name) || "").filter(Boolean).join("\n");
 }
 
 function pushToolFact(facts: UiToolFact[], label: string, value: unknown, code = false, tone: UiToolFact["tone"] = "neutral"): void {
@@ -4859,13 +4826,6 @@ function arrayLabel(value: unknown): string | undefined {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.trim().length > 0).join("、") : undefined;
 }
 
-function editOperationLabel(operation: string): string {
-  if (operation === "create") return "新建";
-  if (operation === "edit") return "修改";
-  if (operation === "write") return "写入";
-  return operation;
-}
-
 function formatDuration(durationMs: number): string {
   return durationMs >= 1000 ? `${(durationMs / 1000).toFixed(durationMs >= 10000 ? 0 : 1)} 秒` : `${durationMs} 毫秒`;
 }
@@ -4876,12 +4836,26 @@ function taskStatusDisplay(value: unknown, ok: boolean): string {
   return status ? labels[status] ?? status : ok ? "已完成" : "失败";
 }
 
+const FILE_TOOLS = new Set(["file_read", "file_list", "file_search", "file_edit", "file_write"]);
+
+/** One line only; the content itself is rendered from the observation projection. */
+function fileToolResultText(toolName: string, output: Record<string, unknown>, ok: boolean): string {
+  const error = typeof output.error === "string" ? output.error : undefined;
+  if (!ok || error) return error ?? "failed";
+  const target = stringValue(output.path) ?? "";
+  if (toolName === "file_read") return output.startLine === undefined ? target : `${target}:${output.startLine}-${output.endLine}/${output.totalLines}`;
+  if (toolName === "file_search") {
+    const count = typeof output.matches === "number" ? output.matches : Array.isArray(output.matches) ? output.matches.length : 0;
+    return `${stringValue(output.query) ?? ""}: ${count}${output.truncated === true ? "+" : ""}`;
+  }
+  if (toolName === "file_list") return output.type === "file" ? target : `${target}: ${String(output.files ?? output.totalFiles ?? 0)}/${String(output.dirs ?? output.totalDirectories ?? 0)}`;
+  if (toolName === "file_edit" && Array.isArray(output.startLines)) return `${target}:${output.startLines.join(",")}`;
+  return target;
+}
+
 function formatToolResult(toolName: string, output: unknown, ok: boolean): { text: string; bodyTitle?: string; format?: UiLine["format"]; full?: boolean; summaryMaxLines?: number } {
-  if ((toolName === "file_edit" || toolName === "file_write") && isRecord(output) && isEditToolOutput(output)) return { text: formatEditToolDiff(output, ok), format: "diff", summaryMaxLines: EDIT_TOOL_SUMMARY_MAX_LINES };
+  if (FILE_TOOLS.has(toolName) && isRecord(output)) return { text: fileToolResultText(toolName, output, ok) };
   if (isExecOutput(output)) return { text: formatExecToolResult(output, ok), format: "plain", summaryMaxLines: EXPANDED_SUMMARY_MAX_LINES };
-  if (toolName === "file_list" && isRecord(output)) return { text: formatListToolResult(output, ok) };
-  if (toolName === "file_read" && isRecord(output)) return { text: formatReadToolResult(output, ok) };
-  if (toolName === "file_search" && isRecord(output)) return { text: formatGrepToolResult(output, ok) };
   if (toolName === "web_search" && isRecord(output)) return { text: formatWebSearchToolResult(output, ok), summaryMaxLines: EXPANDED_SUMMARY_MAX_LINES };
   if (toolName === "image_create" && isRecord(output)) return { text: formatImageGenerationToolResult(output, ok), format: "plain", summaryMaxLines: 4 };
   const resources = toolResources(output);
@@ -4889,71 +4863,6 @@ function formatToolResult(toolName: string, output: unknown, ok: boolean): { tex
   if (toolName === "plan_update" && isWebPlanPayload(output)) return { text: serializeWebPlanPayload(output), full: true, bodyTitle: webPlanBodyTitle(output) };
   if (typeof output === "string") return { text: output, format: hasAnsi(output) ? "ansi" : undefined, summaryMaxLines: EXPANDED_SUMMARY_MAX_LINES };
   return { text: `${ok ? "ok" : "failed"}\n${formatReplData(output, 6000)}`, summaryMaxLines: EXPANDED_SUMMARY_MAX_LINES };
-}
-
-interface EditToolOutputLike extends Record<string, unknown> {
-  path: string;
-  operation: string;
-  replacements: number;
-  patch: EditPatchHunkLike[];
-}
-
-interface EditPatchHunkLike {
-  oldStart: number;
-  oldLines: number;
-  newStart: number;
-  newLines: number;
-  lines: string[];
-}
-
-function isEditToolOutput(value: Record<string, unknown>): value is EditToolOutputLike {
-  return typeof value.path === "string" && typeof value.operation === "string" && typeof value.replacements === "number" && Array.isArray(value.patch) && value.patch.every(isEditPatchHunk);
-}
-
-function isEditPatchHunk(value: unknown): value is EditPatchHunkLike {
-  return isRecord(value) && typeof value.oldStart === "number" && typeof value.oldLines === "number" && typeof value.newStart === "number" && typeof value.newLines === "number" && Array.isArray(value.lines) && value.lines.every((line) => typeof line === "string");
-}
-
-function formatEditToolDiff(output: EditToolOutputLike, ok: boolean): string {
-  const lines = [
-    `${ok ? output.operation : "failed"} ${output.path}, ${output.replacements} replacement(s)`,
-    `--- ${output.path}`,
-    `+++ ${output.path}`,
-  ];
-  for (const hunk of output.patch) {
-    lines.push(`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`);
-    lines.push(...formatEditPatchHunkLines(hunk));
-  }
-  if (output.patch.length === 0) lines.push("no changes");
-  return lines.join("\n");
-}
-
-function formatEditPatchHunkLines(hunk: EditPatchHunkLike): string[] {
-  const oldLineWidth = diffLineNumberWidth(hunk.oldStart, hunk.oldLines);
-  const newLineWidth = diffLineNumberWidth(hunk.newStart, hunk.newLines);
-  let oldLineNumber = hunk.oldStart;
-  let newLineNumber = hunk.newStart;
-  return hunk.lines.map((rawLine) => {
-    const marker = diffLineMarker(rawLine);
-    if (!marker) return rawLine;
-    const showOldLineNumber = marker !== "+";
-    const showNewLineNumber = marker !== "-";
-    const oldLineLabel = showOldLineNumber ? String(oldLineNumber).padStart(oldLineWidth) : " ".repeat(oldLineWidth);
-    const newLineLabel = showNewLineNumber ? String(newLineNumber).padStart(newLineWidth) : " ".repeat(newLineWidth);
-    if (showOldLineNumber) oldLineNumber += 1;
-    if (showNewLineNumber) newLineNumber += 1;
-    return `${oldLineLabel} ${newLineLabel} │ ${marker}${rawLine.slice(1)}`;
-  });
-}
-
-function diffLineNumberWidth(start: number, lineCount: number): number {
-  const end = lineCount > 0 ? start + lineCount - 1 : start;
-  return Math.max(String(start).length, String(end).length, 2);
-}
-
-function diffLineMarker(line: string): "+" | "-" | " " | undefined {
-  const marker = line[0];
-  return marker === "+" || marker === "-" || marker === " " ? marker : undefined;
 }
 
 interface ExecOutputLike extends Record<string, unknown> {
@@ -5027,43 +4936,6 @@ function imageGenerationDuration(output: Record<string, unknown>): number | unde
   return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.round(value)) : undefined;
 }
 
-function formatListToolResult(output: Record<string, unknown>, ok: boolean): string {
-  const pathValue = typeof output.path === "string" ? output.path : "";
-  const typeValue = typeof output.type === "string" ? output.type : "result";
-  const returnedEntries = typeof output.returnedEntries === "number" ? output.returnedEntries : undefined;
-  const totalFiles = typeof output.totalFiles === "number" ? output.totalFiles : undefined;
-  const totalDirectories = typeof output.totalDirectories === "number" ? output.totalDirectories : undefined;
-  const entries = Array.isArray(output.entries) ? output.entries : [];
-  const names = entries.map((entry) => (isRecord(entry) && typeof entry.name === "string" ? entry.name : undefined)).filter((name): name is string => Boolean(name)).slice(0, 5);
-  const lines = [ok ? "list result" : "failed"];
-  if (pathValue) lines.push(`path: ${pathValue}`);
-  lines.push(`type: ${typeValue}`);
-  const counts = [returnedEntries !== undefined ? `${returnedEntries} shown` : undefined, totalFiles !== undefined ? `${totalFiles} files` : undefined, totalDirectories !== undefined ? `${totalDirectories} dirs` : undefined].filter((value): value is string => Boolean(value));
-  if (counts.length > 0) lines.push(`entries: ${counts.join("  ")}`);
-  if (names.length > 0) lines.push("sample:", ...names.map((name) => `  ${name}`));
-  return lines.join("\n");
-}
-
-function formatReadToolResult(output: Record<string, unknown>, ok: boolean): string {
-  const error = typeof output.error === "string" ? output.error : undefined;
-  if (!ok || error) return ["failed", error ?? formatReplData(output, 1200)].join("\n");
-  const pathValue = typeof output.path === "string" ? output.path : undefined;
-  const startLine = typeof output.startLine === "number" ? output.startLine : undefined;
-  const endLine = typeof output.endLine === "number" ? output.endLine : undefined;
-  const totalLines = typeof output.totalLines === "number" ? output.totalLines : undefined;
-  const hasMoreBefore = output.hasMoreBefore === true;
-  const hasMoreAfter = output.hasMoreAfter === true;
-  const content = typeof output.content === "string" ? output.content.trimEnd() : "";
-  const lines = ["read result"];
-  if (pathValue) lines.push(`file: ${pathValue}`);
-  if (startLine !== undefined && endLine !== undefined && totalLines !== undefined) {
-    const more = [hasMoreBefore ? "more before" : undefined, hasMoreAfter ? "more after" : undefined].filter((value): value is string => Boolean(value)).join(", ");
-    lines.push(`range: lines ${startLine}-${endLine} of ${totalLines}${more ? ` (${more})` : ""}`);
-  }
-  lines.push("content:", content || "(empty range)");
-  return lines.join("\n");
-}
-
 function formatWebSearchToolResult(output: Record<string, unknown>, ok: boolean): string {
   const error = typeof output.error === "string" ? output.error : undefined;
   if (!ok || error) return ["failed", error ?? formatReplData(output, 1200)].join("\n");
@@ -5087,42 +4959,6 @@ function formatWebSearchToolResult(output: Record<string, unknown>, ok: boolean)
     if (snippet) lines.push(truncate(snippet.replace(/\s+/gu, " "), 400));
   });
   return lines.join("\n");
-}
-
-function formatGrepToolResult(output: Record<string, unknown>, ok: boolean): string {
-  const error = typeof output.error === "string" ? output.error : undefined;
-  if (!ok || error) return ["failed", error ?? formatReplData(output, 1200)].join("\n");
-  const query = typeof output.query === "string" ? output.query : undefined;
-  const grepPath = typeof output.grepPath === "string" ? output.grepPath : typeof output.path === "string" ? output.path : undefined;
-  const returnedMatches = typeof output.returnedMatches === "number" ? output.returnedMatches : undefined;
-  const totalMatchesKnown = typeof output.totalMatchesKnown === "number" ? output.totalMatchesKnown : undefined;
-  const truncated = output.truncated === true;
-  const matches = Array.isArray(output.matches) ? output.matches.filter(isGrepMatchLike) : [];
-  const lines = ["grep result"];
-  if (query !== undefined) lines.push(`query: ${query}`);
-  if (grepPath !== undefined) lines.push(`path: ${grepPath}`);
-  const countParts = [`${returnedMatches ?? matches.length} shown`, totalMatchesKnown !== undefined ? `${totalMatchesKnown} known` : undefined, truncated ? "truncated" : undefined].filter((value): value is string => Boolean(value));
-  lines.push(`matches: ${countParts.join("  ")}`);
-  if (matches.length === 0) return [...lines, "no matches"].join("\n");
-  lines.push("results:");
-  for (const match of matches) lines.push(formatGrepMatchLine(match));
-  return lines.join("\n");
-}
-
-interface GrepMatchLike {
-  file: string;
-  line: number;
-  column?: number;
-  text: string;
-}
-
-function isGrepMatchLike(value: unknown): value is GrepMatchLike {
-  return isRecord(value) && typeof value.file === "string" && typeof value.line === "number" && typeof value.text === "string" && (value.column === undefined || typeof value.column === "number");
-}
-
-function formatGrepMatchLine(match: GrepMatchLike): string {
-  const column = match.column !== undefined ? `:${match.column}` : "";
-  return `  ${match.file}:${match.line}${column}: ${match.text}`;
 }
 
 function formatReplData(value: unknown, maxLength: number): string {
@@ -5222,7 +5058,6 @@ const TERMINAL_OUTPUT_FLUSH_MS = 100;
 const TERMINAL_OUTPUT_EVENT_MAX_CHARS = 40_000;
 const THINKING_SUMMARY_MAX_LINES = 1000;
 const EXPANDED_SUMMARY_MAX_LINES = 1000;
-const EDIT_TOOL_SUMMARY_MAX_LINES = EXPANDED_SUMMARY_MAX_LINES;
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   runWebServer().catch((error) => {

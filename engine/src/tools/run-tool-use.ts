@@ -1,6 +1,6 @@
-import { withToolRuntimeInput, stripToolRuntimeInput } from "./runtime-input.js";
+import { withToolRuntimeInput, stripToolRuntimeInput, resolveToolResultBudget } from "./runtime-input.js";
 import { DEFAULT_OPENAI_IMAGE_MODEL, imageValidationError } from "./builtins/image-capabilities.js";
-import { DEFAULT_TOOL_RESULT_BUDGET_CHARS, MAX_TOOL_RESULT_BUDGET_CHARS, truncateToolText } from "../session/tool-result-memory.js";
+import { truncateToolText } from "../session/tool-result-memory.js";
 import { createTextMessage, createToolResultMessage, type Message, type ToolUseRequest } from "../types/messages.js";
 import { validateJsonSchema } from "./schema.js";
 import { redactWithRegistry } from "../secrets/secret-redaction.js";
@@ -175,7 +175,7 @@ async function callTool<TInput>(
 }
 
 async function processToolOutput(tool: Tool, request: ToolUseRequest, mapped: unknown, context: ToolUseContext): Promise<unknown> {
-  const resultBudget = resolveToolResultBudget(request.input, tool.metadata.maxResultSizeChars);
+  const resultBudget = resolveToolResultBudget(request.input, tool);
   if (context.toolResultMemory) {
     const processed = await context.toolResultMemory.processToolResult(
       request.id,
@@ -196,22 +196,6 @@ async function processToolOutput(tool: Tool, request: ToolUseRequest, mapped: un
   return marker.length < maxSize
     ? marker + truncateToolText(serialized, maxSize - marker.length)
     : truncateToolText("[Tool result truncated]", maxSize);
-}
-
-function resolveToolResultBudget(input: unknown, defaultBudget: number | undefined): number | undefined {
-  const effectiveDefault = Math.max(defaultBudget ?? 0, DEFAULT_TOOL_RESULT_BUDGET_CHARS);
-  const requested = readMaxResultChars(input);
-  if (requested === undefined) return effectiveDefault;
-  if (!Number.isFinite(requested)) return effectiveDefault;
-  const normalized = Math.floor(requested);
-  if (normalized < 1) return effectiveDefault;
-  return Math.min(normalized, MAX_TOOL_RESULT_BUDGET_CHARS);
-}
-
-function readMaxResultChars(input: unknown): number | undefined {
-  if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
-  const value = (input as { maxResultChars?: unknown }).maxResultChars;
-  return typeof value === "number" ? value : undefined;
 }
 
 function buildSchemaNotSentHint(toolName: string): string {

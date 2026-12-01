@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUpdated, onBeforeUnmount, ref, watch }
 import { activityContent, activityPhase, terminalPhase } from '../tool-activity.mjs'
 import ActivityPlan from './ActivityPlan.vue'
 import AgentCommCard from './AgentCommCard.vue'
+import FileObservation from './FileObservation.vue'
 import TerminalOutputReader from '../TerminalOutputReader.vue'
 import TerminalText from './TerminalText.vue'
 import ToolActivityIcon from './ToolActivityIcon.vue'
@@ -45,7 +46,7 @@ onMounted(()=>{
 // What is actually shown, by value. Snapshots, re-projections and parent re-renders hand over new but equal
 // objects (and a fresh images array); comparing identities made an idle-hidden preview reappear for nothing.
 const listKey=list=>Array.isArray(list)?`${list.length}:${JSON.stringify(list.at(-1)??null)}`:''
-const contentKey=computed(()=>{const c=content.value;return [c.mode,c.text??'',c.command??'',c.draft?1:0,c.mode==='plan'?JSON.stringify(c.items??null):'',listKey(c.entries),listKey(c.matches),listKey(c.results),listKey(c.tasks)].join('\u0000')})
+const contentKey=computed(()=>{const c=content.value;if(c.file)return c.key;return [c.mode,c.text??'',c.command??'',c.draft?1:0,c.mode==='plan'?JSON.stringify(c.items??null):'',listKey(c.entries),listKey(c.matches),listKey(c.results),listKey(c.tasks)].join('\u0000')})
 const imagesKey=computed(()=>props.images.map(i=>i.imageId||i.previewUrl).join(','))
 watch(()=>[props.line?.id,contentKey.value,phase.value,props.terminalRevision,imagesKey.value,props.paused].join('\u0001'),()=>{idle.changed();nextTick(idle.check)},{flush:'post'})
 onBeforeUnmount(()=>{idle.dispose();contentObserver?.disconnect()})
@@ -54,19 +55,21 @@ watch(()=>[props.line?.id,contentKey.value,imagesKey.value,props.paused],async(v
  cancel();if(!automatic.value)return
  const generation=scrollGeneration
  await nextTick();const el=viewport.value;if(generation!==scrollGeneration||!el||props.paused)return
- if(content.value.mode==='read'&&!matchMedia('(prefers-reduced-motion: reduce)').matches){const start=performance.now();el.scrollTop=0;const scroll=now=>{el.scrollTop=(el.scrollHeight-el.clientHeight)*Math.min(1,(now-start)/1800);if(now-start<1800)frame=requestAnimationFrame(scroll);else idle.check()};frame=requestAnimationFrame(scroll)}
+ // A finished file result glides from its start through to the end, so each file header pins while its body passes.
+ const glide=content.value.file&&!content.value.pending&&!content.value.draft
+ if(glide&&!matchMedia('(prefers-reduced-motion: reduce)').matches){const start=performance.now(),distance=Math.max(0,el.scrollHeight-el.clientHeight),duration=Math.min(3000,Math.max(1200,distance*1.6));el.scrollTop=0;const scroll=now=>{const t=Math.min(1,(now-start)/duration);el.scrollTop=(el.scrollHeight-el.clientHeight)*(t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2);if(t<1)frame=requestAnimationFrame(scroll);else idle.check()};frame=requestAnimationFrame(scroll)}
  else if(content.value.mode!=='plan')el.scrollTop=el.scrollHeight
  idle.check()
 },{immediate:true})
 onBeforeUnmount(cancel)
 </script>
 <template><Transition name="observation-idle" @after-leave="reportHeight" @after-enter="reportHeight"><section ref="root" class="tool-observation" :class="[ 'is-'+variant, {'is-rich':content.mode==='plan'||images.length||comm,'is-comm':comm,'is-paused':paused,'is-idle':idleHidden}]" :inert="variant==='main'" :data-phase="phase" :aria-label="content.draft?'生成草稿':'活动内容'">
-<div ref="viewport" class="tool-observation-viewport" :tabindex="variant==='pinned'?0:undefined" @scroll="idle.check" @load.capture="idle.changed" @observation-output="followOutput"><div :key="line?.id" class="observation-swap">
+<div ref="viewport" class="tool-observation-viewport" :class="{'has-file':content.file}" :tabindex="variant==='pinned'?0:undefined" @scroll="idle.check" @load.capture="idle.changed" @observation-output="followOutput"><div :key="line?.id" class="observation-swap">
 <AgentCommCard v-if="comm" :comm="comm" :live="line.live===true" :render="commRender" :open-agent="commOpen" :clamp="false" :has-detail="Boolean(line.toolUseId)" @detail="emit('details',line)"/>
 <div v-else-if="content.mode==='thinking' && renderText" class="observation-thinking" v-html="renderText(line)"></div>
 <ActivityPlan v-else-if="content.mode==='plan'" :items="content.items"/>
+<FileObservation v-else-if="content.file" :view="content" :input="line?.activity?.input"/>
 <div v-else-if="content.mode==='entries'" class="observation-list"><div v-for="(entry,i) in content.entries" :key="i"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path v-if="entry.type==='directory'" d="M3 7V4h7l3 3h8v13H3z"/><path v-else d="M6 3h8l4 4v14H6zM14 3v5h4"/></svg><span>{{entry.name||entry.path}}</span></div></div>
-<div v-else-if="content.mode==='matches'" class="observation-matches"><section v-for="(match,i) in content.matches" :key="i"><small>{{match.file}}:{{match.line}}</small><pre>{{match.text}}</pre></section></div>
 <div v-else-if="content.mode==='search'" class="observation-search"><a v-for="(result,i) in content.results" :key="i" :href="/^https?:\/\//.test(result.url||'')?result.url:undefined" target="_blank" rel="noopener noreferrer">{{result.title||result.url}}<p v-if="result.snippet||result.text">{{result.snippet||result.text}}</p></a></div>
 <div v-else-if="content.mode==='tasks'" class="observation-list"><div v-for="(task,i) in content.tasks" :key="i"><ToolActivityIcon name="subagent_run" :phase="task.status==='running'?'running':task.status==='failed'?'failed':task.status==='killed'?'interrupted':task.status==='pending'?'queued':'completed'" :paused="paused"/><span>{{task.description||task.name||task.task_id||task.agent_id}}</span></div></div>
 <div v-else-if="images.length" class="observation-thumbnails"><figure v-for="(image,i) in images" :key="image.imageId||i"><img v-if="image.previewUrl" :src="appUrl(image.previewUrl)" :alt="image.label||'图片'"/><figcaption v-if="image.label">{{image.label}}</figcaption></figure></div>
@@ -89,6 +92,7 @@ onBeforeUnmount(cancel)
 @media(prefers-reduced-motion:reduce){.tool-observation.is-main .tool-observation-viewport{transition:none}}
 @keyframes observation-swap-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){.tool-observation.is-main .observation-swap{animation:none}}
+.tool-observation.is-main .tool-observation-viewport.has-file{mask-image:linear-gradient(to bottom,#000 max(calc(100% - 7px),80%),rgba(0,0,0,.25))}
 .tool-observation .observation-thinking :is(h1,h2,h3,h4,h5,h6,p,strong,em,code,pre,blockquote,a,li){font:inherit;color:inherit;letter-spacing:normal;text-shadow:none}
 .tool-observation .observation-thinking :is(h1,h2,h3,h4,h5,h6,p,pre,blockquote,ul,ol){margin:0 0 6px;padding-block:0}
 .tool-observation .observation-thinking > :last-child{margin-bottom:0}

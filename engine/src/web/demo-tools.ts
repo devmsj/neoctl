@@ -95,27 +95,35 @@ export class DemoTools {
     if (name === "plan_update") return planTool.call!(input, context, options);
     if (name === "image_inspect") return createLoadImageTool().call!(input, context, options);
     if (name === "image_create") return this.image(input, context);
-    if (name === "file_list") return { ok: true, output: { path: input.path ?? "demo", type: "directory", recursive: true, totalFiles: this.files.size, entries: [...this.files.keys()].map(file => ({ path: `demo/${file}`, name: path.basename(file), type: "file", size: this.files.get(file)!.length })) } };
+    if (name === "file_list") {
+      const entries = [...this.files.keys()].sort().map(file => `${"  ".repeat(file.split("/").length - 1)}${path.basename(file)}  ${this.files.get(file)!.length}B`);
+      return { ok: true, output: { path: input.path ?? "demo", type: "directory", files: this.files.size, dirs: 0, entries } };
+    }
     if (name === "file_read") {
       const file = this.file(input.path); const content = this.files.get(file);
       if (content === undefined) return { ok: false, output: { error: `File not found: ${input.path}` } };
       const lines = content.split("\n"), offset = input.offset ?? 1, limit = input.limit ?? 120;
-      return { ok: true, output: { path: input.path, offset, limit, totalLines: lines.length, content: lines.slice(offset - 1, offset - 1 + limit).map((line, i) => `${offset + i} | ${line}`).join("\n") } };
+      const selected = lines.slice(offset - 1, offset - 1 + limit);
+      return { ok: true, output: { path: input.path, startLine: offset, endLine: offset + selected.length - 1, totalLines: lines.length, content: selected.map((line, i) => `${offset + i}\t${line}`).join("\n") } };
     }
     if (name === "file_write") {
+      const existed = this.files.has(this.file(input.path));
       this.files.set(this.file(input.path), input.content);
-      return { ok: true, output: { path: input.path, operation: "write", bytesWritten: Buffer.byteLength(input.content), content: input.content } };
+      return { ok: true, output: { path: input.path, created: !existed, lines: input.content.split("\n").length } };
     }
     if (name === "file_edit") {
       const file = this.file(input.path), old = this.files.get(file) ?? "";
       if (!old.includes(input.oldString)) return { ok: false, output: { error: "oldString not found" } };
       this.files.set(file, old.replace(input.oldString, input.newString));
-      options.onProgress?.({ toolName: name, channel: "patch", phase: "completed", message: "补丁已应用", data: { text: `- ${input.oldString}\n+ ${input.newString}` }, sequence: 2 });
-      return { ok: true, output: { path: input.path, operation: "edit", replacements: 1, diff: `- ${input.oldString}\n+ ${input.newString}` } };
+      const startLine = old.slice(0, old.indexOf(input.oldString)).split("\n").length;
+      return { ok: true, output: { path: input.path, replacements: 1, startLines: [startLine] } };
     }
     if (name === "file_search") {
-      const matches = [...this.files].flatMap(([file, text]) => text.split("\n").flatMap((line, i) => line.includes(input.query) ? [{ file: `demo/${file}`, line: i + 1, text: line }] : []));
-      return { ok: true, output: { query: input.query, grepPath: "demo", matches, returnedMatches: matches.length, truncated: false } };
+      const files = [...this.files].flatMap(([file, text]) => {
+        const lines = text.split("\n").flatMap((line, i) => line.includes(input.query) ? [`${i + 1}:${line}`] : []);
+        return lines.length ? [{ file, lines }] : [];
+      });
+      return { ok: true, output: { query: input.query, path: "demo", matches: files.reduce((sum, item) => sum + item.lines.length, 0), files } };
     }
     if (name === "web_search") return { ok: true, output: { query: input.query, provider: "demo", results: [
       { title: "Streaming responses", url: "https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events", text: "通过 SSE 增量发送内容、工具进度及完成事件。" },

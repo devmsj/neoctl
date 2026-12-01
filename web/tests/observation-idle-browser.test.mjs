@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createObservabilityBrowser, observabilitySnapshot } from './observability-browser-fixture.mjs'
-const readLine={id:1,kind:'tool',toolName:'file_read',text:'first',activity:{phase:'completed',input:{path:'test.txt'}},observation:{kind:'text',text:'first'},titleStatus:'success'}
+const readLine={id:1,kind:'tool',toolName:'file_read',text:'test.txt:1-1/1',activity:{phase:'completed',input:{path:'test.txt'}},observation:{path:'test.txt',startLine:1,endLine:1,totalLines:1,content:'1\tfirst'},titleStatus:'success'}
 // The automatic preview belongs to a run in progress.
 let snapshot=observabilitySnapshot({busy:true,status:{phase:'tool'},lines:[readLine]})
 const fixture=await createObservabilityBrowser(()=>snapshot)
@@ -29,7 +29,7 @@ try {
  assert.equal(await idle(),true,'identical content does not wake an idle preview')
 
  // Real new content does.
- snapshot=observabilitySnapshot({busy:true,status:{phase:'tool'},lines:[{...readLine,text:'new content',observation:{kind:'text',text:'new content'}}]})
+ snapshot=observabilitySnapshot({busy:true,status:{phase:'tool'},lines:[{...readLine,observation:{...readLine.observation,content:'1\tnew content'}}]})
  await sync(snapshot);await page.waitForTimeout(300)
  assert.equal(await idle(),false)
 

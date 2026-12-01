@@ -16,24 +16,26 @@ export interface WriteToolInput {
   content: string;
 }
 
+type LineEnding = "LF" | "CRLF" | "CR" | "mixed" | "none";
+
+/** The model already holds oldString/newString; only report where they landed. */
 export interface TextEditOutput {
   path: string;
-  operation: "create" | "edit" | "write";
   replacements: number;
-  bytesBefore: number;
-  bytesAfter: number;
-  lineEnding: "LF" | "CRLF" | "CR" | "mixed" | "none";
-  encoding: "utf8" | "utf16le";
-  patch: PatchHunk[];
+  /** 1-based line in the updated file where each replacement starts (first 50). */
+  startLines: number[];
+  /** Set when oldString matched only after normalizing quotes or line endings. */
+  normalized?: true;
 }
 
-export interface PatchHunk {
-  oldStart: number;
-  oldLines: number;
-  newStart: number;
-  newLines: number;
-  lines: string[];
+/** The model already holds the content; only report what happened to the file. */
+export interface TextWriteOutput {
+  path: string;
+  created: boolean;
+  lines: number;
 }
+
+const MAX_REPORTED_START_LINES = 50;
 
 export const editTool: Tool<EditToolInput> = {
   name: "file_edit",
@@ -57,7 +59,6 @@ export const editTool: Tool<EditToolInput> = {
     visible: true,
     requiresApproval: false,
     destructive: true,
-    maxResultSizeChars: 100000,
     searchHint: "edit text files by exact string replacement",
   },
   validate(input) {
@@ -87,40 +88,19 @@ export const editTool: Tool<EditToolInput> = {
       if (input.oldString !== "") {
         return { ok: false, output: { error: `edit.path does not exist: ${target}. Use oldString='' to create a new file.` } };
       }
-      return writeUpdatedText({
-        target,
-        before: "",
-        after: input.newString,
-        replacements: 1,
-        operation: "create",
-        encoding: "utf8",
-        lineEnding: detectLineEnding(input.newString),
-      });
+      await writeText(target, input.newString, "utf8");
+      return writeResult(target, input.newString, true);
     }
 
     if (input.oldString === "") {
       if (current.content.trim() !== "") return { ok: false, output: { error: "Cannot create file because edit.path already exists and is not empty", path: target } };
-      return writeUpdatedText({
-        target,
-        before: current.content,
-        after: input.newString,
-        replacements: 1,
-        operation: "edit",
-        encoding: current.encoding,
-        lineEnding: current.lineEnding,
-      });
+      await writeText(target, input.newString, current.encoding);
+      return writeResult(target, input.newString, false);
     }
 
     const match = findActualString(current.content, input.oldString);
     if (!match) {
-      return {
-        ok: false,
-        output: {
-          error: "String to replace not found in file",
-          path: target,
-          oldString: input.oldString,
-        },
-      };
+      return { ok: false, output: { error: "String to replace not found in file. Re-read the file to copy the exact current text.", path: target } };
     }
 
     const actualOldString = match.actual;
@@ -143,19 +123,51 @@ export const editTool: Tool<EditToolInput> = {
       : replaceOne(current.content, actualOldString, actualNewString);
 
     emitFileStep(context, "file_edit", target, "write", `写入 ${path.basename(target)}`);
-    const result = await writeUpdatedText({
-      target,
-      before: current.content,
-      after,
-      replacements: input.replaceAll ? matches : 1,
-      operation: "edit",
-      encoding: current.encoding,
-      lineEnding: current.lineEnding,
-    });
-    emitFileStep(context, "file_edit", target, "completed", `完成 ${input.replaceAll ? matches : 1} 处替换`);
-    return result;
+    await writeText(target, after, current.encoding);
+    const replacements = input.replaceAll ? matches : 1;
+    const output: TextEditOutput = {
+      path: target,
+      replacements,
+      startLines: replacementStartLines(current.content, after, actualOldString, actualNewString, replacements),
+    };
+    if (actualOldString !== input.oldString) output.normalized = true;
+    emitFileStep(context, "file_edit", target, "completed", `完成 ${replacements} 处替换`);
+    return { ok: true, output, summary: `edit ${target}, ${replacements} replacement(s) at line ${output.startLines.join(", ")}` };
   },
 };
+
+/** Line numbers in the updated file; earlier replacements shift later ones by the length difference. */
+function replacementStartLines(before: string, after: string, oldText: string, newText: string, count: number): number[] {
+  const starts: number[] = [];
+  const delta = newText.length - oldText.length;
+  let from = 0;
+  for (let index = 0; index < Math.min(count, MAX_REPORTED_START_LINES); index += 1) {
+    const at = before.indexOf(oldText, from);
+    if (at < 0) break;
+    starts.push(lineNumberAt(after, at + index * delta));
+    from = at + oldText.length;
+  }
+  return starts;
+}
+
+function lineNumberAt(text: string, offset: number): number {
+  let line = 1;
+  for (let index = 0; index < offset && index < text.length; index += 1) {
+    const char = text.charCodeAt(index);
+    if (char === 10) line += 1;
+    else if (char === 13 && text.charCodeAt(index + 1) !== 10) line += 1;
+  }
+  return line;
+}
+
+function countLines(text: string): number {
+  return text === "" ? 0 : lineNumberAt(text, text.length) - (/(\r\n|\r|\n)$/.test(text) ? 1 : 0);
+}
+
+function writeResult(target: string, content: string, created: boolean): ToolResult {
+  const output: TextWriteOutput = { path: target, created, lines: countLines(content) };
+  return { ok: true, output, summary: `${created ? "create" : "write"} ${target}, ${output.lines} line(s)` };
+}
 
 export const writeTool: Tool<WriteToolInput> = {
   name: "file_write",
@@ -176,7 +188,6 @@ export const writeTool: Tool<WriteToolInput> = {
     visible: true,
     requiresApproval: false,
     destructive: true,
-    maxResultSizeChars: 100000,
     searchHint: "create or overwrite text files",
   },
   validate(input) {
@@ -199,17 +210,9 @@ export const writeTool: Tool<WriteToolInput> = {
     emitFileStep(context, "file_write", target, "read", `检查 ${path.basename(target)}`);
     const current = await readExistingText(target);
     emitFileStep(context, "file_write", target, "write", `写入 ${path.basename(target)}`);
-    const result = await writeUpdatedText({
-      target,
-      before: current.exists ? current.content : "",
-      after: input.content,
-      replacements: current.exists ? 1 : 0,
-      operation: current.exists ? "write" : "create",
-      encoding: current.exists ? current.encoding : "utf8",
-      lineEnding: current.exists ? current.lineEnding : detectLineEnding(input.content),
-    });
+    await writeText(target, input.content, current.exists ? current.encoding : "utf8");
     emitFileStep(context, "file_write", target, "completed", `完成写入 ${Buffer.byteLength(input.content)} 字节`);
-    return result;
+    return writeResult(target, input.content, !current.exists);
   },
 };
 
@@ -225,37 +228,14 @@ function emitFileStep(context: ToolUseContext, toolName: "file_edit" | "file_wri
   });
 }
 
-async function writeUpdatedText(input: {
-  target: string;
-  before: string;
-  after: string;
-  replacements: number;
-  operation: TextEditOutput["operation"];
-  encoding: "utf8" | "utf16le";
-  lineEnding: TextEditOutput["lineEnding"];
-}): Promise<ToolResult> {
-  await fs.mkdir(path.dirname(input.target), { recursive: true });
-  await fs.writeFile(input.target, encodeText(input.after, input.encoding));
-  const output: TextEditOutput = {
-    path: input.target,
-    operation: input.operation,
-    replacements: input.replacements,
-    bytesBefore: Buffer.byteLength(input.before),
-    bytesAfter: Buffer.byteLength(input.after),
-    lineEnding: input.lineEnding,
-    encoding: input.encoding,
-    patch: buildPatch(input.before, input.after),
-  };
-  return {
-    ok: true,
-    output,
-    summary: `${input.operation} ${input.target}, ${input.replacements} replacement(s), ${countChangedLines(output.patch).added} added/${countChangedLines(output.patch).removed} removed`,
-  };
+async function writeText(target: string, content: string, encoding: "utf8" | "utf16le"): Promise<void> {
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.writeFile(target, encodeText(content, encoding));
 }
 
 async function readExistingText(target: string): Promise<
   | { exists: false }
-  | { exists: true; content: string; encoding: "utf8" | "utf16le"; lineEnding: TextEditOutput["lineEnding"] }
+  | { exists: true; content: string; encoding: "utf8" | "utf16le"; lineEnding: LineEnding }
 > {
   const buffer = await fs.readFile(target).catch((error) => {
     if (isNotFound(error)) return undefined;
@@ -399,62 +379,6 @@ function replaceOne(value: string, search: string, replacement: string): string 
   return `${value.slice(0, index)}${replacement}${value.slice(index + search.length)}`;
 }
 
-function buildPatch(before: string, after: string): PatchHunk[] {
-  if (before === after) return [];
-  const beforeLines = splitLinesForDiff(before);
-  const afterLines = splitLinesForDiff(after);
-  let prefix = 0;
-  while (prefix < beforeLines.length && prefix < afterLines.length && beforeLines[prefix] === afterLines[prefix]) prefix += 1;
-  let suffix = 0;
-  while (
-    suffix < beforeLines.length - prefix &&
-    suffix < afterLines.length - prefix &&
-    beforeLines[beforeLines.length - 1 - suffix] === afterLines[afterLines.length - 1 - suffix]
-  ) {
-    suffix += 1;
-  }
-
-  const contextBefore = Math.min(3, prefix);
-  const oldStartIndex = prefix - contextBefore;
-  const newStartIndex = prefix - contextBefore;
-  const oldChangedEnd = beforeLines.length - suffix;
-  const newChangedEnd = afterLines.length - suffix;
-  const contextAfter = Math.min(3, suffix);
-  const oldEndIndex = oldChangedEnd + contextAfter;
-  const newEndIndex = newChangedEnd + contextAfter;
-  const lines: string[] = [];
-
-  for (let index = oldStartIndex; index < prefix; index += 1) lines.push(` ${beforeLines[index]}`);
-  for (let index = prefix; index < oldChangedEnd; index += 1) lines.push(`-${beforeLines[index]}`);
-  for (let index = prefix; index < newChangedEnd; index += 1) lines.push(`+${afterLines[index]}`);
-  for (let index = oldChangedEnd; index < oldEndIndex; index += 1) lines.push(` ${beforeLines[index]}`);
-
-  return [{
-    oldStart: oldStartIndex + 1,
-    oldLines: oldEndIndex - oldStartIndex,
-    newStart: newStartIndex + 1,
-    newLines: newEndIndex - newStartIndex,
-    lines,
-  }];
-}
-
-function splitLinesForDiff(value: string): string[] {
-  if (value === "") return [];
-  return value.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
-}
-
-function countChangedLines(patch: readonly PatchHunk[]): { added: number; removed: number } {
-  let added = 0;
-  let removed = 0;
-  for (const hunk of patch) {
-    for (const line of hunk.lines) {
-      if (line.startsWith("+")) added += 1;
-      if (line.startsWith("-")) removed += 1;
-    }
-  }
-  return { added, removed };
-}
-
 function detectEncoding(buffer: Buffer): "utf8" | "utf16le" {
   return buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe ? "utf16le" : "utf8";
 }
@@ -469,7 +393,7 @@ function encodeText(text: string, encoding: "utf8" | "utf16le"): Buffer {
   return Buffer.from(text, "utf8");
 }
 
-function detectLineEnding(text: string): TextEditOutput["lineEnding"] {
+function detectLineEnding(text: string): LineEnding {
   const crlf = /\r\n/.test(text);
   const withoutCrlf = text.replace(/\r\n/g, "");
   const lf = /\n/.test(withoutCrlf);
