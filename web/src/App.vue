@@ -12,6 +12,7 @@ import { useToolConnections } from './tool-concurrency.mjs'
 import ToolActivityIcon from "./components/ToolActivityIcon.vue"
 import ToolObservation from "./components/ToolObservation.vue"
 import ProcessFoldRow from "./components/ProcessFoldRow.vue"
+import ObservationFeed from "./components/ObservationFeed.vue"
 import { useTranscriptMode, createProcessFolder, isProcessLine } from "./transcript-mode.mjs"
 import { isActivityLine, agentObservation } from "./tool-activity.mjs"
 import { useToolObservation, hasUnansweredToolActivity } from "./use-tool-observation.mjs"
@@ -758,8 +759,7 @@ const historyView = computed(() => 'rows')
 const activityPaused = computed(()=>state.runControl.canResume || !state.connected)
 const activityEntranceIds=reactive(new Set())
 const terminalOutputRevisions=reactive(new Map())
-const activityAnchor=ref(null),activityObservationHeight=ref(0),activityPinnedAnchor=ref(null)
-function setActivityAnchor(element){if(element)activityAnchor.value=element}
+const activityPinnedAnchor=ref(null)
 function setActivityPinnedAnchor(element){if(element)activityPinnedAnchor.value=element}
 function measureObservationRow(anchor) {
   const row=anchor?.closest('.virtual-message-row')
@@ -918,7 +918,6 @@ async function toggleTranscriptMode() {
   } finally { modeBusy = false }
 }
 function projectActivityObservation(line){return agentObservation(terminalObservation(line,[...(state.backgroundTasks||[]),...(state.terminalTaskHistory||[]),...(state.observedBackgroundTasks||[]),...(state.observedTerminalTaskHistory||[])]),[...(state.backgroundTasks||[]),...(state.agentTaskHistory||[])])}
-const observedActivityLine=computed(()=>projectActivityObservation(activityObserved.value))
 const pinnedActivityLine=computed(()=>projectActivityObservation(activityPinnedLine.value))
 const compactionObservation = computed(() => state.status?.phase === 'compacting' ? { id: `compaction:${state.session?.sessionId}`, kind: 'system', text: state.status.compactionText || '', live: true } : null)
 // The automatic preview belongs to live work: a run in progress in this view (the main agent, or the subagent
@@ -938,6 +937,16 @@ const rowLines = computed(() => {
 })
 const foldResult = computed(() => historyView.value==='rows' && transcriptMode.value==='brief' ? processFolder(rowLines.value, { expanded: expandedFolds, pinnedId: activityPinned.value }) : null)
 const showMainObservation=computed(()=>(showTranscriptLoading.value || subagentLineRunning(activityObserved.value)) && !compactionObservation.value && !!activityObserved.value && activityObserved.value.id!==activityPinned.value && !foldResult.value?.hidden.has(activityObserved.value.id) && hasUnansweredToolActivity(activityLines.value))
+// The live preview keeps the last few observed steps of the current tool phase, oldest first; it resets
+// when the phase ends (the preview closes) or the viewed agent changes.
+const feedIds = ref([])
+watch(() => showMainObservation.value ? activityObserved.value?.id ?? null : null, id => {
+  if (id == null) { if (!showMainObservation.value && feedIds.value.length) feedIds.value = []; return }
+  if (!feedIds.value.includes(id)) feedIds.value = [...feedIds.value, id].slice(-3)
+}, { immediate: true })
+watch(agentViewKey, () => { feedIds.value = [] })
+// A step the user pinned is shown in its pinned window, never a second time in the feed.
+const observationFeed = computed(() => feedIds.value.filter(id => id !== activityPinned.value).map(id => activityLines.value.find(line => line.id === id)).filter(Boolean).map(raw => ({ raw, view: projectActivityObservation(raw) })))
 const visibleLines = computed(() => {
   if (state.sessionResumeLoading) return []
   if(historyView.value==='rows') return foldResult.value?.lines ?? rowLines.value
@@ -972,7 +981,7 @@ const messageVirtualizer = useVirtualizer(computed(() => ({
   rangeExtractor: (range) => {
     const indexes = new Set(defaultRangeExtractor(range))
     visibleLines.value.forEach((line, index) => {
-      if (line?.live === true || (historyView.value==='rows' && (line?.id===activityLastId.value || line?.id===activityPinned.value))) indexes.add(index)
+      if (line?.live === true || (historyView.value==='rows' && line?.id===activityPinned.value)) indexes.add(index)
     })
     return [...indexes].sort((left, right) => left - right)
   },
@@ -5108,10 +5117,10 @@ function agentCommEstimatedHeight(line) {
 function estimateVirtualMessageSize(index) {
   const line = visibleLines.value[index]
   if (line?.kind === 'process-fold') return 36
-  if(historyView.value==='rows' && isActivityLine(line)) return 26 + (line.id===activityLastId.value&&showMainObservation.value?activityObservationHeight.value:0) + (line.toolName==='image_create'?286:line.resources?.length?100:0)
+  if(historyView.value==='rows' && isActivityLine(line)) return 26 + (line.toolName==='image_create'?286:line.resources?.length?100:0)
   if (historyView.value==='rows' && isAgentCommNotice(line)) return 26 + (expandedCommNotices.has(line.id) ? 20 + agentCommEstimatedHeight(line) : 0)
   if (!line) return MESSAGE_VIRTUAL_ESTIMATED_HEIGHT
-  if (historyView.value==='rows' && line.kind==='thinking') return 26 + (line.id===activityLastId.value&&showMainObservation.value?activityObservationHeight.value:0)
+  if (historyView.value==='rows' && line.kind==='thinking') return 26
   if (isToolGroup(line)) {
     return toolGroupExpanded(line)
       ? Math.min(1200, 72 + line.lines.reduce((height, item) => height + estimateLineTextHeight(item), 0))
@@ -5416,7 +5425,6 @@ function createMobileSession() {
               <div v-else-if="historyView==='rows' && isActivityLine(line)" class="tool-history-entry" :class="{'is-tool-group-start':!isActivityLine(visibleLines[virtualRow.index-1]) && visibleLines[virtualRow.index-1]?.kind!=='thinking' && visibleLines[virtualRow.index-1]?.kind!=='process-fold'}">
                 <ToolActivityRow :line="line" :entering="activityEntranceIds.has(line.id)" @entered="activityEntranceIds.delete(line.id)" :terminal-task="activityTerminalTask(line)" :pinned="activityPinned===line.id" :paused="activityPaused" :images="lineImagePreviews(line)" :download-name="imageDownloadName" :resource-url="pluginResourceUrl" :resource-height="pluginResourceHeight" @observe="toggleActivityPin" @details="openToolDetail" />
                 <div v-if="line.id===activityPinned" :ref="setActivityPinnedAnchor" class="tool-pinned-observation-anchor"></div>
-                <div v-if="line.id===activityLastId" :ref="setActivityAnchor" class="tool-observation-anchor"></div>
               </div>
               <div v-else-if="historyView==='rows' && isAgentCommNotice(line)" class="tool-history-entry agent-comm-entry" :class="{'is-tool-group-start':!isActivityLine(visibleLines[virtualRow.index-1]) && visibleLines[virtualRow.index-1]?.kind!=='thinking' && visibleLines[virtualRow.index-1]?.kind!=='process-fold'}">
                 <div class="tool-activity-entry" data-tool="subagent_report" :data-phase="commNoticePhase(line)">
@@ -5425,9 +5433,8 @@ function createMobileSession() {
                 <section v-if="expandedCommNotices.has(line.id)" class="tool-observation is-pinned is-rich is-comm" aria-label="活动内容"><div class="tool-observation-viewport" tabindex="0"><AgentCommCard :comm="line.agentComm" :render="renderAgentCommMarkdown" :open-agent="observeAgent" :clamp="false" /></div></section>
               </div>
               <div v-else-if="historyView==='rows' && line.kind==='thinking'" class="thinking-history-entry">
-                <button type="button" class="tool-activity-row thinking-activity-row" :aria-pressed="activityPinned===line.id" @click="toggleActivityPin(line, $event)"><ToolActivityIcon class="reasoning-icon" name="thinking" :phase="line.live?'running':'completed'" :paused="activityPaused"/><span class="activity-purpose">思考</span><svg v-if="activityPinned===line.id" class="activity-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3h8l-1 7 4 4v2H5v-2l4-4zM12 16v6"/></svg></button>
+                <button type="button" class="tool-activity-row thinking-activity-row" :data-live="line.live===true||undefined" :aria-pressed="activityPinned===line.id" @click="toggleActivityPin(line, $event)"><ToolActivityIcon class="reasoning-icon" name="thinking" :phase="line.live?'running':'completed'" :paused="activityPaused"/><span class="activity-purpose">思考</span><svg v-if="activityPinned===line.id" class="activity-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3h8l-1 7 4 4v2H5v-2l4-4zM12 16v6"/></svg></button>
                 <div v-if="line.id===activityPinned" :ref="setActivityPinnedAnchor" class="tool-pinned-observation-anchor"></div>
-                <div v-if="line.id===activityLastId" :ref="setActivityAnchor" class="tool-observation-anchor"></div>
               </div>
               <article v-else-if="isToolGroup(line)" :class="['message', 'tool-group-message', { live: line.live, expanded: toolGroupExpanded(line) }]">
                 <div class="tool-group-shell">
@@ -5657,11 +5664,11 @@ function createMobileSession() {
               </div>
             </template>
             </div>
-            <Teleport v-if="historyView==='rows' && activityAnchor" :to="activityAnchor">
-              <Transition name="main-observation" appear><div v-if="showMainObservation" class="observation-presence main-observation-presence"><div class="observation-presence-content">
-              <ToolObservation :render-text="renderLine" variant="main" :line="observedActivityLine" :terminal-revision="terminalOutputRevisions.get(observedActivityLine?.observation?.session_id || observedActivityLine?.activity?.input?.session_id)||0" :owner-session-id="viewTerminalOwnerId" :images="observationImages(activityObserved)" :paused="activityPaused" @height="activityObservationHeight=$event" />
-              </div></div></Transition>
-            </Teleport>
+            <!-- The live preview sits after the rows, not inside one: a new step never moves it between rows,
+                 and its height never feeds back into virtual row measurement. -->
+            <Transition name="main-observation" appear><div v-if="historyView==='rows' && showMainObservation" class="observation-presence main-observation-presence"><div class="observation-presence-content">
+              <ObservationFeed :entries="observationFeed" :current-id="activityObserved?.id" :render-text="renderLine" :owner-session-id="viewTerminalOwnerId" :paused="activityPaused" :revision-of="line => terminalOutputRevisions.get(line?.observation?.session_id || line?.activity?.input?.session_id)||0" :images-of="observationImages" />
+            </div></div></Transition>
             <Teleport v-if="historyView==='rows' && activityPinnedAnchor" :to="activityPinnedAnchor">
               <ToolObservation @height="measureObservationRow(activityPinnedAnchor)" :render-text="renderLine" v-if="pinnedActivityLine" variant="pinned" :line="pinnedActivityLine" :terminal-revision="terminalOutputRevisions.get(pinnedActivityLine?.observation?.session_id || pinnedActivityLine?.activity?.input?.session_id)||0" :owner-session-id="viewTerminalOwnerId" :images="observationImages(activityPinnedLine)" :paused="activityPaused" :comm-render="renderAgentCommMarkdown" :comm-open="observeAgent" @details="openToolDetail" />
             </Teleport>

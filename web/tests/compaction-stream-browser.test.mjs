@@ -26,10 +26,12 @@ test('compaction replaces old tool icons and streams summary in the observation 
     await page.waitForFunction(()=>document.querySelector('.compaction-observation pre')?.textContent.includes('Second line'))
     assert.equal(await page.locator('.compaction-observation pre').textContent(),snapshot.status.compactionText)
     assert.equal(await page.locator('.compaction-observation script').count(),0)
-    await page.locator('.compaction-observation .tool-observation-viewport').waitFor({state:'hidden',timeout:8000})
+    // Idle dims the progress in place (it keeps its space); new text wakes it.
+    await page.waitForFunction(()=>document.querySelector('.compaction-observation')?.classList.contains('is-idle'),null,{timeout:8000})
+    assert.equal(await page.locator('.compaction-observation .tool-observation-viewport').isVisible(),true)
     snapshot.status.compactionText+='\nNew chunk'
     await emit()
-    await page.locator('.compaction-observation .tool-observation-viewport').waitFor()
+    await page.waitForFunction(()=>!document.querySelector('.compaction-observation')?.classList.contains('is-idle'))
     snapshot.status.phase='calling_model';snapshot.status.compactionText=undefined
     await emit()
     await page.locator('.execution-signal[data-mode="waiting"]').waitFor()

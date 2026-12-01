@@ -43,12 +43,15 @@ const height = computed(() => Math.max(1, props.host?.scrollHeight || 1))
 </script>
 <template>
   <svg class="tool-turn-overlay" :height="height" aria-hidden="true">
-    <path v-for="path in paths" :key="path.key" class="tool-turn-route" :d="path.d" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="butt" stroke-linejoin="miter" />
+    <TransitionGroup tag="g" name="tool-turn" type="transition"><path v-for="path in paths" :key="path.key" class="tool-turn-route" :d="path.d" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="butt" stroke-linejoin="miter" /></TransitionGroup>
   </svg>
 </template>
 <style>
 .tool-turn-overlay{position:absolute;inset:0 auto auto 0;width:100%;height:100%;overflow:visible;pointer-events:none;color:var(--history-icon,var(--purple));z-index:1}
 .tool-turn-route{opacity:.52;animation:tool-turn-extend .48s cubic-bezier(.2,.7,.2,1) both;transform-box:fill-box;transform-origin:top left}
 @keyframes tool-turn-extend{from{clip-path:inset(0 0 100% 0);opacity:0}to{clip-path:inset(0);opacity:.52}}
-@media(prefers-reduced-motion:reduce){.tool-turn-route{animation:none}}
+/* The trunk fades away when its group settles instead of vanishing in one frame. */
+.tool-turn-route.tool-turn-leave-active{animation:none;opacity:.52;transition:opacity .45s ease}
+.tool-turn-route.tool-turn-leave-to{opacity:0}
+@media(prefers-reduced-motion:reduce){.tool-turn-route{animation:none}.tool-turn-route.tool-turn-leave-active{transition:none}}
 </style>

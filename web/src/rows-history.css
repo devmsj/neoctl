@@ -136,3 +136,23 @@
 :root[data-theme='dark'] .transcript-mode-button { background: color-mix(in srgb, var(--appearance-transcript-bg, var(--appearance-bg, #111418)) 88%, transparent) !important; }
 :root[data-theme] .transcript-mode-button:hover, :root[data-theme] .transcript-mode-button:focus-visible { opacity: 1; color: var(--chrome-accent); border-color: color-mix(in srgb, var(--chrome-accent) 45%, transparent) !important; }
 .transcript-mode-button:focus-visible { outline: 1px solid var(--chrome-accent); outline-offset: 2px; }
+
+/* Detail mode: the running step carries the same quiet highlight as a live fold; rows rise in together. */
+.rows-history .tool-activity-entry:is([data-phase=running],[data-phase=generating]) .activity-purpose,
+.rows-history .thinking-activity-row[data-live] .activity-purpose {
+  -webkit-mask-image: linear-gradient(100deg, rgb(0 0 0 / .5) 0 38%, #000 50%, rgb(0 0 0 / .5) 62% 100%);
+  mask-image: linear-gradient(100deg, rgb(0 0 0 / .5) 0 38%, #000 50%, rgb(0 0 0 / .5) 62% 100%);
+  -webkit-mask-size: 260% 100%; mask-size: 260% 100%;
+  animation: fold-shimmer 2.6s cubic-bezier(.45,0,.55,1) infinite;
+}
+.rows-history .tool-activity-entry.is-paused .activity-purpose { animation-play-state: paused; }
+.rows-history .tool-activity-entry.is-entering:is([data-phase=running],[data-phase=generating]) .activity-purpose { animation: activity-text-enter 280ms cubic-bezier(.2,.8,.2,1) 50ms both, fold-shimmer 2.6s cubic-bezier(.45,0,.55,1) 330ms infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .rows-history .tool-activity-entry .activity-purpose, .rows-history .thinking-activity-row .activity-purpose { -webkit-mask-image: none; mask-image: none; animation: none !important; }
+}
+
+/* The live preview now sits after the row list (outside .rows-history): same colours as in-row observations. */
+.rows-transcript .main-observation-presence .tool-observation { color: var(--history-secondary); }
+.rows-transcript .main-observation-presence .tool-observation .activity-icon { color: var(--history-icon); }
+.rows-transcript .main-observation-presence .tool-observation.is-main:not(.is-idle) .tool-observation-viewport { opacity: .92; }
+.rows-transcript .main-observation-presence .tool-observation .background-task-live-output:not(.terminal-stderr) { color: inherit; }

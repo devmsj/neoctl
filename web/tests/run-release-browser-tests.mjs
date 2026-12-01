@@ -29,6 +29,7 @@ const files = [
   'observation-idle-browser.test.mjs',
   'pinned-observation-browser.test.mjs',
   'transcript-mode-browser.test.mjs',
+  'live-preview-browser.test.mjs',
   'image-prompt-observation-browser.test.mjs',
   'runtime-stream-render-browser.test.mjs',
   'tool-connector-browser.test.mjs',

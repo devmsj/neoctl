@@ -14,18 +14,24 @@ try {
  await page.reload()
  const main=page.locator('.tool-observation.is-main')
  await main.waitFor()
- await page.waitForTimeout(3500);assert.equal(await main.isVisible(),true)
- await page.waitForTimeout(2300);assert.equal(await main.isVisible(),false)
+ // Idle dims the preview in place: it keeps its space, so nothing below moves.
+ const idle=()=>main.evaluate(el=>el.classList.contains('is-idle'))
+ const slot=()=>page.locator('.observation-feed').evaluate(el=>el.getBoundingClientRect().height)
+ await page.waitForTimeout(3500);assert.equal(await idle(),false)
+ const height=await slot()
+ // The 5s idle clock starts once the content has finished scrolling into view.
+ await page.waitForFunction(()=>document.querySelector('.tool-observation.is-main')?.classList.contains('is-idle'),null,{timeout:6000})
+ assert.equal(await main.isVisible(),true,'idle preview stays');assert.equal(await slot(),height,'keeping its space')
 
- // Equal snapshots (new objects, same content) and unrelated re-renders while waiting for the model never bring it back.
+ // Equal snapshots (new objects, same content) and unrelated re-renders while waiting for the model never brighten it.
  for(let i=0;i<3;i++){await sync(JSON.parse(JSON.stringify(snapshot)));await page.waitForTimeout(300)}
  await sync({...snapshot,backgroundTaskCount:0,status:{phase:'thinking'}});await page.waitForTimeout(400)
- assert.equal(await main.isVisible(),false,'identical content does not reopen an idle-hidden preview')
+ assert.equal(await idle(),true,'identical content does not wake an idle preview')
 
  // Real new content does.
  snapshot=observabilitySnapshot({busy:true,status:{phase:'tool'},lines:[{...readLine,text:'new content',observation:{kind:'text',text:'new content'}}]})
- await sync(snapshot);await main.waitFor()
- assert.equal(await main.isVisible(),true)
+ await sync(snapshot);await page.waitForTimeout(300)
+ assert.equal(await idle(),false)
 
  // A finished run shows no preview, even when its last step was a tool (a subagent ends on its final report).
  const report={id:2,kind:'tool',toolName:'subagent_report',text:'',activity:{phase:'completed',input:{content:'done',status:'completed'}},observation:{report:'done'},titleStatus:'success',agentComm:{kind:'final',direction:'up',text:'done',status:'completed'}}
@@ -42,5 +48,5 @@ try {
  await main.waitFor({state:'detached'})
 
  assert.deepEqual(fixture.errors,[])
- console.log('PASS observation idle: shown only for live work, hidden after idle, reappears only on new content')
+ console.log('PASS observation idle: shown only for live work, dims in place after idle, wakes only on new content')
 }finally{await fixture.close()}
