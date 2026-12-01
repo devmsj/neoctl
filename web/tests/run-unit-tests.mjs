@@ -14,6 +14,7 @@ const files = [
   'window-material.test.mjs',
   'attachment-input.test.mjs',
   'observation-idle.test.mjs',
+  'transcript-mode.test.mjs',
   'execution-signal.test.mjs',
   'agent-task-presentation.test.mjs',
   'app-url.test.mjs',

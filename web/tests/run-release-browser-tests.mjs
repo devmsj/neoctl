@@ -27,6 +27,8 @@ const files = [
   'session-settings-browser.test.mjs',
   'execution-signal-browser.test.mjs',
   'observation-idle-browser.test.mjs',
+  'pinned-observation-browser.test.mjs',
+  'transcript-mode-browser.test.mjs',
   'image-prompt-observation-browser.test.mjs',
   'runtime-stream-render-browser.test.mjs',
   'tool-connector-browser.test.mjs',

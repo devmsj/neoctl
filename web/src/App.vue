@@ -11,6 +11,8 @@ import ToolTurnConnector from "./components/ToolTurnConnector.vue"
 import { useToolConnections } from './tool-concurrency.mjs'
 import ToolActivityIcon from "./components/ToolActivityIcon.vue"
 import ToolObservation from "./components/ToolObservation.vue"
+import ProcessFoldRow from "./components/ProcessFoldRow.vue"
+import { useTranscriptMode, createProcessFolder, isProcessLine } from "./transcript-mode.mjs"
 import { isActivityLine, agentObservation } from "./tool-activity.mjs"
 import { useToolObservation, hasUnansweredToolActivity } from "./use-tool-observation.mjs"
 import { createRuntimeLines, indexRuntimeTasks } from './runtime-lines.mjs'
@@ -849,6 +851,72 @@ function finishAgentViewSwitch() {
   }))
 }
 const { pinned: activityPinned, lastId: activityLastId, observed: activityObserved, pinnedLine: activityPinnedLine, toggle: toggleActivityObservation } = useToolObservation(activityLines,()=>agentViewKey.value,line=>runtimeActivitySignal(line,runtimeTaskIndex.value.forLine(line)).concat(terminalOutputRevisions.get(line.observation?.session_id || line.activity?.input?.session_id)||0))
+// Expanding/collapsing an activity anchors its header like any manual expansion: it never scrolls the transcript.
+function toggleActivityPin(line, event){return resizeMessageFromInteraction(event, () => toggleActivityObservation(line))}
+// Brief mode: one process fold expands in place; switching modes keeps the reading position.
+const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+const foldMotion = reactive(new Map())
+function foldRowMotion(line) { const motion = line && foldMotion.get(line.id); return motion ? { class: `fold-${motion.type}`, index: motion.index } : null }
+function foldOpen(item) { return expandedFolds.has(item.foldKey) || (activityPinned.value != null && item.lines.some(line => line.id === activityPinned.value)) }
+function toggleProcessFold(item, event) {
+  const key = item.foldKey, target = event.currentTarget
+  if (!foldOpen(item)) {
+    if (!reducedMotion()) item.lines.slice(0, 8).forEach((line, index) => foldMotion.set(line.id, { type: 'enter', index }))
+    setTimeout(() => item.lines.forEach(line => { if (foldMotion.get(line.id)?.type === 'enter') foldMotion.delete(line.id) }), 600)
+    return resizeMessageFromInteraction(event, () => expandedFolds.add(key))
+  }
+  const collapse = () => resizeMessageFromInteraction({ currentTarget: target }, () => {
+    expandedFolds.delete(key)
+    if (item.lines.some(line => line.id === activityPinned.value)) activityPinned.value = null
+    item.lines.forEach(line => foldMotion.delete(line.id))
+  })
+  if (reducedMotion()) return collapse()
+  transcriptFollow.pause()
+  item.lines.forEach(line => foldMotion.set(line.id, { type: 'leave', index: 0 }))
+  setTimeout(collapse, 120)
+}
+const modeMotion = ref('')
+let modeBusy = false
+const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => resolve()))
+// Switching keeps the conversation you are reading where it is; at the bottom it stays at the bottom.
+async function toggleTranscriptMode() {
+  if (modeBusy) return
+  modeBusy = true
+  try {
+    const scroller = transcript.value, following = transcriptFollow.following, motion = !reducedMotion()
+    let anchor
+    if (scroller && !following) {
+      const top = scroller.getBoundingClientRect().top
+      const rows = [...scroller.querySelectorAll('.virtual-message-row')].map(el => { const rect = el.getBoundingClientRect(); return { el, top: rect.top, bottom: rect.bottom } }).filter(row => row.bottom > top + 4).sort((a, b) => a.top - b.top)
+      const isMessage = row => row.el.querySelector(':scope > article.message.user, :scope > article.message.assistant')
+      const pick = rows.find(row => isMessage(row) && row.top >= top - 2) || rows.find(isMessage) || rows[0]
+      if (pick) anchor = { id: pick.el.dataset.lineId, offset: pick.top - top }
+    }
+    if (motion) { modeMotion.value = 'leave'; await new Promise(resolve => setTimeout(resolve, 120)) }
+    transcriptMode.value = transcriptMode.value === 'brief' ? 'detail' : 'brief'
+    await nextTick()
+    if (following) scheduleTranscriptScrollBottom()
+    else if (anchor) {
+      let index = visibleLines.value.findIndex(line => String(line.id) === anchor.id)
+      if (index < 0) index = visibleLines.value.findIndex(line => line.kind === 'process-fold' && line.lines.some(member => String(member.id) === anchor.id))
+      if (index >= 0) {
+        const id = String(visibleLines.value[index].id)
+        for (let attempt = 0; attempt < 6; attempt++) {
+          const el = scroller.querySelector(`.virtual-message-row[data-line-id="${CSS.escape(id)}"]`)
+          if (!el) messageVirtualizer.value.scrollToIndex(index, { align: 'start' })
+          else {
+            const delta = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - anchor.offset
+            if (Math.abs(delta) < 1 && attempt > 1) break
+            scroller.scrollTop += delta
+          }
+          await nextFrame()
+        }
+      }
+    }
+    modeMotion.value = motion ? 'enter' : ''
+    if (motion) setTimeout(() => { if (modeMotion.value === 'enter') modeMotion.value = '' }, 220)
+  } finally { modeBusy = false }
+}
 function projectActivityObservation(line){return agentObservation(terminalObservation(line,[...(state.backgroundTasks||[]),...(state.terminalTaskHistory||[]),...(state.observedBackgroundTasks||[]),...(state.observedTerminalTaskHistory||[])]),[...(state.backgroundTasks||[]),...(state.agentTaskHistory||[])])}
 const observedActivityLine=computed(()=>projectActivityObservation(activityObserved.value))
 const pinnedActivityLine=computed(()=>projectActivityObservation(activityPinnedLine.value))
@@ -859,13 +927,36 @@ const compactionObservation = computed(() => state.status?.phase === 'compacting
 function subagentLineRunning(line) {
   return !!line?.toolName?.startsWith('subagent_') && runtimeTaskIndex.value.forLine(line).some(task => task.kind === 'agent' && ['running', 'pending'].includes(task.status))
 }
-const showMainObservation=computed(()=>(showTranscriptLoading.value || subagentLineRunning(activityObserved.value)) && !compactionObservation.value && !!activityObserved.value && activityObserved.value.id!==activityPinned.value && hasUnansweredToolActivity(activityLines.value))
+// Brief mode folds the work between two pieces of conversation into one row.
+const transcriptMode = useTranscriptMode()
+const expandedFolds = reactive(new Set())
+const processFolder = createProcessFolder()
+const rowLines = computed(() => {
+  const lines = activityLines.value
+  const parents=new Set(lines.filter(isActivityLine).map(line=>line.toolUseId))
+  return lines.filter(line=>!(line.image&&line.parentToolUseId&&parents.has(line.parentToolUseId)))
+})
+const foldResult = computed(() => historyView.value==='rows' && transcriptMode.value==='brief' ? processFolder(rowLines.value, { expanded: expandedFolds, pinnedId: activityPinned.value }) : null)
+const showMainObservation=computed(()=>(showTranscriptLoading.value || subagentLineRunning(activityObserved.value)) && !compactionObservation.value && !!activityObserved.value && activityObserved.value.id!==activityPinned.value && !foldResult.value?.hidden.has(activityObserved.value.id) && hasUnansweredToolActivity(activityLines.value))
 const visibleLines = computed(() => {
   if (state.sessionResumeLoading) return []
+  if(historyView.value==='rows') return foldResult.value?.lines ?? rowLines.value
   const lines = activityLines.value
-  if(historyView.value==='rows'){const parents=new Set(lines.filter(isActivityLine).map(line=>line.toolUseId));return lines.filter(line=>!(line.image&&line.parentToolUseId&&parents.has(line.parentToolUseId)))}
   return groupVisibleToolLines(lines.filter(line=>!line.observationOnly && (line.activity?.phase!=='generating' || line.titleStatus)))
 })
+// The fold still receiving work: the last fold with no conversation after it.
+const liveFoldKey = computed(() => {
+  if (!foldResult.value) return null
+  const lines = foldResult.value.lines
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]
+    if (line.kind === 'process-fold') return line.foldKey
+    if (!isProcessLine(line) && !(line.kind === 'assistant' && !String(line.text || '').trim())) return null
+  }
+  return null
+})
+const showModeToggle = computed(() => historyView.value==='rows' && activityLastId.value != null)
+watch(agentViewKey, () => expandedFolds.clear())
 const turnConnections=useToolConnections(visibleLines,()=>`${state.session?.sessionId||''}:${historyView.value}`)
 // Pin relocation/removal changes both the previous row and the new row.
 // Measure the mounted rows after the Teleport update, before the next paint.
@@ -5016,6 +5107,7 @@ function agentCommEstimatedHeight(line) {
 
 function estimateVirtualMessageSize(index) {
   const line = visibleLines.value[index]
+  if (line?.kind === 'process-fold') return 36
   if(historyView.value==='rows' && isActivityLine(line)) return 26 + (line.id===activityLastId.value&&showMainObservation.value?activityObservationHeight.value:0) + (line.toolName==='image_create'?286:line.resources?.length?100:0)
   if (historyView.value==='rows' && isAgentCommNotice(line)) return 26 + (expandedCommNotices.has(line.id) ? 20 + agentCommEstimatedHeight(line) : 0)
   if (!line) return MESSAGE_VIRTUAL_ESTIMATED_HEIGHT
@@ -5282,7 +5374,10 @@ function createMobileSession() {
 
       <section v-if="state.activePanel === 'chat'" class="content-grid chat-grid">
         <div class="chat-panel">
-          <div ref="transcript" @scroll.passive="onTranscriptHistoryScroll" class="transcript" :class="{'rows-transcript':historyView==='rows','agent-view-switching':agentView.switching,'agent-view-entering':agentView.entering}" tabindex="0" :aria-label="state.observing ? `子代理对话记录（只读）：${agentDisplayName(state.observing)}` : '对话记录'" :aria-busy="agentView.switching">
+          <button v-if="showModeToggle" type="button" :class="['transcript-mode-button', { brief: transcriptMode === 'brief' }]" :aria-pressed="transcriptMode === 'brief'" aria-label="简略显示" :data-tooltip="transcriptMode === 'brief' ? '简略' : '详尽'" @click="toggleTranscriptMode">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><g class="tm-a"><circle cx="4.5" cy="5" r="1.3" /><path d="M8 5h8" /></g><g class="tm-b"><circle cx="4.5" cy="10" r="1.3" /><path d="M8 10h8" /></g><g class="tm-c"><circle cx="4.5" cy="15" r="1.3" /><path d="M8 15h8" /></g></svg>
+          </button>
+          <div ref="transcript" @scroll.passive="onTranscriptHistoryScroll" class="transcript" :class="{'rows-transcript':historyView==='rows','agent-view-switching':agentView.switching,'agent-view-entering':agentView.entering,'mode-leaving':modeMotion==='leave','mode-entering':modeMotion==='enter'}" tabindex="0" :aria-label="state.observing ? `子代理对话记录（只读）：${agentDisplayName(state.observing)}` : '对话记录'" :aria-busy="agentView.switching">
             <section v-if="state.runtimeContext || state.runtimeContextLoading || state.runtimeContextError" class="runtime-context-bar">
               <div class="runtime-context-bar-title">
                 <ChromeIcon name="context" /><strong data-demo-trigger role="button" tabindex="0" @click="onRuntimeContextClick" @keydown.enter.prevent="onRuntimeContextClick" @keydown.space.prevent="onRuntimeContextClick">运行上下文</strong>
@@ -5309,26 +5404,28 @@ function createMobileSession() {
               <div
                 :ref="measureVirtualMessageElement"
                 class="virtual-message-row"
+                :class="foldRowMotion(visibleLines[virtualRow.index])?.class"
                 :data-index="virtualRow.index"
                 :data-line-id="visibleLines[virtualRow.index]?.id"
-                :style="{ transform: `translateY(${virtualRow.start - virtualScrollMargin}px)` }"
+                :style="{ transform: `translateY(${virtualRow.start - virtualScrollMargin}px)`, '--fold-index': foldRowMotion(visibleLines[virtualRow.index])?.index ?? 0 }"
               >
               <template v-for="line in [visibleLines[virtualRow.index]]" :key="line.id">
 
-              <SystemNotice v-if="isSystemNotice(line)" :text="lineText(line)" />
-              <div v-else-if="historyView==='rows' && isActivityLine(line)" class="tool-history-entry" :class="{'is-tool-group-start':!isActivityLine(visibleLines[virtualRow.index-1]) && visibleLines[virtualRow.index-1]?.kind!=='thinking'}">
-                <ToolActivityRow :line="line" :entering="activityEntranceIds.has(line.id)" @entered="activityEntranceIds.delete(line.id)" :terminal-task="activityTerminalTask(line)" :pinned="activityPinned===line.id" :paused="activityPaused" :images="lineImagePreviews(line)" :download-name="imageDownloadName" :resource-url="pluginResourceUrl" :resource-height="pluginResourceHeight" @observe="toggleActivityObservation" @details="openToolDetail" />
+              <ProcessFoldRow v-if="line.kind==='process-fold'" :fold="line" :expanded="foldOpen(line)" :running="showTranscriptLoading && line.foldKey===liveFoldKey" :paused="activityPaused" :timings="state.coreToolTimings" :tick="showTranscriptLoading && line.foldKey===liveFoldKey ? state.timingTick : 0" :connected="state.connected" @toggle="toggleProcessFold(line, $event)" />
+              <SystemNotice v-else-if="isSystemNotice(line)" :text="lineText(line)" />
+              <div v-else-if="historyView==='rows' && isActivityLine(line)" class="tool-history-entry" :class="{'is-tool-group-start':!isActivityLine(visibleLines[virtualRow.index-1]) && visibleLines[virtualRow.index-1]?.kind!=='thinking' && visibleLines[virtualRow.index-1]?.kind!=='process-fold'}">
+                <ToolActivityRow :line="line" :entering="activityEntranceIds.has(line.id)" @entered="activityEntranceIds.delete(line.id)" :terminal-task="activityTerminalTask(line)" :pinned="activityPinned===line.id" :paused="activityPaused" :images="lineImagePreviews(line)" :download-name="imageDownloadName" :resource-url="pluginResourceUrl" :resource-height="pluginResourceHeight" @observe="toggleActivityPin" @details="openToolDetail" />
                 <div v-if="line.id===activityPinned" :ref="setActivityPinnedAnchor" class="tool-pinned-observation-anchor"></div>
                 <div v-if="line.id===activityLastId" :ref="setActivityAnchor" class="tool-observation-anchor"></div>
               </div>
-              <div v-else-if="historyView==='rows' && isAgentCommNotice(line)" class="tool-history-entry agent-comm-entry" :class="{'is-tool-group-start':!isActivityLine(visibleLines[virtualRow.index-1]) && visibleLines[virtualRow.index-1]?.kind!=='thinking'}">
+              <div v-else-if="historyView==='rows' && isAgentCommNotice(line)" class="tool-history-entry agent-comm-entry" :class="{'is-tool-group-start':!isActivityLine(visibleLines[virtualRow.index-1]) && visibleLines[virtualRow.index-1]?.kind!=='thinking' && visibleLines[virtualRow.index-1]?.kind!=='process-fold'}">
                 <div class="tool-activity-entry" data-tool="subagent_report" :data-phase="commNoticePhase(line)">
                   <button class="tool-activity-row" type="button" :aria-pressed="expandedCommNotices.has(line.id)" :aria-expanded="expandedCommNotices.has(line.id)" :data-tooltip="commNoticePurpose(line)" @click="toggleCommNotice($event, line)"><ToolActivityIcon name="subagent_report" :phase="commNoticePhase(line)" :paused="activityPaused"/><span class="activity-purpose">{{ commNoticePurpose(line) }}</span><svg v-if="expandedCommNotices.has(line.id)" class="activity-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3h8l-1 7 4 4v2H5v-2l4-4zM12 16v6"/></svg></button>
                 </div>
                 <section v-if="expandedCommNotices.has(line.id)" class="tool-observation is-pinned is-rich is-comm" aria-label="活动内容"><div class="tool-observation-viewport" tabindex="0"><AgentCommCard :comm="line.agentComm" :render="renderAgentCommMarkdown" :open-agent="observeAgent" :clamp="false" /></div></section>
               </div>
               <div v-else-if="historyView==='rows' && line.kind==='thinking'" class="thinking-history-entry">
-                <button type="button" class="tool-activity-row thinking-activity-row" :aria-pressed="activityPinned===line.id" @click="toggleActivityObservation(line)"><ToolActivityIcon class="reasoning-icon" name="thinking" :phase="line.live?'running':'completed'" :paused="activityPaused"/><span class="activity-purpose">思考</span><svg v-if="activityPinned===line.id" class="activity-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3h8l-1 7 4 4v2H5v-2l4-4zM12 16v6"/></svg></button>
+                <button type="button" class="tool-activity-row thinking-activity-row" :aria-pressed="activityPinned===line.id" @click="toggleActivityPin(line, $event)"><ToolActivityIcon class="reasoning-icon" name="thinking" :phase="line.live?'running':'completed'" :paused="activityPaused"/><span class="activity-purpose">思考</span><svg v-if="activityPinned===line.id" class="activity-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3h8l-1 7 4 4v2H5v-2l4-4zM12 16v6"/></svg></button>
                 <div v-if="line.id===activityPinned" :ref="setActivityPinnedAnchor" class="tool-pinned-observation-anchor"></div>
                 <div v-if="line.id===activityLastId" :ref="setActivityAnchor" class="tool-observation-anchor"></div>
               </div>

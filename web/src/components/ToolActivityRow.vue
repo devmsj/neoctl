@@ -8,7 +8,7 @@ import { isDesktop } from '../local-resources.mjs'
 import { appUrl } from '../app-url.mjs'
 const props=defineProps({line:Object,pinned:Boolean,paused:Boolean,entering:Boolean,terminalTask:Object,images:{type:Array,default:()=>[]},resourceUrl:Function,resourceHeight:Function,downloadName:Function})
 const emit=defineEmits(['observe','details','resource','entered'])
-function observe(){if(resources.value.length||props.line.toolName==='image_create'&&!props.line.live)emit('details',props.line);else emit('observe',props.line)}
+function observe(event){if(resources.value.length||props.line.toolName==='image_create'&&!props.line.live)emit('details',props.line);else emit('observe',props.line,event)}
 const phase=computed(()=>['terminal_run','terminal_control'].includes(props.line.toolName)?terminalPhase(props.terminalTask?{...props.line,observation:{...props.line.observation,status:props.terminalTask.status,exit_code:props.terminalTask.exitCode}}:props.line):activityPhase(props.line)),purpose=computed(()=>activityPurpose(props.line))
 const pendingImage=computed(()=>props.line.toolName==='image_create'&&!props.images.length)
 const resources=computed(()=>props.line.resources||[])
