@@ -494,7 +494,7 @@ async function main(): Promise<void> {
       interactiveStartOutput.status === "running" &&
       typeof interactiveStartOutput.session_id === "string" &&
       toolOk(interactiveWrite[interactiveWrite.length - 1]) &&
-      interactiveWriteOutput.status === "exited" &&
+      interactiveWriteOutput.status === undefined &&
       interactiveWriteOutput.exit_code === 0 &&
       interactiveWriteOutput.stdout?.includes("received:hello") === true,
     editCreateOk:

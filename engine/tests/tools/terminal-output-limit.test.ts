@@ -59,27 +59,28 @@ for (const [initial, limit] of [[8000, 1000], [1000, 8000]]) test(`poll resize $
   const result = await tool.call!(validated(tool, { session_id: id, yield_time_ms: 0, max_output_chars: limit }), context, {});
   assert.equal(result.ok, true);
   const output = result.output as any;
+  assert.deepEqual(Object.keys(output).sort(), ['duration_ms', 'exit_code', 'stderr', 'stdout'], 'only what the model needs');
   for (const stream of ['stdout', 'stderr'] as const) {
-    assert.equal(output.output_chars[stream], payload.length);
-    const kept = output.output_ranges[stream].retained;
-    assert.equal(output.output_ranges[stream].end, Buffer.byteLength(payload));
-    assert.equal(output.output_ranges[stream].truncated, true);
-    const bytes = Buffer.from(payload);
-    const head = bytes.subarray(kept[0].start, kept[0].end).toString();
-    const tail = bytes.subarray(kept[1].start, kept[1].end).toString();
+    const { head, tail, omitted } = splitOmission(output[stream]);
     assert.ok(head.length + tail.length <= Math.min(initial, limit));
-    assert.equal(output.omitted_chars[stream], payload.length - head.length - tail.length);
-    assert.equal(output[stream], head + `\n[... ${output.omitted_chars[stream]} characters omitted ...]\n` + tail);
+    assert.equal(omitted, payload.length - head.length - tail.length);
+    assert.ok(payload.startsWith(head)); assert.ok(payload.endsWith(tail));
     assert.ok(head.startsWith('HEAD')); assert.ok(tail.endsWith('TAIL中文😀'));
     assert.ok(!/[\uD800-\uDBFF]$/.test(head) && !/^[\uDC00-\uDFFF]/.test(tail));
     const stored = manager.readOutput('limit-test', id, { stream, offset: 0, limitBytes: 100000 });
     assert.equal(stored.ok, true, JSON.stringify(stored));
     if (stored.ok) assert.equal(stored.value.text, payload, 'full output storage is unchanged');
   }
+  // Everything was read: a further poll carries no output at all.
   const next = (await tool.call!(validated(tool, { session_id: id, yield_time_ms: 0 }), context, {})).output as any;
-  assert.equal(next.stdout, ''); assert.equal(next.stderr, '');
-  assert.equal(next.output_ranges.stdout.start, Buffer.byteLength(payload));
+  assert.equal(next.stdout, undefined); assert.equal(next.stderr, undefined); assert.equal(next.exit_code, 0);
 });
+
+function splitOmission(text: string): { head: string; tail: string; omitted: number } {
+  const marker = /\n\[\.\.\. (\d+) characters omitted \.\.\.\]\n/.exec(text);
+  if (!marker) return { head: text, tail: '', omitted: 0 };
+  return { head: text.slice(0, marker.index), tail: text.slice(marker.index + marker[0].length), omitted: Number(marker[1]) };
+}
 
 test('explicit limit applies before new output; omitted polls inherit it and a larger limit applies to later output', async t => {
   const manager = new ExecProcessManager();
@@ -103,9 +104,9 @@ test('explicit limit applies before new output; omitted polls inherit it and a l
   await poll({ chars: 'go\n' });
   // yield_time_ms=0 returns before the child handles stdin; await its output without draining it.
   await waitForPayload();
-  const small = await poll({});
-  assert.ok(small.omitted_chars.stdout > 0, 'omission inherits the smaller limit');
-  assert.ok(small.output_chars.stdout - small.omitted_chars.stdout <= 1000);
+  const small = splitOmission((await poll({})).stdout);
+  assert.ok(small.omitted > 0, 'omission inherits the smaller limit');
+  assert.ok(small.head.length + small.tail.length <= 1000);
   await poll({ max_output_chars: 8000 });
   await poll({ chars: 'go\n' });
   // Wait for the second payload by stream length, independently of polling/draining.
@@ -114,6 +115,5 @@ test('explicit limit applies before new output; omitted polls inherit it and a l
     await new Promise(r => setTimeout(r, 10));
   }
   const large = await poll({});
-  assert.equal(large.stdout, payload);
-  assert.equal(large.omitted_chars.stdout, 0);
+  assert.equal(large.stdout, payload, 'nothing omitted under the larger limit');
 });

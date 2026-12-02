@@ -70,6 +70,21 @@ test("file_search groups lines by file relative to the search root, with context
   assert.equal(fitted.output.truncated, true);
 });
 
+test("file_search path globs apply relative to the search root; long lines honor maxColumns", async (t) => {
+  const { dir, call } = await fixture(t);
+  await mkdir(path.join(dir, "src", "deep"), { recursive: true });
+  await mkdir(path.join(dir, "temp"));
+  await writeFile(path.join(dir, "src", "deep", "a.ts"), `needle ${"x".repeat(300)}\n`);
+  await writeFile(path.join(dir, "temp", "b.ts"), "needle\n");
+  const files = async (input: Record<string, unknown>) => (await call("file_search", { query: "needle", path: dir, ...input })).output.files.map((item: { file: string }) => item.file.replace(/\\/g, "/"));
+  assert.deepEqual(await files({ glob: ["src/**"] }), ["src/deep/a.ts"]);
+  assert.deepEqual(await files({ glob: ["!temp/**"] }), ["src/deep/a.ts"]);
+  assert.deepEqual((await files({})).sort(), ["src/deep/a.ts", "temp/b.ts"]);
+  const narrow = await call("file_search", { query: "needle", path: "src", maxColumns: 80 });
+  assert.match(narrow.output.files[0].lines[0], /^1:needle x+…\[\+\d+ chars\]$/);
+  assert.ok(narrow.output.files[0].lines[0].length < 110);
+});
+
 test("file_list returns one indented line per entry", async (t) => {
   const { dir, call } = await fixture(t);
   await mkdir(path.join(dir, "src"));

@@ -23,6 +23,7 @@ const files = [
   'composer-presentation.test.mjs',
   'composer-drafts.test.mjs',
   'file-observation.test.mjs',
+  'terminal-observation.test.mjs',
   'composer-drop.test.mjs',
   'desktop-file-drop.test.mjs',
   'demo-trigger.test.mjs',

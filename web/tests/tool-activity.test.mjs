@@ -25,8 +25,11 @@ test('structured field changes preserve unchanged branches and never interpret p
 test('image observation references and terminal live states use exact identities',async()=>{
  const {referencedImages,terminalObservation}=await import('../src/tool-runtime-observation.mjs');
  assert.deepEqual(referencedImages(line('image_note',{imageRef:'img_1'}),[{imageId:'img_1'},{imageId:'img_2'}]),[{imageId:'img_1'}]);
- const run=line('terminal_run',{},'completed',{observation:{session_id:'run1'}});
- assert.equal(terminalObservation(run,[{kind:'terminal',sessionId:'run1',status:'running'}]).observation.status,'running');
+ // A step keeps its own recorded result; a later interaction only gains the session's command.
+ const run=line('terminal_run',{},'completed',{observation:{session_id:'run1',status:'running'}});
+ assert.equal(terminalObservation(run,[{kind:'terminal',sessionId:'run1',status:'exited',exitCode:0}]),run);
+ const poll=line('terminal_control',{session_id:'run1'},'completed',{observation:{status:'running'}});
+ assert.equal(terminalObservation(poll,[{kind:'terminal',sessionId:'run1',command:'npm run dev'}]).observation.command,'npm run dev');
 });
 test('all builtins have icon and real argument fallback without decorative separators',()=>{
  const fixtures={file_read:{path:'x',offset:2},file_list:{path:'src'},file_search:{query:'x'},file_write:{path:'x'},file_edit:{path:'x'},terminal_run:{cmd:'echo x'},terminal_control:{session_id:'1'},web_search:{query:'x'},image_create:{semanticName:'x'},image_inspect:{imageRefs:['img_1']},image_note:{imageRef:'img_1'},plan_update:{items:[]},framework_feedback:{title:'x'},subagent_run:{name:'x'},subagent_output:{task_id:'1'},subagent_list:{},subagent_get:{task_id:'1'},subagent_stop:{task_id:'1'},subagent_message:{target:'x'},subagent_resume:{task_id:'1'},subagent_report:{status:'completed'}};

@@ -1,9 +1,12 @@
-export function terminalObservation(line, tasks=[]) {
-  if(!['terminal_run','terminal_control'].includes(line?.toolName))return line
-  const id=line.observation?.session_id || line.activity?.input?.session_id
-  const task=tasks.find(t=>(t.sessionId===id||t.runId===id)&&t.kind==='terminal')
-  if(!task)return line
-  return {...line,observation:{...line.observation,status:task.status,exit_code:task.exitCode,command:task.command||line.observation?.command}}
+// A step shows what happened in that interaction, so its own result stays as recorded. A later interaction only
+// needs the session's command, as context: from the terminal record, else from the run that started it.
+export function terminalObservation(line, tasks=[], lines=[]) {
+  if(line?.toolName!=='terminal_control'||line.observation?.command)return line
+  const id=line.activity?.input?.session_id
+  if(!id)return line
+  let command=tasks.find(t=>t.kind==='terminal'&&(t.sessionId===id||t.runId===id))?.command
+  if(!command)for(let index=lines.length-1;index>=0;index--){const item=lines[index];if(item?.toolName==='terminal_run'&&item.observation?.session_id===id){command=item.activity?.input?.cmd;break}}
+  return typeof command==='string'&&command?{...line,observation:{...line.observation,command}}:line
 }
 // References are exact protocol IDs or labels, never extracted from assistant text.
 export function referencedImages(line, sources=[]) {

@@ -138,13 +138,15 @@ interface GrepParseState {
   stopped: boolean;
 }
 
-async function runRipgrep(executablePath: string, root: string, target: string, base: string, input: GrepToolInput): Promise<ToolResult> {
-  const args = buildArgs(input, target);
+async function runRipgrep(executablePath: string, _root: string, target: string, base: string, input: GrepToolInput): Promise<ToolResult> {
+  // Run from the search root with a relative path: ripgrep matches path globs (src/**, !dist/**) against the
+  // path it prints, so an absolute target would never match them.
+  const args = buildArgs(input, path.relative(base, target) || ".");
   const state: GrepParseState = { lines: [], matches: 0, errors: [], maxResults: input.maxResults, contextLines: input.contextLines, trailing: -1, truncated: false, stopped: false };
   let stderr = "";
   let stdoutBuffer = "";
 
-  const launch = executionLaunch(executablePath, args, root, {});
+  const launch = executionLaunch(executablePath, args, base, {});
   const child = spawn(launch.file, launch.args, { cwd: launch.cwd, env: launch.env, windowsHide: true });
   child.stdin.end();
 
@@ -181,7 +183,7 @@ async function runRipgrep(executablePath: string, root: string, target: string, 
     child.on("close", (code) => {
       const remaining = stdoutBuffer.trim();
       if (remaining && !state.stopped) handleJsonLine(remaining, state);
-      const output = buildGrepOutput(input.query, base, state);
+      const output = buildGrepOutput(input.query, base, state, input.maxColumns);
       if (code === 0 || code === 1 || state.truncated) {
         resolve({ ok: true, output, summary: `${state.matches}${state.truncated ? "+" : ""} match(es)` });
         return;
@@ -239,18 +241,20 @@ function handleJsonLine(raw: string, state: GrepParseState): void {
 const MAX_MATCH_TEXT_CHARS = 4000;
 const MAX_CONTEXT_TEXT_CHARS = 2000;
 
-function buildGrepOutput(query: string, base: string, state: GrepParseState): GrepToolOutput {
+function buildGrepOutput(query: string, base: string, state: GrepParseState, maxColumns = MAX_MATCH_TEXT_CHARS): GrepToolOutput {
   const files: GrepFileResult[] = [];
   let current: GrepFileResult | undefined;
   let currentPath = "";
   for (const item of state.lines) {
     if (!current || item.file !== currentPath) {
       currentPath = item.file;
-      const relative = path.relative(base, item.file);
-      current = { file: !relative || relative.startsWith("..") || path.isAbsolute(relative) ? item.file : relative, lines: [] };
+      // ripgrep prints paths relative to the search root it ran in.
+      const absolute = path.resolve(base, item.file);
+      const relative = path.relative(base, absolute);
+      current = { file: !relative || relative.startsWith("..") || path.isAbsolute(relative) ? absolute : relative, lines: [] };
       files.push(current);
     }
-    current.lines.push(`${item.line}${item.match ? ":" : "-"}${boundText(item.text, item.match ? MAX_MATCH_TEXT_CHARS : MAX_CONTEXT_TEXT_CHARS)}`);
+    current.lines.push(`${item.line}${item.match ? ":" : "-"}${boundText(item.text, Math.min(maxColumns, item.match ? MAX_MATCH_TEXT_CHARS : MAX_CONTEXT_TEXT_CHARS))}`);
   }
   const output: GrepToolOutput = { query, path: base, matches: state.matches, files };
   if (state.truncated) output.truncated = true;

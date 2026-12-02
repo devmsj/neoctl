@@ -206,12 +206,14 @@ export class DemoTools {
     const id = name === "terminal_run" ? this.currentTerminal : input.session_id, run = this.terminals.get(id);
     if (!run) throw new Error("Unknown demo terminal");
     const stdout = name === "terminal_run" ? "Starting verification...\n" : ++run.polls === 1 ? "✓ image references\n✓ context checkpoints\n" : "3 checks passed\n";
-    const record = checked(run.store.append(run.owner, id, redactedTerminalChunk("stdout", run.offset, stdout))).record;
+    checked(run.store.append(run.owner, id, redactedTerminalChunk("stdout", run.offset, stdout)));
     run.offset += Buffer.byteLength(stdout);
     const done = run.polls >= 2 || Boolean(input.signal);
     if (done) { checked(run.store.finalize(run.owner, id, { status: "exited", finishedAt: Date.now(), exitCode: 0, signal: null, terminationReason: "completed", durationMs: Date.now() - run.started })); run.done = true; }
     options.onProgress?.({ toolName: name, channel: "stdout", operation: "append", phase: "running", message: "", data: { text: stdout }, sequence: 2 });
-    return { ok: true, output: { status: done ? "exited" : "running", session_id: id, owner_session_id: run.owner, command: run.command, shell: "simulated", cwd: "demo", stdout, stderr: "", exit_code: done ? 0 : null, duration_ms: Date.now() - run.started, termination_reason: done ? "completed" : null, output_ref: { owner_session_id: run.owner, run_id: id, persistence: "stored", availability: "available", streams: record.streams } } };
+    // Same shape as the real terminal tools.
+    const output: Record<string, unknown> = done ? { exit_code: 0 } : { ...(name === "terminal_run" ? { session_id: id } : {}), status: "running" };
+    return { ok: true, output: { ...output, duration_ms: Date.now() - run.started, stdout } };
   }
 
   stop(): void {

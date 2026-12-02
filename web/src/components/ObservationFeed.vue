@@ -6,11 +6,14 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ToolObservation from './ToolObservation.vue'
 import { activityContent } from '../tool-activity.mjs'
 import { fileObservationSize } from '../file-observation.mjs'
+import { terminalSessionOf, terminalViewSize } from '../terminal-observation.mjs'
 const props = defineProps({ entries: { type: Array, default: () => [] }, currentId: [String, Number], renderText: Function, ownerSessionId: String, paused: Boolean, revisionOf: Function, imagesOf: Function })
 const CAP = 190
 // Earlier output is there to fill the slot; an earlier step that produced nothing is left out.
-const hasOutput = line => { const c = activityContent(line); if (c.file) return fileObservationSize(c) > 0; return !!(String(c.text || '').trim() || c.command || c.items?.length || c.entries?.length || c.matches?.length || c.results?.length || c.tasks?.length) }
+const hasOutput = line => { const c = activityContent(line); if (c.file) return fileObservationSize(c) > 0; if (c.terminal) return terminalViewSize(c) > 0; return !!(String(c.text || '').trim() || c.command || c.items?.length || c.entries?.length || c.matches?.length || c.results?.length || c.tasks?.length) }
 const shown = computed(() => props.entries.filter(entry => entry.view.id === props.currentId || hasOutput(entry.view)))
+// A step with the same terminal as the one above continues it, like more lines in the same scrollback.
+const continued = computed(() => shown.value.map((entry, index) => { const session = terminalSessionOf(entry.view); return index > 0 && !!session && session === terminalSessionOf(shown.value[index - 1].view) }))
 const root = ref(null), stack = ref(null), slot = ref(0), overflow = ref(false)
 let observer, glideFrame = 0
 function measure() {
@@ -40,8 +43,8 @@ watch(() => shown.value.map(e => e.view.id).join(','), async () => {
 <template>
   <div ref="root" class="observation-feed" :class="{ 'is-overflow': overflow }" :style="slot ? { height: slot + 'px' } : undefined">
     <div ref="stack" class="observation-feed-stack">
-      <div v-for="entry in shown" :key="entry.view.id" class="observation-feed-item" :class="{ 'is-stale': entry.view.id !== currentId }">
-        <ToolObservation :render-text="renderText" variant="main" :line="entry.view" :terminal-revision="revisionOf(entry.view)" :owner-session-id="ownerSessionId" :images="imagesOf(entry.raw)" :paused="paused" />
+      <div v-for="(entry, index) in shown" :key="entry.view.id" class="observation-feed-item" :class="{ 'is-stale': entry.view.id !== currentId, 'is-continued': continued[index] }">
+        <ToolObservation :render-text="renderText" variant="main" :line="entry.view" :terminal-revision="revisionOf(entry.view)" :owner-session-id="ownerSessionId" :images="imagesOf(entry.raw)" :paused="paused" :continued="continued[index]" />
       </div>
     </div>
   </div>
@@ -53,11 +56,15 @@ watch(() => shown.value.map(e => e.view.id).join(','), async () => {
 .observation-feed::before { content: ''; position: absolute; z-index: 1; left: calc(var(--activity-icon-inset, 30px) + 8px); top: 0; bottom: 2px; width: 0; border-left: 1px solid color-mix(in srgb, var(--history-icon, var(--purple)) 50%, transparent); -webkit-mask-image: linear-gradient(to bottom, rgb(0 0 0 / .25), #000); mask-image: linear-gradient(to bottom, rgb(0 0 0 / .25), #000); }
 .observation-feed.is-overflow { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 36px); mask-image: linear-gradient(to bottom, transparent 0, #000 36px); }
 /* The current file view pins its header at the top edge; keep that edge readable. */
-.observation-feed.is-overflow:has(.observation-feed-item:not(.is-stale) .fo-head) { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 6px); mask-image: linear-gradient(to bottom, transparent 0, #000 6px); }
+.observation-feed.is-overflow:has(.observation-feed-item:not(.is-stale) :is(.fo-head, .tv-prompt)) { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 6px); mask-image: linear-gradient(to bottom, transparent 0, #000 6px); }
 .observation-feed-stack { flex: none; will-change: transform; }
 .observation-feed-item.is-stale .tool-observation-viewport { opacity: .42 !important; }
 /* Consecutive outputs are separated by a faint short rule that starts at the content column. */
 .observation-feed-item + .observation-feed-item { position: relative; margin-top: 6px; }
 .observation-feed-item + .observation-feed-item::after { content: ''; position: absolute; top: 0; left: var(--activity-content-inset, 30px); width: 48px; border-top: 1px solid color-mix(in srgb, var(--history-icon, var(--purple)) 22%, transparent); }
+/* The same terminal continues without a break: no rule, no gap. */
+.observation-feed-item + .observation-feed-item.is-continued { margin-top: 0; }
+.observation-feed-item + .observation-feed-item.is-continued::after { content: none; }
+.observation-feed-item.is-continued .tool-observation { padding-top: 0; }
 @media (prefers-reduced-motion: reduce) { .observation-feed { transition: none; } }
 </style>

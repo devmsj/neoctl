@@ -4352,7 +4352,7 @@ function formatToolResult(toolName: string, output: unknown, ok: boolean): { tex
     return { text: formatEditToolDiff(output, ok), format: "ansi", summaryMaxLines: EDIT_TOOL_SUMMARY_MAX_LINES };
   }
 
-  if (isExecOutput(output)) {
+  if (isExecOutput(output, toolName)) {
     return { text: formatExecToolResult(output, ok), format: "ansi", summaryMaxLines: EXPANDED_SUMMARY_MAX_LINES };
   }
 
@@ -4583,46 +4583,44 @@ function dimAnsi(line: string): string {
 interface ExecResultLike {
   status?: string;
   session_id?: string;
-  command: string;
+  /** Older results echoed the command; current ones leave it to the call input. */
+  command?: string;
   description?: string;
-  exit_code: number | null;
-  signal: string | null;
-  timed_out: boolean;
-  duration_ms: number;
-  stdout: string;
-  stderr: string;
+  exit_code?: number | null;
+  signal?: string | number | null;
+  timed_out?: boolean;
+  duration_ms?: number;
+  stdout?: string;
+  stderr?: string;
 }
 
-function isExecOutput(value: unknown): value is ExecResultLike {
-  if (!value || typeof value !== "object") return false;
+/** Current terminal results are identified by tool name; older ones by their full shape. */
+function isExecOutput(value: unknown, toolName?: string): value is ExecResultLike {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
-  return (
-    typeof record.command === "string" &&
-    (typeof record.exit_code === "number" || record.exit_code === null) &&
-    typeof record.timed_out === "boolean" &&
-    typeof record.duration_ms === "number" &&
-    typeof record.stdout === "string" &&
-    typeof record.stderr === "string"
-  );
+  if (typeof record.error === "string") return false;
+  if (toolName === "terminal_run" || toolName === "terminal_control") return typeof record.duration_ms === "number";
+  return typeof record.command === "string" && typeof record.duration_ms === "number" && typeof record.stdout === "string" && typeof record.stderr === "string";
 }
 
 function formatExecToolResult(output: ExecResultLike, ok: boolean): string {
+  const timedOut = output.timed_out === true || output.status === "timed_out";
   const status = output.status === "running"
     ? `running as terminal ${output.session_id ?? "unknown"}`
-    : output.timed_out
+    : timedOut
     ? "timed out"
     : output.exit_code === 0
       ? "exit 0"
       : `exit ${output.exit_code ?? output.signal ?? "unknown"}`;
   const description = typeof output.description === "string" ? output.description.trim() : "";
   const lines = [
-      `${output.status === "running" ? "command yielded" : ok && output.exit_code === 0 && !output.timed_out ? "command completed" : "command failed"}: ${status} in ${formatDuration(output.duration_ms)}`,
-    ...formatCommandPreview(output.command),
+      `${output.status === "running" ? "command yielded" : ok && output.exit_code === 0 && !timedOut ? "command completed" : "command failed"}: ${status} in ${formatDuration(output.duration_ms ?? 0)}`,
+    ...(typeof output.command === "string" ? formatCommandPreview(output.command) : []),
   ];
   if (description) lines.push("", dimAnsi("purpose"), description);
 
-  const stdout = output.stdout.replace(/\s+$/u, "");
-  const stderr = output.stderr.replace(/\s+$/u, "");
+  const stdout = (output.stdout ?? "").replace(/\s+$/u, "");
+  const stderr = (output.stderr ?? "").replace(/\s+$/u, "");
   if (stdout) lines.push("", dimAnsi("stdout"), ...previewTextLines(stdout, EXEC_STDOUT_PREVIEW_LINES, "stdout"));
   if (stderr) lines.push("", dimAnsi("stderr"), ...previewTextLines(stderr, EXEC_STDERR_PREVIEW_LINES, "stderr"));
   if (!stdout && !stderr) lines.push("", dimAnsi("no output captured"));

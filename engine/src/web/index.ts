@@ -71,7 +71,7 @@ import type { AgentEvent, ContextMetrics } from "../types/events.js";
 import { createImageId, userDisplayText, type Message, type MessageBlock, type ToolUseRequest } from "../types/messages.js";
 import { readToolCallDetail, toolErrorText, allowToolDetailRequest, sanitizeAgentToolPayload, redactToolDetail } from "./tool-call-detail.js";
 import { buildCompactionDetail, compactionDetailMessages, readCompactCheckpointAt, type CompactionDetailPayload } from "./compaction-detail.js";
-import { terminalFacts, terminalPreviews, terminalResultText } from "./terminal-presentation.js";
+import { terminalResultText } from "./terminal-presentation.js";
 import { toolDetailFieldsFromDetail } from "./tool-detail-fields.js";
 import { globalModelSpeedStore, type ModelSpeedLive, type ModelSpeedSample } from "../core/model-speed.js";
 import { WEB_HTML } from "./html.js";
@@ -2654,11 +2654,10 @@ export class WebRepl {
     const terminalDelta = terminalOutputDelta(progress.data);
     const textDelta = toolStreamTextDelta(progress.data);
     if (terminalDelta) {
+      // Ordered chunks alone carry live terminal output (interleaved stdout/stderr); every patch resends the
+      // stream, so the text is not kept a second time per stream.
       const key = terminalDelta.stream === "stderr" ? "stderr" : "stdout";
-      stream[key] = operation === "replace"
-        ? trimToolStreamText(terminalDelta.text, 40_000)
-        : appendToolStreamText(stream[key], terminalDelta.text, 40_000);
-      stream.chunks = appendToolStreamChunk(stream.chunks, progress.sequence, key, terminalDelta.text, operation);
+      stream.chunks = appendToolStreamChunk(stream.chunks, progress.sequence, key, terminalDelta.text, operation, TERMINAL_STREAM_CHARS);
     } else if ((channel === "stdout" || channel === "stderr") && textDelta !== undefined) {
       stream[channel] = operation === "replace"
         ? trimToolStreamText(textDelta, 40_000)
@@ -2707,7 +2706,7 @@ export class WebRepl {
     const observation = data && typeof data.task_id === "string" && Number.isSafeInteger(data.run_generation)
       ? { ...line.observation, task_id: data.task_id, run_generation: data.run_generation }
       : data && typeof data.session_id === "string" && ["terminal.started","terminal.output.delta"].includes(String(data.type)) && ["terminal_run","terminal_control"].includes(event.toolUse.name)
-        ? {...line.observation,session_id:data.session_id,status:"running",command:typeof data.command==="string"?data.command:line.observation?.command} : line.observation;
+        ? {...line.observation,session_id:data.session_id,status:"running"} : line.observation;
     this.patchLiveToolLine(event.toolUse.id, { toolStream: stream, observation });
   }
 
@@ -3911,12 +3910,16 @@ function childToolName(data: unknown): string | undefined {
   return stringValue((toolUse as { name?: unknown }).name);
 }
 
+/** Live terminal tail kept on the line; the finished result replaces it. */
+const TERMINAL_STREAM_CHARS = 24_000;
+
 function appendToolStreamChunk(
   chunks: UiToolStreamChunk[] | undefined,
   sequence: number | undefined,
   stream: UiToolStreamChunk["stream"],
   text: string,
   operation: string,
+  maxChars = 40_000,
 ): UiToolStreamChunk[] {
   const next = operation === "replace" ? [] : [...(chunks ?? [])];
   next.push({ sequence: sequence ?? (next.at(-1)?.sequence ?? 0) + 1, stream, text });
@@ -3924,7 +3927,7 @@ function appendToolStreamChunk(
   const retained: UiToolStreamChunk[] = [];
   for (let index = next.length - 1; index >= 0; index -= 1) {
     const chunk = next[index];
-    if (total >= 40_000) break;
+    if (total >= maxChars) break;
     retained.push(chunk);
     total += chunk.text.length;
   }
@@ -4711,10 +4714,8 @@ function buildToolUseDisplay(toolName: string, input: unknown): UiToolDisplay {
   const subject = toolName === "terminal_run" ? undefined : toolDisplaySubject(toolName, data);
   const facts: UiToolFact[] = [];
   const previews: UiToolPreview[] = [];
-  if (toolName === "terminal_run") pushToolPreview(previews, "命令", "code", data.cmd);
-  else if (toolName === "terminal_control") {
-    pushToolFact(facts, "会话", data.session_id, true);
-    pushToolFact(facts, "输入", data.chars, true);
+  if (TERMINAL_TOOLS.has(toolName)) {
+    // Command, session and input are rendered from the call input itself.
   } else if (toolName === "file_search") pushToolFact(facts, "范围", data.path, true);
   else if (toolName === "image_inspect") pushToolFact(facts, "图片", arrayLabel(data.imageRefs), true);
   else if (toolName === "image_create") {
@@ -4743,12 +4744,10 @@ function buildToolResultDisplay(toolName: string, output: unknown, ok: boolean):
     // Content lives once, in the observation projection (plus the call input for edits/writes).
     subject = toolName === "file_search" ? stringValue(data.query) : stringValue(data.path) || subject;
     if (toolName === "file_read" && numberValue(data.startLine) !== undefined && numberValue(data.endLine) !== undefined) pushToolFact(facts, "范围", `${data.startLine}–${data.endLine} 行`);
-  } else if (isExecOutput(data)) {
+  } else if (TERMINAL_TOOLS.has(toolName)) {
+    // The command is the call input and the output lives once, in the observation projection.
     subject = undefined;
-    purpose = stringValue(data.description);
-    pushToolPreview(previews, "命令", "code", data.command);
-    previews.push(...terminalPreviews(data));
-    facts.push(...terminalFacts(data));
+    purpose = undefined;
   } else if (toolName === "web_search") {
     subject = stringValue(data.query);
     pushToolPreview(previews, undefined, "list", searchPreview(data));
@@ -4837,6 +4836,7 @@ function taskStatusDisplay(value: unknown, ok: boolean): string {
 }
 
 const FILE_TOOLS = new Set(["file_read", "file_list", "file_search", "file_edit", "file_write"]);
+const TERMINAL_TOOLS = new Set(["terminal_run", "terminal_control"]);
 
 /** One line only; the content itself is rendered from the observation projection. */
 function fileToolResultText(toolName: string, output: Record<string, unknown>, ok: boolean): string {
@@ -4855,7 +4855,7 @@ function fileToolResultText(toolName: string, output: Record<string, unknown>, o
 
 function formatToolResult(toolName: string, output: unknown, ok: boolean): { text: string; bodyTitle?: string; format?: UiLine["format"]; full?: boolean; summaryMaxLines?: number } {
   if (FILE_TOOLS.has(toolName) && isRecord(output)) return { text: fileToolResultText(toolName, output, ok) };
-  if (isExecOutput(output)) return { text: formatExecToolResult(output, ok), format: "plain", summaryMaxLines: EXPANDED_SUMMARY_MAX_LINES };
+  if (TERMINAL_TOOLS.has(toolName) && isRecord(output)) return { text: terminalResultText(output, ok) };
   if (toolName === "web_search" && isRecord(output)) return { text: formatWebSearchToolResult(output, ok), summaryMaxLines: EXPANDED_SUMMARY_MAX_LINES };
   if (toolName === "image_create" && isRecord(output)) return { text: formatImageGenerationToolResult(output, ok), format: "plain", summaryMaxLines: 4 };
   const resources = toolResources(output);
@@ -4863,25 +4863,6 @@ function formatToolResult(toolName: string, output: unknown, ok: boolean): { tex
   if (toolName === "plan_update" && isWebPlanPayload(output)) return { text: serializeWebPlanPayload(output), full: true, bodyTitle: webPlanBodyTitle(output) };
   if (typeof output === "string") return { text: output, format: hasAnsi(output) ? "ansi" : undefined, summaryMaxLines: EXPANDED_SUMMARY_MAX_LINES };
   return { text: `${ok ? "ok" : "failed"}\n${formatReplData(output, 6000)}`, summaryMaxLines: EXPANDED_SUMMARY_MAX_LINES };
-}
-
-interface ExecOutputLike extends Record<string, unknown> {
-  command: string;
-  description?: string;
-  exit_code?: number;
-  signal?: string;
-  duration_ms: number;
-  stdout?: string;
-  stderr?: string;
-  timed_out?: boolean;
-}
-
-function isExecOutput(value: unknown): value is ExecOutputLike {
-  return isRecord(value) && typeof value.command === "string" && typeof value.duration_ms === "number";
-}
-
-function formatExecToolResult(output: ExecOutputLike, _ok: boolean): string {
-  return terminalResultText(output);
 }
 
 function formatImageGenerationToolResult(output: Record<string, unknown>, ok: boolean): string {

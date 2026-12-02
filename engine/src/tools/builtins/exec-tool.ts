@@ -41,7 +41,7 @@ export function createExecTool(runtime: ExecToolRuntime): Tool<ExecToolInput> {
   return {
     name: "terminal_run",
     description:
-      "Run a command in a managed terminal session. Output is collected asynchronously. Commands still running after yield_time_ms return a session_id that can be polled or controlled with write_stdin. Set tty=true for interactive terminal programs.",
+      "Run a shell command. Returns exit_code, duration_ms and any stdout/stderr (empty streams are omitted). A command still running after yield_time_ms returns status \"running\" with a session_id; use terminal_control to read its later output, send input or stop it. Set tty=true for interactive terminal programs.",
     inputSchema: {
       type: "object",
       properties: {
@@ -92,17 +92,17 @@ export function createExecTool(runtime: ExecToolRuntime): Tool<ExecToolInput> {
       };
     },
     validateInput(input) {
-      if (!input.cmd.trim()) return { ok: false, message: "exec_command.cmd cannot be empty" };
+      if (!input.cmd.trim()) return { ok: false, message: "terminal_run.cmd cannot be empty" };
       if (!Number.isInteger(input.timeout_ms) || input.timeout_ms < 1 || input.timeout_ms > 3_600_000) {
-        return { ok: false, message: "exec_command.timeout_ms must be between 1 and 3600000" };
+        return { ok: false, message: "terminal_run.timeout_ms must be between 1 and 3600000" };
       }
       if (!Number.isInteger(input.yield_time_ms) || input.yield_time_ms < 0 || input.yield_time_ms > 30_000) {
-        return { ok: false, message: "exec_command.yield_time_ms must be between 0 and 30000" };
+        return { ok: false, message: "terminal_run.yield_time_ms must be between 0 and 30000" };
       }
       if (!Number.isInteger(input.max_output_chars) || input.max_output_chars < 1_000 || input.max_output_chars > 200_000) {
-        return { ok: false, message: "exec_command.max_output_chars must be between 1000 and 200000" };
+        return { ok: false, message: "terminal_run.max_output_chars must be between 1000 and 200000" };
       }
-      if (!isExecShell(input.shell)) return { ok: false, message: "exec_command.shell is invalid" };
+      if (!isExecShell(input.shell)) return { ok: false, message: "terminal_run.shell is invalid" };
       return { ok: true, value: input };
     },
     isConcurrencySafe() {
@@ -111,8 +111,8 @@ export function createExecTool(runtime: ExecToolRuntime): Tool<ExecToolInput> {
     async call(input, context, options): Promise<ToolResult> {
       const cwd = resolveCwd(input.workdir, context);
       const cwdStat = await fs.stat(cwd).catch(() => undefined);
-      if (!cwdStat) return { ok: false, output: { error: `exec_command.workdir does not exist: ${cwd}` } };
-      if (!cwdStat.isDirectory()) return { ok: false, output: { error: `exec_command.workdir is not a directory: ${cwd}` } };
+      if (!cwdStat) return { ok: false, output: { error: `terminal_run.workdir does not exist: ${cwd}` } };
+      if (!cwdStat.isDirectory()) return { ok: false, output: { error: `terminal_run.workdir is not a directory: ${cwd}` } };
 
       const env = await resolveEnvSecrets(input.env, input.envSecrets, context);
       const shell = resolveShell(input.shell);
@@ -156,11 +156,11 @@ export function createWriteStdinTool(processManager: ExecProcessManager): Tool<W
   return {
     name: "terminal_control",
     description:
-      "Interact with a managed terminal returned by exec_command. Send exact characters, poll with empty chars, interrupt the foreground program, or terminate the terminal.",
+      "Interact with a running terminal started by terminal_run: send exact characters, poll with empty chars, interrupt the foreground program, or terminate it. Returns only output produced since the previous read, plus status \"running\" while it continues or exit_code once it has exited.",
     inputSchema: {
       type: "object",
       properties: {
-        session_id: { type: "string", description: "Terminal session identifier returned by exec_command." },
+        session_id: { type: "string", description: "Terminal session id returned by terminal_run." },
         chars: { type: "string", description: "Exact characters to write. Use an empty string to poll output." },
         signal: { type: "string", enum: ["interrupt", "terminate", "kill"], description: "Optional process control signal." },
         yield_time_ms: { type: "integer", description: "Wait before returning output. Defaults to 250 after input and 5000 when polling." },
@@ -190,15 +190,15 @@ export function createWriteStdinTool(processManager: ExecProcessManager): Tool<W
       };
     },
     validateInput(input) {
-      if (!input.session_id.trim()) return { ok: false, message: "write_stdin.session_id is required" };
+      if (!input.session_id.trim()) return { ok: false, message: "terminal_control.session_id is required" };
       if (!Number.isInteger(input.yield_time_ms) || input.yield_time_ms < 0 || input.yield_time_ms > 300_000) {
-        return { ok: false, message: "write_stdin.yield_time_ms must be between 0 and 300000" };
+        return { ok: false, message: "terminal_control.yield_time_ms must be between 0 and 300000" };
       }
       if (input.max_output_chars !== undefined && (!Number.isInteger(input.max_output_chars) || input.max_output_chars < 1_000 || input.max_output_chars > 200_000)) {
         return { ok: false, message: "terminal_control.max_output_chars must be between 1000 and 200000" };
       }
       if (input.signal && !["interrupt", "terminate", "kill"].includes(input.signal)) {
-        return { ok: false, message: "write_stdin.signal is invalid" };
+        return { ok: false, message: "terminal_control.signal is invalid" };
       }
       return { ok: true, value: input };
     },
@@ -224,14 +224,8 @@ export function createWriteStdinTool(processManager: ExecProcessManager): Tool<W
           onOutput: (delta) => emitOutputDelta(context, delta),
           abortSignal: context.abortSignal,
         });
-        // Polls already return incremental output; do not repeat a potentially huge
-        // inline script alongside it. The manager retains the original command.
-        const output = toToolOutput(result);
-        if (!input.chars && !input.signal && result.command.length > 160) {
-          output.command = `${result.command.slice(0, 160)}… [command abbreviated]`;
-          output.command_truncated = true;
-        }
-        return { ok: true, output, summary: summarizeExecOutput(result) };
+        // The caller already holds the session id; the manager retains the original command.
+        return { ok: true, output: toToolOutput(result, { sessionId: false }), summary: summarizeExecOutput(result) };
       } catch (error) {
         return { ok: false, output: { error: error instanceof Error ? error.message : String(error) } };
       }
@@ -311,42 +305,25 @@ function emitOutputDelta(context: ToolUseContext, delta: ExecProcessOutputDelta)
     operation: "append",
     phase: "running",
     key: delta.sessionId,
-    data: { type: "terminal.output.delta", session_id: delta.sessionId, stream: delta.stream, text,
-      output_start: delta.outputStart, output_end: delta.outputEnd,
-      owner_session_id: delta.ownerSessionId, output_kind: delta.outputKind,
-      stream_start: delta.streamStart, stream_end: delta.streamEnd,
-      output_cursor_unit: delta.cursorUnit, stream_mode: delta.streamMode },
+    data: { type: "terminal.output.delta", session_id: delta.sessionId, stream: delta.stream, text },
   });
 }
 
-function toToolOutput(result: ExecProcessResult): Record<string, unknown> {
-  return {
-    status: result.status,
-    session_id: result.session_id,
-    process_id: result.process_id,
-    command: result.command,
-    description: result.description,
-    cwd: result.cwd,
-    shell: result.shell,
-    tty: result.tty,
-    exit_code: result.exit_code,
-    signal: result.signal,
-    termination_reason: result.termination_reason,
-    duration_ms: result.duration_ms,
-    timed_out: result.timed_out,
-    stdout: result.stdout,
-    stderr: result.stderr,
-    output_chars: result.output_chars,
-    omitted_chars: result.omitted_chars,
-    owner_session_id: result.owner_session_id,
-    started_at: result.started_at,
-    finished_at: result.finished_at,
-    output_kind: result.output_kind,
-    output_cursor_unit: result.output_cursor_unit,
-    stream_mode: result.stream_mode,
-    output_ranges: result.output_ranges,
-    output_ref: result.output_ref,
-  };
+/**
+ * What the model needs from one terminal interaction, nothing it already knows (command, cwd, shell) and no
+ * bookkeeping (cursors, storage references). A normal exit carries only its code; any other state is named.
+ * Output is the text produced since the previous read; an omission is marked inline by the output window.
+ */
+export function toToolOutput(result: ExecProcessResult, options: { sessionId?: boolean } = {}): Record<string, unknown> {
+  const output: Record<string, unknown> = {};
+  if (result.status === "running" && options.sessionId !== false) output.session_id = result.session_id;
+  if (result.status !== "exited") output.status = result.status;
+  if (result.exit_code !== null) output.exit_code = result.exit_code;
+  if (result.signal !== null && result.signal !== undefined) output.signal = result.signal;
+  output.duration_ms = result.duration_ms;
+  if (result.stdout) output.stdout = result.stdout;
+  if (result.stderr) output.stderr = result.stderr;
+  return output;
 }
 
 function summarizeExecOutput(output: ExecProcessResult): string {

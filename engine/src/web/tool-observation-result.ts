@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { sanitizeAgentToolPayload } from './tool-call-detail.js';
+import { terminalProjection } from './terminal-presentation.js';
 
 // UI projections only. Full results remain in the existing tool detail/output infrastructure.
 // File tools are normalized to one shape per tool, including results recorded by older versions,
@@ -15,9 +16,8 @@ export function toolObservationResult(name: string, output: unknown): Projection
   const record = data as Projection;
   const file = FILE_PROJECTIONS[name];
   if (file) return file(record);
+  if (name === 'terminal_run' || name === 'terminal_control') return { ...terminalProjection(name, record) };
   const keys: Record<string, string[]> = {
-    terminal_run: ['command', 'stdout', 'stderr', 'exit_code', 'status', 'session_id', 'owner_session_id', 'output_ref'],
-    terminal_control: ['command', 'stdout', 'stderr', 'exit_code', 'status', 'session_id', 'owner_session_id', 'output_ref'],
     web_search: ['query', 'results'], plan_update: ['title', 'items'],
     image_inspect: ['images', 'total', 'nextOffset'], image_note: ['recorded', 'failed'], framework_feedback: ['title', 'id'],
   };

@@ -916,7 +916,7 @@ async function toggleTranscriptMode() {
     if (motion) setTimeout(() => { if (modeMotion.value === 'enter') modeMotion.value = '' }, 220)
   } finally { modeBusy = false }
 }
-function projectActivityObservation(line){return agentObservation(terminalObservation(line,[...(state.backgroundTasks||[]),...(state.terminalTaskHistory||[]),...(state.observedBackgroundTasks||[]),...(state.observedTerminalTaskHistory||[])]),[...(state.backgroundTasks||[]),...(state.agentTaskHistory||[])])}
+function projectActivityObservation(line){return agentObservation(terminalObservation(line,[...(state.backgroundTasks||[]),...(state.terminalTaskHistory||[]),...(state.observedBackgroundTasks||[]),...(state.observedTerminalTaskHistory||[])],activityLines.value),[...(state.backgroundTasks||[]),...(state.agentTaskHistory||[])])}
 const pinnedActivityLine=computed(()=>projectActivityObservation(activityPinnedLine.value))
 const compactionObservation = computed(() => state.status?.phase === 'compacting' ? { id: `compaction:${state.session?.sessionId}`, kind: 'system', text: state.status.compactionText || '', live: true } : null)
 // The automatic preview belongs to live work: a run in progress in this view (the main agent, or the subagent

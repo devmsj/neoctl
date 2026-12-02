@@ -3,8 +3,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createObservabilityBrowser, observabilitySnapshot } from './observability-browser-fixture.mjs'
 
+// A command observation reads like a terminal in every phase: a plain prompt line (no card, no icons), the output,
+// a cursor only while it runs, and the caret color for the outcome.
 for (const theme of ['dark', 'light']) {
-  test(`${theme}: command observations omit duplicate icons in every phase`, async () => {
+  test(`${theme}: command observations read like a terminal in every phase`, async () => {
     let phase = 'queued'
     const command = 'node tests/example.test.mjs'
     const snapshot = () => observabilitySnapshot({ busy: true, status: { phase: 'running_tools' }, lines: [
@@ -19,23 +21,24 @@ for (const theme of ['dark', 'light']) {
         phase = value
         await page.reload()
         await page.locator('.tool-activity-row').waitFor()
-        // Pin explicitly to cover terminal states as well as automatic observations.
         await page.locator('.tool-activity-row').click()
         const observation = page.locator('.is-pinned')
-        const row = observation.locator('.observation-command')
-        await row.waitFor()
-        assert.equal(await row.getAttribute('data-command-phase'), value)
-        assert.equal(await row.innerText(), command)
-        assert.equal(await observation.locator('.command-phase,.observation-command svg').count(), 0)
-        assert.equal(await observation.locator('.command-running').count(), value === 'running' ? 1 : 0)
+        const prompt = observation.locator('.tv-prompt')
+        await prompt.waitFor()
+        assert.equal(await prompt.locator('.tv-cmd').innerText(), command)
+        assert.equal(await observation.locator('svg').count(), 0, 'no icons inside the terminal')
+        assert.equal(await observation.locator('.tv-out .tv-cursor').count(), value === 'running' ? 1 : 0, `${value}: cursor only while running`)
+        assert.equal(await observation.locator('.tv-cmd .tv-cursor').count(), value === 'generating' ? 1 : 0, `${value}: a command being written ends in the cursor`)
         assert.equal(await page.locator('.tool-activity-row > .activity-icon').count(), 1, 'keep the consistent tool-row icon')
-        assert.ok((await observation.innerText()).includes('visible output'))
-        const style = await row.evaluate(el => {
-          const s = getComputedStyle(el)
-          return { background: s.backgroundColor, padding: s.padding, border: s.borderTopWidth,
-            inset: el.querySelector('pre').getBoundingClientRect().left - el.parentElement.getBoundingClientRect().left }
+        assert.equal((await observation.innerText()).includes('visible output'), value !== 'generating', value)
+        // A plain line pinned to the top like a file header: page background, no card chrome.
+        const style = await prompt.evaluate(el => {
+          const s = getComputedStyle(el), probe = document.createElement('div')
+          probe.style.background = 'var(--bg)'; document.body.append(probe)
+          const page = getComputedStyle(probe).backgroundColor; probe.remove()
+          return { position: s.position, top: s.top, pageBackground: s.backgroundColor === page, padding: s.padding, border: s.borderTopWidth }
         })
-        assert.deepEqual(style, { background: 'rgba(0, 0, 0, 0)', padding: '0px', border: '0px', inset: 0 }, `${theme}/${value}`)
+        assert.deepEqual(style, { position: 'sticky', top: '0px', pageBackground: true, padding: '0px', border: '0px' }, `${theme}/${value}`)
       }
       assert.deepEqual(fixture.errors, [])
     } finally { await fixture.close() }

@@ -1,5 +1,6 @@
 import { fallbackDescriptor, fallbackText } from './tool-fallback.mjs'
 import { fileObservation } from './file-observation.mjs'
+import { terminalView } from './terminal-observation.mjs'
 export function terminalPhase(line, record) {
   const phase = activityPhase(line)
   if (phase === 'interrupted' || phase === 'generating' || phase === 'queued') return phase
@@ -35,6 +36,8 @@ export function activityContent(line) {
   if (line.toolName === 'image_create') return { mode: 'text', text: typeof p.prompt === 'string' ? p.prompt : '' }
   const file = fileObservation(line, phase)
   if (file) return file
+  const terminal = terminalView(line, phase)
+  if (terminal) return terminal
   const previews = line.toolDisplay?.previews || []
   const stream = line.toolStream || {}, result = line.observation || {}
   const output = stream.chunks?.length ? stream.chunks.map(c => c.text || '').join('') : [stream.stdout,stream.stderr,stream.output].filter(Boolean).join('\n')
@@ -56,7 +59,6 @@ export function activityContent(line) {
   if(line.toolName==='subagent_report')return {mode:'text',text:p.content||line.toolError||''}
   if(line.toolName==='subagent_stop')return {mode:'tasks',tasks:[{...result,task_id:result.task_id||p.task_id}]}
   if (line.toolName === 'framework_feedback') return {mode:'text',text:p.body||p.title||result.title||''}
-  if (['terminal_run','terminal_control'].includes(line.toolName)) return { mode:'terminal', command:p.cmd || result.command || previews.find(x=>x.label==='命令')?.content || p.chars || '', text:output || [result.stdout,result.stderr].filter(Boolean).join('\n') || previews.filter(x=>x.label!=='命令').map(x=>x.content).join('\n') || line.toolError || '', phase }
   if (draft) return { mode:'text', text:p.query || p.prompt || p.message || p.content || p.title || p.path || '' }
   // A call line's text is its purpose, already shown on the row; only a finished result's text is content.
   const resultText = !line.toolName || (line.titleStatus && !line.toolName.startsWith('subagent_')) ? line.text || '' : ''

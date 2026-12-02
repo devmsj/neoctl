@@ -1,15 +1,14 @@
 <script setup>
 import { computed, nextTick, onMounted, onUpdated, onBeforeUnmount, ref, watch } from 'vue'
-import { activityContent, activityPhase, terminalPhase } from '../tool-activity.mjs'
+import { activityContent, activityPhase } from '../tool-activity.mjs'
 import ActivityPlan from './ActivityPlan.vue'
 import AgentCommCard from './AgentCommCard.vue'
 import FileObservation from './FileObservation.vue'
-import TerminalOutputReader from '../TerminalOutputReader.vue'
-import TerminalText from './TerminalText.vue'
+import TerminalObservation from './TerminalObservation.vue'
 import ToolActivityIcon from './ToolActivityIcon.vue'
 import { createObservationIdle } from '../observation-idle.mjs'
 import { appUrl } from '../app-url.mjs'
-const props=defineProps({renderText:Function,line:Object,images:{type:Array,default:()=>[]},paused:Boolean,ownerSessionId:String,terminalRevision:Number,variant:{type:String,default:'main'},commRender:Function,commOpen:Function})
+const props=defineProps({renderText:Function,line:Object,images:{type:Array,default:()=>[]},paused:Boolean,ownerSessionId:String,terminalRevision:Number,variant:{type:String,default:'main'},commRender:Function,commOpen:Function,continued:Boolean})
 const emit=defineEmits(['height','details'])
 // An expanded main agent/subagent exchange shows the communication itself (who, what, status), not tool output.
 const comm=computed(()=>props.variant==='pinned'&&props.commRender&&props.line?.agentComm&&props.line.kind!=='error'?props.line.agentComm:null)
@@ -23,10 +22,6 @@ onUpdated(reportHeight)
 onMounted(()=>{sizeObserver=new ResizeObserver(reportHeight);if(root.value)sizeObserver.observe(root.value);reportHeight()})
 onBeforeUnmount(()=>sizeObserver?.disconnect())
 const content=computed(()=>activityContent(props.line)),phase=computed(()=>activityPhase(props.line)),viewport=ref(null)
-const terminalRecord=ref(null)
-const terminalRun=computed(()=>content.value.mode==='terminal' ? props.line?.observation?.session_id || props.line?.activity?.input?.session_id : null)
-const commandPhase=computed(()=>terminalPhase(props.line,terminalRecord.value))
-watch(()=>[props.line?.id,terminalRun.value],()=>{terminalRecord.value=null})
 // Only the automatic preview follows output and hides when idle. An observation the user expanded is theirs:
 // it opens at its start, never scrolls by itself and stays open until they collapse it.
 const automatic=computed(()=>props.variant==='main')
@@ -46,7 +41,7 @@ onMounted(()=>{
 // What is actually shown, by value. Snapshots, re-projections and parent re-renders hand over new but equal
 // objects (and a fresh images array); comparing identities made an idle-hidden preview reappear for nothing.
 const listKey=list=>Array.isArray(list)?`${list.length}:${JSON.stringify(list.at(-1)??null)}`:''
-const contentKey=computed(()=>{const c=content.value;if(c.file)return c.key;return [c.mode,c.text??'',c.command??'',c.draft?1:0,c.mode==='plan'?JSON.stringify(c.items??null):'',listKey(c.entries),listKey(c.matches),listKey(c.results),listKey(c.tasks)].join('\u0000')})
+const contentKey=computed(()=>{const c=content.value;if(c.file||c.terminal)return c.key;return [c.mode,c.text??'',c.command??'',c.draft?1:0,c.mode==='plan'?JSON.stringify(c.items??null):'',listKey(c.entries),listKey(c.matches),listKey(c.results),listKey(c.tasks)].join('\u0000')})
 const imagesKey=computed(()=>props.images.map(i=>i.imageId||i.previewUrl).join(','))
 watch(()=>[props.line?.id,contentKey.value,phase.value,props.terminalRevision,imagesKey.value,props.paused].join('\u0001'),()=>{idle.changed();nextTick(idle.check)},{flush:'post'})
 onBeforeUnmount(()=>{idle.dispose();contentObserver?.disconnect()})
@@ -56,7 +51,9 @@ watch(()=>[props.line?.id,contentKey.value,imagesKey.value,props.paused],async(v
  const generation=scrollGeneration
  await nextTick();const el=viewport.value;if(generation!==scrollGeneration||!el||props.paused)return
  // A finished file result glides from its start through to the end, so each file header pins while its body passes.
- const glide=content.value.file&&!content.value.pending&&!content.value.draft
+ // A terminal step that arrives finished reads the same way, from its prompt down; live output follows the end.
+ const c=content.value,fresh=!old||old[0]!==values[0]
+ const glide=c.file?!c.pending&&!c.draft:c.terminal?fresh&&!c.live:false
  if(glide&&!matchMedia('(prefers-reduced-motion: reduce)').matches){const start=performance.now(),distance=Math.max(0,el.scrollHeight-el.clientHeight),duration=Math.min(3000,Math.max(1200,distance*1.6));el.scrollTop=0;const scroll=now=>{const t=Math.min(1,(now-start)/duration);el.scrollTop=(el.scrollHeight-el.clientHeight)*(t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2);if(t<1)frame=requestAnimationFrame(scroll);else idle.check()};frame=requestAnimationFrame(scroll)}
  else if(content.value.mode!=='plan')el.scrollTop=el.scrollHeight
  idle.check()
@@ -64,7 +61,7 @@ watch(()=>[props.line?.id,contentKey.value,imagesKey.value,props.paused],async(v
 onBeforeUnmount(cancel)
 </script>
 <template><Transition name="observation-idle" @after-leave="reportHeight" @after-enter="reportHeight"><section ref="root" class="tool-observation" :class="[ 'is-'+variant, {'is-rich':content.mode==='plan'||images.length||comm,'is-comm':comm,'is-paused':paused,'is-idle':idleHidden}]" :inert="variant==='main'" :data-phase="phase" :aria-label="content.draft?'生成草稿':'活动内容'">
-<div ref="viewport" class="tool-observation-viewport" :class="{'has-file':content.file}" :tabindex="variant==='pinned'?0:undefined" @scroll="idle.check" @load.capture="idle.changed" @observation-output="followOutput"><div :key="line?.id" class="observation-swap">
+<div ref="viewport" class="tool-observation-viewport" :class="{'has-file':content.file,'has-terminal':content.terminal}" :tabindex="variant==='pinned'?0:undefined" @scroll="idle.check" @load.capture="idle.changed" @observation-output="followOutput"><div :key="line?.id" class="observation-swap">
 <AgentCommCard v-if="comm" :comm="comm" :live="line.live===true" :render="commRender" :open-agent="commOpen" :clamp="false" :has-detail="Boolean(line.toolUseId)" @detail="emit('details',line)"/>
 <div v-else-if="content.mode==='thinking' && renderText" class="observation-thinking" v-html="renderText(line)"></div>
 <ActivityPlan v-else-if="content.mode==='plan'" :items="content.items"/>
@@ -73,7 +70,7 @@ onBeforeUnmount(cancel)
 <div v-else-if="content.mode==='search'" class="observation-search"><a v-for="(result,i) in content.results" :key="i" :href="/^https?:\/\//.test(result.url||'')?result.url:undefined" target="_blank" rel="noopener noreferrer">{{result.title||result.url}}<p v-if="result.snippet||result.text">{{result.snippet||result.text}}</p></a></div>
 <div v-else-if="content.mode==='tasks'" class="observation-list"><div v-for="(task,i) in content.tasks" :key="i"><ToolActivityIcon name="subagent_run" :phase="task.status==='running'?'running':task.status==='failed'?'failed':task.status==='killed'?'interrupted':task.status==='pending'?'queued':'completed'" :paused="paused"/><span>{{task.description||task.name||task.task_id||task.agent_id}}</span></div></div>
 <div v-else-if="images.length" class="observation-thumbnails"><figure v-for="(image,i) in images" :key="image.imageId||i"><img v-if="image.previewUrl" :src="appUrl(image.previewUrl)" :alt="image.label||'图片'"/><figcaption v-if="image.label">{{image.label}}</figcaption></figure></div>
-<template v-else-if="content.mode==='terminal'"><div class="observation-command" :data-command-phase="commandPhase"><pre>{{content.command}}</pre></div><div v-if="commandPhase=== 'running'" class="command-running" aria-hidden="true"></div><TerminalOutputReader v-if="terminalRun && ownerSessionId" :key="terminalRun" :owner-session-id="ownerSessionId" :run-id="terminalRun" compact :refresh-key="terminalRevision" :fallback-text="content.text" :paused="paused" @record="terminalRecord=$event"/><TerminalText v-else :text="content.text" trim-end /></template>
+<TerminalObservation v-else-if="content.terminal" :view="content" :continued="continued" :autoscroll="variant==='main'" :paused="paused"/>
 <pre v-else-if="content.mode==='diff'" class="observation-diff" :class="{'is-draft':content.draft}"><span v-for="(text,i) in (content.text.trimEnd()?content.text.trimEnd().split('\n'):[])" :key="i" :class="text.startsWith('+')?'added':text.startsWith('-')?'removed':''">{{text}}</span></pre>
 <ToolActivityIcon v-else-if="line?.toolName==='image_create' && !content.text" name="image_create" :phase="phase" :paused="paused"/>
 <pre v-else>{{content.text.trimEnd()}}</pre>
@@ -92,7 +89,7 @@ onBeforeUnmount(cancel)
 @media(prefers-reduced-motion:reduce){.tool-observation.is-main .tool-observation-viewport{transition:none}}
 @keyframes observation-swap-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){.tool-observation.is-main .observation-swap{animation:none}}
-.tool-observation.is-main .tool-observation-viewport.has-file{mask-image:linear-gradient(to bottom,#000 max(calc(100% - 7px),80%),rgba(0,0,0,.25))}
+.tool-observation.is-main .tool-observation-viewport:is(.has-file,.has-terminal){mask-image:linear-gradient(to bottom,#000 max(calc(100% - 7px),80%),rgba(0,0,0,.25))}
 .tool-observation .observation-thinking :is(h1,h2,h3,h4,h5,h6,p,strong,em,code,pre,blockquote,a,li){font:inherit;color:inherit;letter-spacing:normal;text-shadow:none}
 .tool-observation .observation-thinking :is(h1,h2,h3,h4,h5,h6,p,pre,blockquote,ul,ol){margin:0 0 6px;padding-block:0}
 .tool-observation .observation-thinking > :last-child{margin-bottom:0}
