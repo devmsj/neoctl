@@ -319,3 +319,21 @@ test("tail reads skip old bytes without splitting Unicode and ordinary cursors r
   ok(f.store.append('A','r',chunk('stdout',tail.nextOffset,'next')));
   assert.equal(ok(f.store.read('A','r',{stream:'stdout',offset:tail.nextOffset,limitBytes:17,tail:true})).text,'next');
 });
+
+test("repeat registration answers from memory: the first scan restores, later runs come from this store", (t) => {
+  const f = fixture(t);
+  f.start("A", "before"); ok(f.store.finalize("A", "before", f.exit()));
+  const store = f.make();
+  const first = ok(store.restoreSession("A", path.join(f.root, "A")));
+  assert.deepEqual(first.records.map((r) => r.record.runId), ["before"]);
+  ok(store.start("A", path.join(f.root, "A"), "after", { startedAt: 3000, processId: 0, tty: false }));
+  // Another writer's run appears only to a fresh store: the repeat does not rescan the directory.
+  ok(f.make().start("A", path.join(f.root, "A"), "foreign", { startedAt: 3500, processId: 0, tty: false }));
+  const again = ok(store.restoreSession("A", path.join(f.root, "A")));
+  assert.deepEqual(again.records.map((r) => r.record.runId).sort(), ["after", "before"]);
+  assert.equal(again.records.find((r) => r.record.runId === "after")!.record.lifecycle, "running", "a live run of this store stays running");
+  assert.deepEqual(ok(f.make().restoreSession("A", path.join(f.root, "A"))).records.map((r) => r.record.runId).sort(), ["after", "before", "foreign"]);
+  // Owner checks still apply to the repeat.
+  no(store.restoreSession("A", path.join(f.root, "B")), "invalid-input");
+  no(store.restoreSession("../A", path.join(f.root, "A")));
+});

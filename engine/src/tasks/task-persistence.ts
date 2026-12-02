@@ -1,6 +1,7 @@
 import { isReasoningEffort } from "../model/model-gateway.js";
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { agentRunDurationMs, renderLocalAgentTaskOutput, type LocalAgentTask } from "../agents/local-agent-task.js";
 import type { Message } from "../types/messages.js";
@@ -144,13 +145,24 @@ export function serializeTask(task: RecoverableTask, options: { includeMessages?
     runHistory: task.runHistory?.slice(-8).map((r) => ({ runGeneration: r.runGeneration, status: r.status, result: result(r.result), error: r.error, progress: progress(r.progress, r.runGeneration), ...timing(r), archivedAt: r.archivedAt })),
     createdAt: task.createdAt, updatedAt: task.updatedAt, ...timing(task) };
 }
+/** Exactly what persistTask writes for this task. */
+function taskRecordText(task: LocalAgentTask): string {
+  // The child transcript holds the context; the task record copies it only until that exists (legacy tasks).
+  return JSON.stringify(serializeTask(task, { includeMessages: !childTranscriptExists(task.ownerSessionDir!, task.agentId) }));
+}
 function childTranscriptExists(sessionDir: string, agentId: string): boolean {
   return validTaskId(agentId) && existsSync(join(resolve(sessionDir), "subagents", agentId, "transcript.jsonl"));
 }
-export function persistTask(task: LocalAgentTask): void {
+/**
+ * Records stay synchronous and atomic (temp + rename): visible to any reader as soon as this returns.
+ * durable (default): fsync before the rename — lifecycle and message boundaries.
+ * durable: false — coalesced progress snapshots (every 500 ms per running agent): no fsync on the event loop
+ * shared by every session; the next durable boundary rewrites and fsyncs the record. (Not a background fsync:
+ * an open handle on task.json makes the next rename-over fail on Windows.)
+ */
+export function persistTask(task: LocalAgentTask, options: { durable?: boolean } = {}): void {
   if (!task.ownerSessionDir) return;
-  // The child transcript holds the context; the task record copies it only until that exists (legacy tasks).
-  const data = JSON.stringify(serializeTask(task, { includeMessages: !childTranscriptExists(task.ownerSessionDir, task.agentId) }));
+  const data = taskRecordText(task);
   // Check UTF-8 bytes before creating directories, temp files or replacing snapshots.
   if (Buffer.byteLength(data, "utf8") > MAX_TASK_RECORD_BYTES) throw new Error("Oversized task record");
   const dir = taskDirectory(task.ownerSessionDir, task.agentId, true);
@@ -161,7 +173,7 @@ export function persistTask(task: LocalAgentTask): void {
   try {
     fd = openSync(temporary, "wx", 0o600);
     writeFileSync(fd, data, "utf8");
-    fsyncSync(fd);
+    if (options.durable !== false) fsyncSync(fd);
     closeSync(fd); fd = undefined;
     renameSync(temporary, target);
   } finally {
@@ -169,15 +181,52 @@ export function persistTask(task: LocalAgentTask): void {
     if (existsSync(temporary)) unlinkSync(temporary);
   }
 }
-export function loadTasks(sessionDir: string): { tasks: LocalAgentTask[]; summary: TaskLoadSummary } {
+export interface LoadedTasks { tasks: LocalAgentTask[]; summary: TaskLoadSummary; changed: Set<LocalAgentTask> }
+/**
+ * File contents are requested from the driver: loadTasks reads them synchronously, loadTasksAsync off the
+ * event loop. Path checks stay synchronous in both (metadata only); one code path keeps the results identical.
+ */
+type TaskIo = { op: "list"; path: string } | { op: "read"; path: string } | { op: "write"; path: string; data: string };
+type TaskIoResult = string[] | string | undefined;
+
+/** changed: records whose recovered/sanitized form differs from the file (interrupted runs, migrations, cleanup). */
+export function loadTasks(sessionDir: string): LoadedTasks {
+  const steps = loadTaskSteps(sessionDir);
+  for (let next = steps.next(); ; ) {
+    if (next.done) return next.value;
+    let value: TaskIoResult;
+    try {
+      const io = next.value;
+      value = io.op === "list" ? readdirSync(io.path) : io.op === "read" ? readFileSync(io.path, "utf8") : (writeFileSync(io.path, io.data, { encoding: "utf8", mode: 0o600 }), undefined);
+    } catch (error) { next = steps.throw(error); continue; }
+    next = steps.next(value);
+  }
+}
+
+/** loadTasks with the task files read and regenerated asynchronously: opening a session never blocks on them. */
+export async function loadTasksAsync(sessionDir: string): Promise<LoadedTasks> {
+  const steps = loadTaskSteps(sessionDir);
+  for (let next = steps.next(); ; ) {
+    if (next.done) return next.value;
+    let value: TaskIoResult;
+    try {
+      const io = next.value;
+      value = io.op === "list" ? await readdir(io.path) : io.op === "read" ? await readFile(io.path, "utf8") : (await writeFile(io.path, io.data, { encoding: "utf8", mode: 0o600 }), undefined);
+    } catch (error) { next = steps.throw(error); continue; }
+    next = steps.next(value);
+  }
+}
+
+function* loadTaskSteps(sessionDir: string): Generator<TaskIo, LoadedTasks, TaskIoResult> {
   const tasks: LocalAgentTask[] = [];
+  const changed = new Set<LocalAgentTask>();
   const summary: TaskLoadSummary = { loaded: 0, interrupted: 0, errors: [] };
   const owner = resolve(sessionDir);
   const root = join(owner, "subagents");
-  if (!existsSync(root)) return { tasks, summary };
+  if (!existsSync(root)) return { tasks, summary, changed };
   let entries: string[];
-  try { directory(root, false); entries = readdirSync(root); }
-  catch { summary.errors.push("Unable to read task directory"); return { tasks, summary }; }
+  try { directory(root, false); entries = (yield { op: "list", path: root }) as string[]; }
+  catch { summary.errors.push("Unable to read task directory"); return { tasks, summary, changed }; }
   for (const agentId of entries) {
     try {
       if (!validTaskId(agentId)) throw new Error("Invalid identifier");
@@ -186,7 +235,8 @@ export function loadTasks(sessionDir: string): { tasks: LocalAgentTask[]; summar
       if (!existsSync(file)) continue; // Child transcript may exist before the first task snapshot.
       checkedFile(file);
       if (lstatSync(file).size > MAX_TASK_RECORD_BYTES) throw new Error("Oversized task record");
-      const raw = JSON.parse(readFileSync(file, "utf8"));
+      const text = (yield { op: "read", path: file }) as string;
+      const raw = JSON.parse(text);
       if (!object(raw) || raw.version !== 1 || raw.agentId !== agentId || !validTaskId(raw.id) || raw.taskId !== raw.id || !statuses.includes(raw.status) || !["agent", "exec", "image"].includes(raw.type) || ![raw.prompt, raw.description, raw.createdAt, raw.updatedAt].every((v) => typeof v === "string") || !Number.isSafeInteger(raw.runGeneration) || raw.runGeneration < 1) throw new Error("Invalid task record");
       if (raw.messageReceipts !== undefined && (!Array.isArray(raw.messageReceipts) || !raw.messageReceipts.every((r: any) => object(r) && typeof r.id === "string" && typeof r.messageId === "string" && ["queued", "delivered"].includes(r.status) && typeof r.queuedAt === "string" && Number.isSafeInteger(r.runGeneration)))) throw new Error("Invalid receipts");
       if (raw.runHistory !== undefined && !Array.isArray(raw.runHistory)) throw new Error("Invalid history");
@@ -203,10 +253,17 @@ export function loadTasks(sessionDir: string): { tasks: LocalAgentTask[]; summar
       // Output is derived, never trust a persisted arbitrary filesystem path.
       checkedFile(task.outputFile);
       try {
-        writeFileSync(task.outputFile, renderLocalAgentTaskOutput(task), { encoding: "utf8", mode: 0o600 });
+        // Regenerated from the record; rewritten only when it differs (opening a session with many agents
+        // otherwise rewrote every output file on the event loop).
+        const output = renderLocalAgentTaskOutput(task);
+        let current: string | undefined;
+        try { current = (yield { op: "read", path: task.outputFile }) as string; } catch { /* Missing: write it. */ }
+        if (current !== output) yield { op: "write", path: task.outputFile, data: output };
       } catch { summary.errors.push("Unable to regenerate task output"); }
+      // Rewrite only what recovery changed: unchanged records already match the disk byte for byte.
+      if (taskRecordText(task) !== text) changed.add(task);
       tasks.push(task); summary.loaded++;
     } catch { summary.errors.push("Skipped invalid or unreadable task record"); }
   }
-  return { tasks, summary };
+  return { tasks, summary, changed };
 }

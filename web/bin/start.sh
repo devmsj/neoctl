@@ -22,6 +22,8 @@ fi
 
 export APP_HOST="${APP_HOST:-0.0.0.0}"
 export APP_PORT="${APP_PORT:-5173}"
+# libuv's file I/O pool (default 4) is sized at process start; sessions, the session list and fsyncs share it.
+export UV_THREADPOOL_SIZE="${UV_THREADPOOL_SIZE:-16}"
 
 pm2 delete "$APP_NAME" >/dev/null 2>&1 || true
 pm2 start "$APP_DIR/server.mjs" \

@@ -137,49 +137,68 @@ export class SessionImageStore {
   /** Commit payload + catalog before exposing the normalized message to any consumer. */
   persistMessage(message: Message, options: { touch?: boolean } = {}): Promise<Message> {
     if (!message.blocks.some(block => block.type === "image")) return Promise.resolve(message);
+    return this.persistMessages([message], options).then(([normalized]) => normalized!);
+  }
+
+  /**
+   * persistMessage for a whole history in one transaction: one lock, one catalog read and at most one save,
+   * instead of one of each per image-bearing message at the start of every turn. Same result as persisting
+   * the messages one after another (each sees the catalog the previous ones produced).
+   */
+  persistMessages(messages: readonly Message[], options: { touch?: boolean } = {}): Promise<Message[]> {
+    if (!messages.some(message => message.blocks.some(block => block.type === "image"))) return Promise.resolve([...messages]);
     return this.exclusive(async () => {
-      // Restore legacy source occurrences before assigning a new resource identity.
-      const sourceBlocks = message.blocks.map((block, index) => {
-        if (block.type !== "image" || block.imageId) return block;
-        const known = this.registry.images.find(entry => entry.sourceMessageId === message.id && entry.sourceBlockIndex === index);
-        return known?.imageId ? { ...block, imageId: known.imageId } : block;
-      });
-      const blocks = await persistMessageImages(sourceBlocks, { sessionDir: this.sessionDir, agentId: this.agentId });
-      const normalized: Message = {
-        ...message,
-        blocks,
-        metadata: {
-          ...message.metadata,
-          imageRetention: message.metadata?.imageRetention ?? (message.role === "user" && !message.isMeta ? "pinned" : "while_relevant"),
-          ...(message.metadata?.imageRetention ? {} : { imageTtlTurns: 4 }),
-        },
-      };
       const before = JSON.stringify({ ...this.registry, latestImageId: this.latestImageId });
-      const next = { images: this.registry.images.map(entry => ({ ...entry })) };
-      for (const [index, block] of normalized.blocks.entries()) {
-        if (block.type !== "image") continue;
-        let entry = next.images.find(item => item.imageId === block.imageId);
-        if (entry && entry.contentHash && entry.contentHash !== block.storage?.contentHash) {
-          throw new Error(`Image identity conflict: ${block.imageId}`);
-        }
-        if (entry) {
-          entry.storagePath = block.storage?.path;
-          entry.storageFormat = block.storage?.format;
-          entry.contentHash = block.storage?.contentHash;
-        } else {
-          entry = buildImageRegistry([{ ...normalized, blocks: [block] }]).images[0]!;
-          entry.id = nextAlias(next);
-          entry.persistentAlias = true;
-          entry.sourceBlockIndex = index;
-          next.images.push(entry);
-        }
-        normalized.blocks[index] = { ...block, imageAlias: entry.id };
-        if (options.touch !== false || !this.latestImageId) this.latestImageId = block.imageId;
+      const normalized: Message[] = [];
+      for (const message of messages) {
+        normalized.push(message.blocks.some(block => block.type === "image") ? await this.normalizeMessage(message, options) : message);
       }
-      this.registry = next;
-      if (JSON.stringify({ ...next, latestImageId: this.latestImageId }) !== before) await this.save();
+      if (JSON.stringify({ ...this.registry, latestImageId: this.latestImageId }) !== before) await this.save();
       return normalized;
     });
+  }
+
+  /** Inside a transaction: stores the message's payloads and registers its images in this.registry. */
+  private async normalizeMessage(message: Message, options: { touch?: boolean }): Promise<Message> {
+    // Restore legacy source occurrences before assigning a new resource identity.
+    const sourceBlocks = message.blocks.map((block, index) => {
+      if (block.type !== "image" || block.imageId) return block;
+      const known = this.registry.images.find(entry => entry.sourceMessageId === message.id && entry.sourceBlockIndex === index);
+      return known?.imageId ? { ...block, imageId: known.imageId } : block;
+    });
+    const blocks = await persistMessageImages(sourceBlocks, { sessionDir: this.sessionDir, agentId: this.agentId });
+    const normalized: Message = {
+      ...message,
+      blocks,
+      metadata: {
+        ...message.metadata,
+        imageRetention: message.metadata?.imageRetention ?? (message.role === "user" && !message.isMeta ? "pinned" : "while_relevant"),
+        ...(message.metadata?.imageRetention ? {} : { imageTtlTurns: 4 }),
+      },
+    };
+    const next = { images: this.registry.images.map(entry => ({ ...entry })) };
+    for (const [index, block] of normalized.blocks.entries()) {
+      if (block.type !== "image") continue;
+      let entry = next.images.find(item => item.imageId === block.imageId);
+      if (entry && entry.contentHash && entry.contentHash !== block.storage?.contentHash) {
+        throw new Error(`Image identity conflict: ${block.imageId}`);
+      }
+      if (entry) {
+        entry.storagePath = block.storage?.path;
+        entry.storageFormat = block.storage?.format;
+        entry.contentHash = block.storage?.contentHash;
+      } else {
+        entry = buildImageRegistry([{ ...normalized, blocks: [block] }]).images[0]!;
+        entry.id = nextAlias(next);
+        entry.persistentAlias = true;
+        entry.sourceBlockIndex = index;
+        next.images.push(entry);
+      }
+      normalized.blocks[index] = { ...block, imageAlias: entry.id };
+      if (options.touch !== false || !this.latestImageId) this.latestImageId = block.imageId;
+    }
+    this.registry = next;
+    return normalized;
   }
 
   /** Re-inspecting unchanged content from the same path reuses identity; a changed file is a new version. */
@@ -328,9 +347,7 @@ export function getContextImageStore(context: { imageStore?: SessionImageStore; 
     pending = (async () => {
       const store = await SessionImageStore.open(context.session?.sessionDir, context.agentId);
       await store.seedLegacyRegistry(getImageRegistryFromMessages(context.messages ?? []));
-      const messages: Message[] = [];
-      for (const message of context.messages ?? []) messages.push(await store.persistMessage(message, { touch: false }));
-      context.messages = messages;
+      context.messages = await store.persistMessages(context.messages ?? [], { touch: false });
       context.imageStore = store;
       return store;
     })();

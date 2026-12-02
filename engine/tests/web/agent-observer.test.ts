@@ -57,7 +57,7 @@ test("a subagent is observed read-only with the main agent's line model, status 
     emit({ type: "assistant.delta", text: "WAY" });
 
     const client = sse();
-    repl.subscribe(client.response as never, undefined, task.taskId);
+    await repl.subscribe(client.response as never, undefined, task.taskId);
     let sync = client.last("sync");
     assert.deepEqual(sync.lines.map((line: any) => line.text), ["INSPECT", "CHILD_HISTORY_REPLY", "HALF_WAY"], "child history + in-flight text render through the main line model");
     assert.equal(sync.status.metrics.estimatedInputTokens, 4321, "status row uses the child's real context metrics");
@@ -100,6 +100,44 @@ test("a subagent is observed read-only with the main agent's line model, status 
     client.response.emit("close");
     assert.throws(() => repl.history(0, "x", task.taskId), /History changed/);
     assert.equal((repl.stateFor(task.taskId) as { observing?: unknown }).observing, undefined, "released observers fall back to the owner view");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("a finished subagent opens with its content first; its own context estimate follows, never the owner's numbers", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "neo-observe-metrics-"));
+  try {
+    const sessionDir = path.join(root, "main-session");
+    await mkdir(sessionDir, { recursive: true });
+    const taskStore = new TaskStore();
+    taskStore.bindSession(sessionDir);
+    const task = createLocalAgentTask({ taskId: "task_done", agentId: "worker_done", agentType: "general-purpose", description: "done", prompt: "DONE", abortController: new AbortController() });
+    task.executionOptions = { cwd: root, model: "sub-model", contextWindowTokensOverride: 50_000 };
+    taskStore.attachTask(task, sessionDir);
+    const child = await SessionStore.open({ rootDir: path.join(sessionDir, "subagents"), sessionId: task.agentId, agentId: task.agentId });
+    child.recordMessage(createTextMessage("user", "older context"));
+    child.recordCompactBoundary();
+    child.recordMessage(createTextMessage("user", `current context ${"word ".repeat(4000)}`));
+    child.recordMessage(createTextMessage("assistant", "FINAL_CHILD_REPLY"));
+    const repl = new WebRepl({
+      engine: { getTimingRecords: () => [], getDisplayEntries: () => [], snapshot: () => ({ session: { sessionId: "main", sessionDir }, messages: 0 }), isFastMode: () => false,
+        getAppPrompt: () => ({ hasActivePrompt: false }), onSessionTitleChange: () => () => undefined, redactDisplayValue: <T,>(value: T) => value },
+      usage: { snapshot: () => ({}), add: () => undefined, reset: () => undefined },
+      taskStore, agentRuntime: { agentActivityStore: new AgentActivityStore() },
+      execProcessManager: { subscribe: () => () => undefined, subscribeOutput: () => () => undefined, list: () => [] },
+      initialMetrics: { model: "main-model", estimatedInputTokens: 999_999, estimatedChars: 1, messageCount: 0, toolCount: 0, contextUsageRatio: 0.9 },
+    } as never);
+    const client = sse();
+    await repl.subscribe(client.response as never, undefined, task.taskId);
+    const first = client.last("sync");
+    assert.ok(first.lines.some((line: any) => line.text === "FINAL_CHILD_REPLY"), "history is in the first sync");
+    assert.equal(first.status.metrics.model, "sub-model");
+    assert.notEqual(first.status.metrics.estimatedInputTokens, 999_999, "never the owner's estimate");
+    assert.equal(first.status.metrics.contextWindowTokens, 50_000, "the window is known at once");
+    for (let i = 0; i < 100 && !client.last("sync").status.metrics.estimatedInputTokens; i++) await settle();
+    const counted = client.last("sync").status.metrics;
+    // Only the context after the compaction counts (~4000 words), estimated off the event loop.
+    assert.ok(counted.estimatedInputTokens > 3000 && counted.estimatedInputTokens < 6000, String(counted.estimatedInputTokens));
+    assert.ok(counted.contextUsageRatio > 0);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -147,7 +185,7 @@ test("observing a subagent exposes its own background terminals; terminal output
 
     // Observed view: the subagent's own terminals, bound to its child session directory.
     const client = sse();
-    repl.subscribe(client.response as never, undefined, task.taskId);
+    await repl.subscribe(client.response as never, undefined, task.taskId);
     const sync = client.last("sync");
     assert.equal(sync.observing.agentId, task.agentId);
     assert.deepEqual(sync.observedBackgroundTasks.map((item: any) => [item.description, item.ownerSessionId]), [["CHILD_TERMINAL", task.agentId]]);

@@ -85,6 +85,8 @@ export function discardsPartialOutput(reason: string | undefined): boolean {
 
 export interface ModelGateway {
   estimateInputTokens?(request: ModelRequest): number | undefined;
+  /** Same estimate with tokenization off the event loop; preferred by long-running callers. */
+  estimateInputTokensAsync?(request: ModelRequest): Promise<number | undefined>;
   countInputTokens?(request: ModelRequest): Promise<number | undefined>;
   stream(request: ModelRequest): AsyncIterable<ModelStreamEvent>;
 }

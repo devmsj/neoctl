@@ -85,10 +85,12 @@ test("remote correction replaces local value; reset/model/gateway changes cannot
   const counter = new ContextTokenCalibration(), metrics = localMetrics();
   const corrected = await counter.correct(metrics, gateway, request);
   assert.equal(corrected.estimatedInputTokens, 950); assert.equal(corrected.contextUsageRatio, 0.95);
-  assert.equal(counter.apply(metrics, gateway, request).estimatedInputTokens, 950);
-  assert.equal(counter.apply({ ...metrics, model: "other" }, gateway, request).estimatedInputTokens, 120);
-  assert.equal(counter.apply(metrics, { ...gateway }, request).estimatedInputTokens, 120);
-  counter.reset(); assert.equal(counter.apply(metrics, gateway, request).estimatedInputTokens, 120);
+  assert.equal((await counter.apply(metrics, gateway, request)).estimatedInputTokens, 950);
+  assert.equal((await counter.apply({ ...metrics, model: "other" }, gateway, request)).estimatedInputTokens, 120);
+  assert.equal((await counter.apply(metrics, { ...gateway }, request)).estimatedInputTokens, 120);
+  counter.reset(); assert.equal((await counter.apply(metrics, gateway, request)).estimatedInputTokens, 120);
+  // The async estimate is preferred when a gateway provides it (tokenized off the event loop).
+  assert.equal((await counter.apply(metrics, { ...gateway, estimateInputTokensAsync: async () => 130 }, request)).estimatedInputTokens, 130);
   gateway.countInputTokens = async () => { throw Error("unsupported"); };
   assert.equal((await counter.correct(metrics, gateway, request)).estimatedInputTokens, 120);
 });

@@ -30,6 +30,34 @@ export function* reverseTranscriptLines(file: string, before: number, floor = 0)
   } finally { fs.closeSync(fd); }
 }
 
+/**
+ * Same lines as reverseTranscriptLines, read with async I/O: every 64 KB block is a real await, so other
+ * requests run between blocks instead of waiting for a whole page/scan (seconds on a cold disk).
+ */
+export async function* reverseTranscriptLinesAsync(file: string, before: number, floor = 0): AsyncGenerator<TranscriptLine> {
+  const handle = await fsp.open(file, "r");
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.nlink !== 1 || before > stat.size || floor < 0) throw new Error("Unsafe session transcript page");
+    let cursor = before, pending = Buffer.alloc(0), end = before;
+    while (cursor > floor) {
+      const start = Math.max(floor, cursor - BLOCK), buf = Buffer.allocUnsafe(cursor - start);
+      const { bytesRead } = await handle.read(buf, 0, buf.length, start);
+      if (bytesRead !== buf.length) throw new Error("Session transcript changed while reading");
+      pending = Buffer.concat([buf, pending]); cursor = start;
+      let right = pending.length;
+      for (let i = right - 1; i >= 0; i--) {
+        if (pending[i] !== 10) continue;
+        const lineStart = start + i + 1;
+        if (lineStart < end) yield { text: pending.subarray(i + 1, right).toString("utf8").replace(/\r$/u, ""), start: lineStart, end };
+        end = lineStart; right = i;
+      }
+      pending = pending.subarray(0, right);
+    }
+    if (pending.length) yield { text: pending.toString("utf8").replace(/\r$/u, ""), start: floor, end };
+  } finally { await handle.close(); }
+}
+
 export async function* transcriptLines(file: string): AsyncGenerator<TranscriptLine> {
   let handle;
   try { handle = await fsp.open(file, "r"); }
@@ -71,13 +99,38 @@ export async function readResumeCache<T>(file: string, agent: string): Promise<T
   } catch { return; }
 }
 export async function writeResumeCache(file: string, agent: string, state: unknown, expected?: fs.Stats): Promise<void> {
+  return writeResumeCacheText(file, agent, JSON.stringify(state), expected);
+}
+/** Same cache file from an already serialized state (the caller's snapshot), without serializing it again. */
+export async function writeResumeCacheText(file: string, agent: string, payload: string, expected?: fs.Stats): Promise<void> {
   const target = cachePath(file, agent), temp = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   try {
     const stat = await fsp.lstat(file);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || (expected && transcriptStamp(expected) !== transcriptStamp(stat))) return;
-    const payload = JSON.stringify(state), checksum = createHash("sha256").update(payload).digest("hex");
+    const checksum = createHash("sha256").update(payload).digest("hex");
     await fsp.writeFile(temp, JSON.stringify({ version: 2, agent, stamp: transcriptStamp(stat), payload, checksum }), { flag: "wx" });
     await fsp.rename(temp, target);
+    await removeStaleCacheTemps(path.dirname(target));
   } catch { /* read-only storage/cache failures must never prevent opening durable history */ }
   finally { await fsp.rm(temp, { force: true }).catch(() => undefined); }
+}
+
+const STALE_TEMP_MS = 60_000;
+const sweptCacheDirs = new Set<string>();
+/**
+ * A process killed between writing and renaming leaves `resume-cache-*.json.<pid>.<id>.tmp` behind (megabytes
+ * each). Swept once per directory per process; only other processes' temps old enough to be abandoned.
+ */
+async function removeStaleCacheTemps(dir: string): Promise<void> {
+  if (sweptCacheDirs.has(dir)) return;
+  sweptCacheDirs.add(dir);
+  const names = await fsp.readdir(dir).catch(() => [] as string[]);
+  const now = Date.now();
+  await Promise.all(names.map(async (name) => {
+    const match = /^resume-cache-[0-9a-f]{16}\.json\.(\d+)\.[0-9a-z]+\.tmp$/u.exec(name);
+    if (!match || Number(match[1]) === process.pid) return;
+    const file = path.join(dir, name);
+    const stat = await fsp.lstat(file).catch(() => undefined);
+    if (stat?.isFile() && now - stat.mtimeMs > STALE_TEMP_MS) await fsp.rm(file, { force: true }).catch(() => undefined);
+  }));
 }

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import { INTERRUPTED_TASK_ERROR, loadTasks, persistTask, type TaskLoadSummary, type RecoverableTask } from "./task-persistence.js";
+import { INTERRUPTED_TASK_ERROR, loadTasks, loadTasksAsync, persistTask, type LoadedTasks, type TaskLoadSummary, type RecoverableTask } from "./task-persistence.js";
 import { createParentAgentMessage, userDisplayText, type Message } from "../types/messages.js";
 import { advanceParentCursor, formatProgressDelta, progressDelta } from "../agents/progress-journal.js";
 import { agentRunDurationMs, writeLocalAgentTaskOutput, type AgentMessageReceipt, type AgentToolResult, type LocalAgentTask, type LocalAgentTaskStatus } from "../agents/local-agent-task.js";
@@ -13,25 +13,55 @@ export class TaskStore {
 
   private sessionDir?: string;
   private readonly loadedSessions = new Set<string>();
+  /** Loaded by preloadSession and not yet reported: the next bindSession of that session returns it. */
+  private readonly preloadedSummaries = new Map<string, TaskLoadSummary>();
+  private readonly preloading = new Map<string, Promise<void>>();
 
   /** Activate a view; background tasks in other sessions retain their lifecycle. */
   bindSession(sessionDir?: string): TaskLoadSummary {
     this.sessionDir = sessionDir ? resolve(sessionDir) : undefined;
-    const summary: TaskLoadSummary = { loaded: 0, interrupted: 0, errors: [] };
+    let summary: TaskLoadSummary = { loaded: 0, interrupted: 0, errors: [] };
     if (this.sessionDir && !this.loadedSessions.has(this.sessionDir)) {
-      const loaded = loadTasks(this.sessionDir);
-      Object.assign(summary, loaded.summary);
-      for (const task of loaded.tasks) {
-        if (this.tasks.has(task.id)) {
-          summary.loaded--; summary.errors.push("Skipped conflicting task identifier");
-          continue;
-        }
-        this.tasks.set(task.id, task);
-        try { persistTask(task); } catch { summary.errors.push("Unable to persist recovered task state"); }
-      }
-      this.loadedSessions.add(this.sessionDir);
+      summary = this.register(this.sessionDir, loadTasks(this.sessionDir));
+    } else if (this.sessionDir && this.preloadedSummaries.has(this.sessionDir)) {
+      summary = this.preloadedSummaries.get(this.sessionDir)!;
+      this.preloadedSummaries.delete(this.sessionDir);
     }
     this.notify();
+    return summary;
+  }
+
+  /**
+   * Reads a session's task records off the event loop ahead of bindSession, which then finds them loaded:
+   * a session with many agents opens without blocking every other session on their files.
+   */
+  preloadSession(sessionDir?: string): Promise<void> {
+    if (!sessionDir) return Promise.resolve();
+    const dir = resolve(sessionDir);
+    if (this.loadedSessions.has(dir)) return Promise.resolve();
+    let pending = this.preloading.get(dir);
+    if (!pending) {
+      pending = loadTasksAsync(dir).then((loaded) => {
+        // A synchronous bindSession may have loaded it meanwhile; never register twice.
+        if (!this.loadedSessions.has(dir)) this.preloadedSummaries.set(dir, this.register(dir, loaded));
+      }, () => undefined).finally(() => this.preloading.delete(dir));
+      this.preloading.set(dir, pending);
+    }
+    return pending;
+  }
+
+  private register(sessionDir: string, loaded: LoadedTasks): TaskLoadSummary {
+    const summary: TaskLoadSummary = { ...loaded.summary, errors: [...loaded.summary.errors] };
+    for (const task of loaded.tasks) {
+      if (this.tasks.has(task.id)) {
+        summary.loaded--; summary.errors.push("Skipped conflicting task identifier");
+        continue;
+      }
+      this.tasks.set(task.id, task);
+      // Only recovered changes are written back; unchanged records already match the disk.
+      if (loaded.changed.has(task)) try { persistTask(task); } catch { summary.errors.push("Unable to persist recovered task state"); }
+    }
+    this.loadedSessions.add(sessionDir);
     return summary;
   }
 
@@ -79,7 +109,7 @@ export class TaskStore {
         const timer = setTimeout(() => {
           this.persistenceTimers.delete(task.id);
           const current = this.get(task.id);
-          try { if (current) persistTask(current); }
+          try { if (current) persistTask(current, { durable: false }); }
           catch { /* Progress is best effort; the next durable boundary retries. */ }
         }, 500);
         timer.unref();

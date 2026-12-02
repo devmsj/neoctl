@@ -46,6 +46,9 @@ export class LoggingModelGateway implements ModelGateway {
   }
 
   estimateInputTokens(request: ModelRequest): number | undefined { return this.inner.estimateInputTokens?.(request); }
+  async estimateInputTokensAsync(request: ModelRequest): Promise<number | undefined> {
+    return this.inner.estimateInputTokensAsync ? this.inner.estimateInputTokensAsync(request) : this.inner.estimateInputTokens?.(request);
+  }
   async countInputTokens(request: ModelRequest): Promise<number | undefined> { return this.inner.countInputTokens?.(request); }
 
   async *stream(request: ModelRequest): AsyncIterable<ModelStreamEvent> {

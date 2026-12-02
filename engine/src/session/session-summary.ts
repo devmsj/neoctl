@@ -12,8 +12,12 @@ export interface TranscriptSummary {
 }
 /** Fold state up to the end of the last complete line; the transcript is append-only. */
 interface ScanState { offset: number; lines: number; state: TranscriptSummary }
-/** tail: hash of the bytes just before offset, proving a persisted prefix still matches the transcript. */
-interface IndexEntry extends ScanState { identity: string; tail: string }
+/**
+ * tail: hash of the bytes just before offset, proving a persisted prefix still matches the transcript.
+ * stamp + summary: the full result for an exact file version, so an unchanged transcript is listed after a
+ * restart without opening it (same trust the in-memory cache gives the stamp).
+ */
+interface IndexEntry extends ScanState { identity: string; tail: string; stamp?: string; summary?: TranscriptSummary }
 interface CachedSummary extends IndexEntry { stamp: string; summary: TranscriptSummary }
 const cache = new Map<string, CachedSummary>();
 const pending = new Map<string, Promise<TranscriptSummary>>();
@@ -61,8 +65,14 @@ export async function readTranscriptSummary(file: string, stat: Stats, agentId?:
   const existing = pending.get(pendingKey);
   if (existing) return { ...await existing };
   const operation = (async () => {
+    const persisted = (await indexFor(rootOf(file))).get(key);
+    if (!cached && persisted?.stamp === version && persisted.summary) {
+      cache.delete(key); cache.set(key, { ...persisted, state: { ...persisted.state }, summary: { ...persisted.summary }, stamp: version });
+      while (cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value!);
+      return { ...persisted.summary };
+    }
     // Continue from the last complete line of the same file instead of rescanning the whole archive.
-    const base = cached ?? (await indexFor(rootOf(file))).get(key);
+    const base = cached ?? persisted;
     const usable = base && base.identity === identity(stat) && stat.size >= base.offset ? base : undefined;
     const scanned = await scanTranscriptSummary(file, stat.size, agentId, usable && { offset: usable.offset, lines: usable.lines, state: { ...usable.state }, tail: usable.tail });
     // Only bytes below stat.size were read, so concurrent appends cannot mix in; reject a replaced/truncated file.
@@ -72,8 +82,8 @@ export async function readTranscriptSummary(file: string, stat: Stats, agentId?:
       cache.delete(key); cache.set(key, { ...entry, summary, identity: identity(stat), stamp: version });
       while (cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value!);
       const index = await indexFor(rootOf(file)), saved = index.get(key);
-      if (saved?.offset !== entry.offset || saved.identity !== identity(stat)) {
-        index.set(key, { ...entry, state: { ...entry.state }, identity: identity(stat) });
+      if (saved?.offset !== entry.offset || saved.identity !== identity(stat) || saved.stamp !== version) {
+        index.set(key, { ...entry, state: { ...entry.state }, identity: identity(stat), stamp: version, summary: { ...summary } });
         scheduleIndexSave(rootOf(file));
       }
     }
@@ -138,12 +148,16 @@ function indexFor(root: string): Promise<Map<string, IndexEntry>> {
   return index;
 }
 
-function isIndexEntry(value: IndexEntry): boolean {
-  const s = value?.state;
-  return !!s && typeof value.identity === "string" && typeof value.tail === "string"
-    && Number.isSafeInteger(value.offset) && value.offset >= 0 && Number.isSafeInteger(value.lines) && value.lines >= 0
-    && [s.entryCount, s.messages, s.contentReplacements].every(n => Number.isSafeInteger(n) && n >= 0)
+function isSummary(s: TranscriptSummary | undefined): boolean {
+  return !!s && [s.entryCount, s.messages, s.contentReplacements].every(n => Number.isSafeInteger(n) && n >= 0)
     && (s.title === undefined || typeof s.title === "string");
+}
+
+function isIndexEntry(value: IndexEntry): boolean {
+  return !!value && isSummary(value.state) && typeof value.identity === "string" && typeof value.tail === "string"
+    && Number.isSafeInteger(value.offset) && value.offset >= 0 && Number.isSafeInteger(value.lines) && value.lines >= 0
+    // Optional exact-version result; a malformed one is dropped, never trusted.
+    && (value.stamp === undefined || (typeof value.stamp === "string" && isSummary(value.summary)));
 }
 
 function scheduleIndexSave(root: string): void {
@@ -154,6 +168,14 @@ function scheduleIndexSave(root: string): void {
     for (const dirty of [...dirtyIndexes]) { dirtyIndexes.delete(dirty); void saveIndex(dirty); }
   }, 1000);
   indexTimer.unref?.();
+}
+
+/** Write pending list-index updates now (shutdown, tests); normally they are saved ~1 s after a scan. */
+export async function flushTranscriptSummaryIndex(): Promise<void> {
+  if (indexTimer) { clearTimeout(indexTimer); indexTimer = undefined; }
+  const dirty = [...dirtyIndexes];
+  dirtyIndexes.clear();
+  await Promise.all(dirty.map(saveIndex));
 }
 
 async function saveIndex(root: string): Promise<void> {

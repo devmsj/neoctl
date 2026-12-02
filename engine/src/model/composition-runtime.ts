@@ -31,6 +31,10 @@ export function createCompositionGateway(c: Composition, connections: ApiConnect
   const gateway: ModelGateway = {
     stream: request => select(request.model).stream(request),
     estimateInputTokens: request => select(request.model).estimateInputTokens?.(request),
+    estimateInputTokensAsync: async request => {
+      const target = select(request.model);
+      return target.estimateInputTokensAsync ? target.estimateInputTokensAsync(request) : target.estimateInputTokens?.(request);
+    },
     countInputTokens: async request => select(request.model).countInputTokens?.(request),
   };
   return { gateway, config, heldConnections: () => [current, ...fixed] };

@@ -20,7 +20,7 @@ import type { BeforeTurnUpdate, QueryOptions, SessionSettingsPatch, TaskNotifica
 import type { AgentEvent, ContextMetrics } from "../types/events.js";
 import type { Message, MessageBlock } from "../types/messages.js";
 import { createSystemInitMessage, createTextMessage } from "../types/messages.js";
-import { buildContextMetrics } from "./context-metrics.js";
+import { buildContextMetricsConcurrent } from "./context-metrics.js";
 import { ContextTokenCalibration } from "./context-token-calibration.js";
 import { jsonClone } from "./json-clone.js";
 import { applyRuntimeContextForPromptCache, applyToolResultBudget, ensureToolResultPairing, getMessagesAfterCompactBoundary } from "./message-pipeline.js";
@@ -32,8 +32,8 @@ import { finalizeAgentTool } from "./run-agent.js";
 import type { TerminalReason } from "./state.js";
 import { SessionStore, type SessionDisplayEntry, type SessionStoreSnapshot, type SessionSummary, type SessionTitleKind } from "../session/session-store.js";
 import type { SessionPromptExportSnapshot } from "../session/session-export.js";
-import { buildPromptCacheDiagnostics } from "./prompt-cache-telemetry.js";
-import { computeStaticTokens } from "./context-metrics.js";
+import { buildPromptCacheDiagnosticsAsync } from "./prompt-cache-telemetry.js";
+import { computeStaticTokensAsync } from "./context-metrics.js";
 import { applySessionPrompt, sessionPromptMode, createSessionPromptSnapshot, parseSessionPromptUpdate, SessionPromptError, type SessionPromptSnapshot, type SessionPromptState, type SessionPromptUpdate, type SessionPromptUpdateResult } from "./session-settings-prompt.js";
 
 type PendingSessionSettings = SessionSettingsPatch & { sessionPrompt?: SessionPromptState | null };
@@ -880,6 +880,13 @@ export class QueryEngine {
   }
 
   getDisplayPage(before?: number, limit?: number) { return this.sessionStore?.getDisplayPage(before, limit); }
+  /** Same page read with async I/O (request handlers): other sessions keep running while it is read. */
+  async getDisplayPageAsync(before?: number, limit?: number) { return this.sessionStore?.getDisplayPageAsync(before, limit); }
+  /** Newest displayed message matching `predicate`; scans back from the end and stops at the first match. */
+  async findDisplayMessageAsync(predicate: (message: Message) => boolean): Promise<Message | undefined> {
+    if (this.sessionStore) return this.sessionStore.findDisplayMessageAsync(predicate);
+    return [...this.history, ...this.displayOnlyMessages].reverse().find(predicate);
+  }
   getDisplayCount(): number { return this.sessionStore?.getDisplayCount() ?? this.history.length + this.displayOnlyMessages.length; }
   getDemoMode(): string | undefined {
     return this.sessionStore ? this.sessionStore.getDemoMode() : this.displayOnlyMessages.find(m => typeof m.metadata?.demoMode === "string")?.metadata?.demoMode as string | undefined;
@@ -941,14 +948,18 @@ export class QueryEngine {
       : applyToolResultBudget(windowMessages);
     // Same pixel policy as the request (historical images are placeholders), so the status matches what the model receives.
     const messagesForMetrics = applyRuntimeContextForPromptCache(applyImageRetention(ensureToolResultPairing(budgeted)), promptSnapshot.userContext ?? {}, promptSnapshot.systemContext ?? {});
-    return this.contextTokenCalibration.apply(buildContextMetrics({
+    // Tokenization runs in worker threads: this is called on open, after every turn and on settings changes.
+    // The static count, cache diagnostics, message count and the gateway's local estimate are independent,
+    // so they are counted concurrently (both workers busy) rather than one round trip after another.
+    return this.contextTokenCalibration.apply(buildContextMetricsConcurrent({
       model: this.currentModel,
       contextWindowTokensOverride: this.currentContextWindowTokens,
       messages: messagesForMetrics,
       systemPrompt,
       tools,
-      cachedToolsAndPromptTokens: computeStaticTokens(systemPrompt, tools),
-      cacheDiagnostics: buildPromptCacheDiagnostics({
+    }, {
+      cachedToolsAndPromptTokens: computeStaticTokensAsync(systemPrompt, tools),
+      cacheDiagnostics: buildPromptCacheDiagnosticsAsync({
         model: this.currentModel,
         systemPrompt,
         promptSections,

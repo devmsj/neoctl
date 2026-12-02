@@ -62,7 +62,8 @@ export function createWorkspaceRuntimeManager(options) {
         res.end('too many live viewers for this session');
         return;
       }
-      super.subscribe(res, undefined, observeTaskId);
+      // Async in core (a subagent view is prepared with async reads): return it so failures reach the request handler.
+      return super.subscribe(res, undefined, observeTaskId);
     }
 
     snapshot(includeCatalog = false) {

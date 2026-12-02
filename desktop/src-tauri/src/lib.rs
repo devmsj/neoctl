@@ -729,6 +729,12 @@ fn launch_version(
             format!("http://127.0.0.1:{runtime_port}"),
         )
         .env("NEO_EMBED_RUNTIME", "true")
+        // libuv's file I/O pool (default 4) is sized when Node starts; every session's transcript
+        // reads, the session list scan and background fsyncs share it.
+        .env(
+            "UV_THREADPOOL_SIZE",
+            std::env::var("UV_THREADPOOL_SIZE").unwrap_or_else(|_| "16".to_string()),
+        )
         .env("NEO_DESKTOP_LOCAL_RESOURCES", "1")
         .env("NEO_CORE_SOURCE", "package")
         .env("NEO_WEB_DATA_DIR", &data_dir)

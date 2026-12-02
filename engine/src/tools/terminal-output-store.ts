@@ -79,8 +79,10 @@ export interface TerminalOutputStoreOptions {
   /** Tests may lower the budget; production cannot raise the approved 64 MiB cap. */
   maxBytesPerRun?: number;
 }
-interface Entry { record: TerminalRunRecord; persisted: boolean }
-interface Owner { dir: string; entries: Map<string, Entry> }
+/** migrationTried: a legacy expired/evicted record is checked for intact output once per process, not per listing. */
+interface Entry { record: TerminalRunRecord; persisted: boolean; migrationTried?: boolean }
+/** restored: the owner's directory was scanned once; this store writes every later run itself. */
+interface Owner { dir: string; entries: Map<string, Entry>; restored?: { rejected: number } }
 class StoreError extends Error { constructor(readonly reason: StoreFailureReason) { super(reason); } }
 function fail(reason: StoreFailureReason): never { throw new StoreError(reason); }
 function integer(value: unknown): value is number { return Number.isSafeInteger(value) && (value as number) >= 0; }
@@ -168,6 +170,13 @@ export class TerminalOutputStore {
   /** Explicit authorized recovery only: does not enumerate the sessions root. */
   restoreSession(ownerSessionId: string, ownerSessionDir: string): StoreResult<{ records: RunView[]; rejected: number }> {
     return this.guard(() => {
+      // Views re-register their owner on every snapshot. After the first scan this store is the writer of
+      // every run of the owner, so a repeat answers from memory instead of re-reading each run's metadata
+      // (and re-validating each path segment) on the event loop. Every file access still checks its path.
+      const known = this.owners.get(ownerSessionId);
+      if (known?.restored && identifier(ownerSessionId) && path.isAbsolute(ownerSessionDir) && samePath(known.dir, path.resolve(ownerSessionDir))) {
+        return { records: [...known.entries.values()].map((entry) => this.view(entry)), rejected: known.restored.rejected };
+      }
       const owner = this.bind(ownerSessionId, ownerSessionDir);
       let rejected = 0;
       let names: string[] = [];
@@ -193,6 +202,7 @@ export class TerminalOutputStore {
           this.maintain(owner, entry);
         } catch { rejected++; }
       }
+      owner.restored = { rejected };
       return { records: [...owner.entries.values()].map((entry) => this.view(entry)), rejected };
     });
   }
@@ -370,7 +380,11 @@ export class TerminalOutputStore {
   /** Metadata only. Never contains text, previews or arbitrary filesystem references. */
   listHistory(ownerSessionId: string, pagination: { offset?: number; limit?: number } = {}): StoreResult<{ records: RunView[]; nextOffset: number | null }> {
     return this.guard(() => {
-      const owner = this.owner(ownerSessionId);
+      // Listed on every view snapshot. It reads memory only, so no per-call path validation; the one file
+      // access below (legacy migration in maintain) validates its own paths.
+      if (!identifier(ownerSessionId)) fail("invalid-input");
+      const owner = this.owners.get(ownerSessionId);
+      if (!owner) fail("not-found");
       const offset = pagination.offset ?? 0;
       const limit = pagination.limit ?? 50;
       if (!integer(offset) || !integer(limit) || limit < 1 || limit > 200) fail("invalid-input");
@@ -490,7 +504,8 @@ export class TerminalOutputStore {
     if (r.expiresAt !== null) { r.expiresAt = null; changed = true; }
     // Migrate old metadata only when both original streams still exist intact.
     // Deleted output is not recreated or confused with an empty command result.
-    if (r.availability === "expired" || r.availability === "evicted") {
+    if ((r.availability === "expired" || r.availability === "evicted") && !entry.migrationTried) {
+      entry.migrationTried = true;
       try {
         for (const stream of ["stdout", "stderr"] as const) {
           this.withFile(path.join(this.runDir(owner, r), `${stream}.txt`), "read", fd => {

@@ -3,7 +3,7 @@ import { createRuntimeTimeMessage, ensureToolResultPairing } from "../core/messa
 import { ModelAPIError } from "../model/errors.js";
 import type { ModelGateway } from "../model/model-gateway.js";
 import { createTextMessage, withoutThinkingBlocks, type Message, type MessageBlock } from "../types/messages.js";
-import { estimateTextTokens } from "../core/context-metrics.js";
+import { estimateTextTokens, primeTokenCounts } from "../core/context-metrics.js";
 import { buildImageRegistry, extractRegistryFromBoundary, mergeImageRegistries, formatImageRegistryForContext, type ImageRegistry } from "../core/image-registry.js";
 import { resolveImageBlockDataLengthSync } from "../core/image-storage.js";
 
@@ -151,6 +151,9 @@ export class ModelDrivenCompactor implements Compactor {
     if (messages.length === 0) return { messages: [], changed: false, reason: "none" };
 
     options.onCompactionStart?.(reason);
+    // History selection below sums per-message tokens in synchronous loops; count those messages in worker
+    // threads first so the loops only read the cache instead of tokenizing the whole window on the event loop.
+    await primeTokenCounts([...messages, ...prepareHistoryForModelSummary(messages)].map(serializeMessage).concat(HISTORICAL_USER_NOTICE));
     try {
       const summary = await this.summarizeWithModel(messages, CHECKPOINT_COMPACT_INSTRUCTIONS, options);
       return buildCompactionResult(messages, summary, reason, true, options);

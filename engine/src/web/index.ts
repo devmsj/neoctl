@@ -26,7 +26,7 @@ import { createHash } from "node:crypto";
 import os from "node:os";
 import { messageFileAttachments, type DisplayFileAttachment } from "./file-attachments.js";
 import path from "node:path";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dockerEnabled, executionCwd } from "../execution/docker.js";
 import { executionFs } from "../execution/filesystem.js";
 import { fileURLToPath } from "node:url";
@@ -57,7 +57,8 @@ import { createLoadImageTool } from "../tools/builtins/image-loader-tool.js";
 import { createAgentTool, resumeAgentTask, type AgentToolRuntime } from "../agents/agent-tool.js";
 import { globalAgentActivityStore } from "../agents/agent-activity.js";
 import { SessionTranscriptView } from "../session/session-store.js";
-import { buildContextMetrics } from "../core/context-metrics.js";
+import { buildContextMetricsAsync, pendingContextMetrics } from "../core/context-metrics.js";
+import { prewarmTokenWorkers } from "../core/token-count-pool.js";
 import { createSubagentTools, type SubagentResumeHandler } from "../tasks/subagent-tools.js";
 import { TaskStore } from "../tasks/task-store.js";
 import type { TaskNotificationSource } from "../core/query.js";
@@ -79,7 +80,7 @@ import { openDirectory } from "../open-directory.js";
 import { validateImageInput } from "../core/image-input.js";
 import { imageContextWarning } from "../core/image-context-limit.js";
 export { validateImageBytes } from "../core/image-input.js";
-import { describeStoredImageSync, resolveImageBlockDataResultSync, resolveImageBlockDataSync } from "../core/image-storage.js";
+import { describeStoredImageSync, resolveImageBlockDataAsync, resolveImageBlockDataResultSync, resolveImageBlockDataSync } from "../core/image-storage.js";
 import { isWebPlanPayload, serializeWebPlanPayload, webPlanBodyTitle } from "./plan-payload.js";
 import { createWebRuntimeContextPayload, type WebRuntimeContextPayload } from "./runtime-context-protocol.js";
 
@@ -103,6 +104,8 @@ export interface WebRuntime {
   execProcessManager: ExecProcessManager;
   tools: ToolRegistry;
   initialMetrics: ContextMetrics;
+  /** Set while initialMetrics is a pending estimate: the counted metrics, pushed to the view when ready. */
+  initialMetricsReady?: Promise<ContextMetrics | undefined>;
   defaultReasoning?: ReasoningConfig | null;
   envPath: string;
   envNotice?: string;
@@ -555,6 +558,8 @@ function parseWebArgs(argv: string[]): WebServerOptions {
 }
 
 export async function createWebRuntime(options: CreateWebRuntimeOptions = {}): Promise<WebRuntime> {
+  // Boots in parallel with the session load below; a no-op once the resident worker runs.
+  prewarmTokenWorkers();
   const envLoad = loadDefaultDotEnvFiles({ override: true });
   loadModelCatalog();
   const settingsStore = new ModelSettingsStore();
@@ -680,8 +685,14 @@ export async function createWebRuntime(options: CreateWebRuntimeOptions = {}): P
     },
   });
   await engine.initialize();
+  // Task records are read asynchronously first; activation then binds them without synchronous file reads.
+  await taskStore.preloadSession(engine.snapshot().session?.sessionDir);
   activateSession({ engine, taskStore });
-  const initialMetrics = await engine.contextMetrics();
+  // Counting a long context takes ~100 ms even in a worker: the session opens with the window and the
+  // estimate follows (WebRepl pushes it), instead of every open waiting for the count.
+  const initialMetricsReady = engine.contextMetrics();
+  const countedMetrics = await settledWithin(initialMetricsReady, OPEN_METRICS_WAIT_MS);
+  const initialMetrics = countedMetrics ?? pendingMetricsFor(engine);
   runtime = {
     frameworkFeedback,
     engine,
@@ -694,6 +705,7 @@ export async function createWebRuntime(options: CreateWebRuntimeOptions = {}): P
     execProcessManager,
     tools,
     initialMetrics,
+    initialMetricsReady: countedMetrics ? undefined : initialMetricsReady.catch(() => undefined),
     defaultReasoning: modelConfig?.defaultReasoning,
     envPath: process.env.NEO_ENV_FILE?.trim() ? path.resolve(process.env.NEO_ENV_FILE.trim()) : envLoad.userDotEnvPath,
     envNotice: envLoad.createdUserDotEnv ? formatCreatedEnvNotice(envLoad.userDotEnvPath) : undefined,
@@ -1065,6 +1077,8 @@ function webRuntimeScopeKey(scope: WebRuntimeScope): string {
   return DEFAULT_WEB_RUNTIME_KEY;
 }
 
+type SessionDisplayPageLike = import("../session/session-store.js").SessionDisplayPage;
+
 export class WebRepl {
   replCommandsEnabled = true;
   currentSessionId(): string | undefined { return this.runtime.engine.snapshot().session?.sessionId; }
@@ -1117,7 +1131,16 @@ export class WebRepl {
   private pendingUserImageEchoIds: string[] | undefined;
   private pendingUserImageEchoMessageId: string | undefined;
   private runtimeContextRevision = 0;
-  private runtimeContextPublishQueue: Promise<void> = Promise.resolve();
+  /**
+   * Runtime context: one builder at a time; changes arriving while it builds collapse into a single rebuild
+   * (latest wins) instead of a queue of full rebuilds. The last payload is cached and sent to new viewers of the
+   * same session immediately; a newer revision follows when a rebuild is pending.
+   */
+  private runtimeContextCache?: WebRuntimeContextPayload;
+  private runtimeContextBuild?: Promise<void>;
+  private runtimeContextStale = false;
+  private runtimeContextBroadcast = false;
+  private readonly runtimeContextWaiting = new Set<WebSubscriber>();
   private readonly backgroundSessionRuns = new Map<string, WebBackgroundSessionRun>();
   private readonly suppressReattachedStreaming = new Set<QueryEngine>();
 
@@ -1210,6 +1233,21 @@ export class WebRepl {
     });
     runtime.execProcessManager.subscribeOutput((delta) => this.queueTerminalOutput(delta));
     runtime.engine.onSessionTitleChange(() => this.broadcastSync());
+    if (runtime.initialMetricsReady) this.applyDeferredMetrics(runtime.initialMetricsReady);
+  }
+
+  /** Bumped whenever the view is rebuilt for a session: a deferred count only applies to its own view. */
+  private metricsEpoch = 0;
+  /** Replaces the pending estimate the view opened with, unless newer metrics (a turn, a settings change) came first. */
+  private applyDeferredMetrics(ready: Promise<ContextMetrics | undefined>): void {
+    const engine = this.runtime.engine, epoch = this.metricsEpoch;
+    void ready.then((metrics) => {
+      if (!metrics || this.runtime.engine !== engine || this.metricsEpoch !== epoch) return;
+      if (this.runtime.initialMetricsReady) { this.runtime.initialMetrics = metrics; this.runtime.initialMetricsReady = undefined; }
+      const current = this.status.metrics;
+      if (current?.contextUsageRatio !== undefined || current?.estimatedInputTokens) return;
+      this.setStatus({ ...this.status, metrics: { ...metrics, messageCount: current?.messageCount ?? metrics.messageCount }, activityTick: this.status.activityTick + 1 });
+    }, () => undefined);
   }
 
   private rememberHistory(page: import("../session/session-store.js").SessionDisplayPage): void {
@@ -1241,13 +1279,37 @@ export class WebRepl {
     if (!this.historyPage || epoch !== this.historyPage.epoch) throw new Error("History changed; refresh session");
     const page = this.runtime.engine.getDisplayPage(before);
     if (!page || page.epoch !== epoch) throw new Error("History changed; refresh session");
+    return this.historyResult(page, before, epoch);
+  }
+
+  /** Same as history(), reading the page with async I/O so other sessions keep running meanwhile. */
+  async historyAsync(before: number, epoch: string, observeTaskId?: string): Promise<ReturnType<WebRepl["history"]>> {
+    if (observeTaskId) {
+      const observer = this.observers.get(observeTaskId);
+      if (!observer) throw new Error("History changed; refresh session");
+      return observer.repl.historyAsync(before, epoch);
+    }
+    if (!this.historyPage || epoch !== this.historyPage.epoch) throw new Error("History changed; refresh session");
+    const engine = this.runtime.engine as { getDisplayPageAsync?: (before?: number) => Promise<SessionDisplayPageLike | undefined>; getDisplayPage: (before?: number) => SessionDisplayPageLike | undefined };
+    const page = engine.getDisplayPageAsync ? await engine.getDisplayPageAsync(before) : engine.getDisplayPage(before);
+    if (!page || page.epoch !== epoch) throw new Error("History changed; refresh session");
+    return this.historyResult(page, before, epoch);
+  }
+
+  private historyResult(page: SessionDisplayPageLike, before: number, epoch: string) {
     this.rememberHistory(page);
     const lines = restoredHistoryLines(this.runtime, page).map((line, i) => ({ ...line, id: `history:${before}:${i}` }));
     return { sessionId: this.currentSessionId(), lines, before: page.before, hasMore: page.hasMore, epoch };
   }
 
-  subscribe(res: ServerResponse, clientInfo?: WebClientInfoPayload, observeTaskId?: string): void {
-    const observer = observeTaskId ? this.observerFor(observeTaskId) : undefined;
+  async subscribe(res: ServerResponse, clientInfo?: WebClientInfoPayload, observeTaskId?: string): Promise<void> {
+    // Building a subagent view reads its transcript: done with async I/O so other sessions keep running.
+    const observer = observeTaskId ? await this.observerForAsync(observeTaskId) : undefined;
+    if (res.destroyed || res.writableEnded) {
+      // The viewer left while the view was being prepared: do not keep an observer nobody watches.
+      if (observer && !observer.repl.subscribers.size && this.observers.get(observer.taskId) === observer) this.releaseObserver(observer, undefined);
+      return;
+    }
     const subscriber: WebSubscriber = { response: res, blocked: false, needsSync: false, needsRuntimeContext: false, observer };
     this.subscribers.add(subscriber);
     observer?.repl.subscribers.add(subscriber);
@@ -1310,10 +1372,23 @@ export class WebRepl {
     return task?.agentId ? { ownerId: task.agentId, sessionDir: path.join(session.sessionDir, "subagents", task.agentId) } : undefined;
   }
 
-  /** A second WebRepl renders the child: history from its own transcript (read-only), live lines from its events. */
-  private observerFor(taskId: string): AgentObserver | undefined {
+  /**
+   * A second WebRepl renders the child: history from its own transcript (read-only), live lines from its events.
+   * Everything it reads up front (first page, latest-run timings, last compaction) uses async I/O; the context
+   * estimate is counted in worker threads and pushed when ready, so switching to a subagent never blocks the process.
+   */
+  private observerForAsync(taskId: string): Promise<AgentObserver | undefined> {
     const existing = this.observers.get(taskId);
-    if (existing) return existing;
+    if (existing) return Promise.resolve(existing);
+    const pending = this.pendingObservers.get(taskId);
+    if (pending) return pending;
+    const created = this.createObserver(taskId).finally(() => this.pendingObservers.delete(taskId));
+    this.pendingObservers.set(taskId, created);
+    return created;
+  }
+  private readonly pendingObservers = new Map<string, Promise<AgentObserver | undefined>>();
+
+  private async createObserver(taskId: string): Promise<AgentObserver | undefined> {
     const main = this.runtime;
     const task = this.agentTask(taskId);
     const session = main.engine.snapshot().session;
@@ -1322,11 +1397,26 @@ export class WebRepl {
     const activityStore = main.agentRuntime?.agentActivityStore ?? globalAgentActivityStore;
     const running = () => { const current = this.agentTask(taskId); return !!current && !main.taskStore.isTerminal(current); };
     const execution = task.executionOptions ?? {};
-    // The child's own timing events (whole current run) when this process ran it; otherwise its transcript.
+    // The child's current context: in memory while this process runs the agent, otherwise read back to its last compaction.
+    const metricsInput = { model: execution.model, contextWindowTokensOverride: execution.contextWindowTokensOverride, systemPrompt: "", tools: [] };
+    const metricsReady = (async () => buildContextMetricsAsync({ ...metricsInput, messages: task.messages?.length ? task.messages : await view.messagesSinceLastCompactAsync() }))()
+      .catch(() => undefined);
+    const [firstPage, storedTimings] = await Promise.all([
+      view.getDisplayPageAsync().catch(() => undefined),
+      view.getLatestRunTimingsAsync(running()).catch(() => [] as TimingRecord[]),
+      view.getLastCompactOffsetAsync().catch(() => -1),
+    ]);
+    // Switched session or another request created it meanwhile.
+    if (this.runtime !== main || main.engine.snapshot().session?.sessionDir !== session.sessionDir) return undefined;
+    const raced = this.observers.get(taskId);
+    if (raced) return raced;
+    let preloadedPage = firstPage;
+    // The child's own timing events (whole current run) when this process ran it; otherwise its transcript, read once:
+    // a run that is not live in this process has finished, so its records no longer change.
     // Running records are re-timed from their wall-clock start so the client clock never jumps back.
     const timings = () => {
       const live = activityStore.liveState(task.agentId)?.timings;
-      return (live?.size ? [...live.values()] : view.getLatestRunTimings(running())).map(record => record.status === "running" && record.startedAt
+      return (live?.size ? [...live.values()] : storedTimings).map(record => record.status === "running" && record.startedAt
         ? { ...record, elapsedMs: Math.max(record.elapsedMs ?? 0, Date.now() - Date.parse(record.startedAt)) } : { ...record });
     };
     const engine = {
@@ -1335,7 +1425,13 @@ export class WebRepl {
         return { ...snapshot, messages: this.agentTask(taskId)?.messages.length ?? 0, session: snapshot.session && { ...snapshot.session, sessionDir: view.sessionDir } };
       },
       redactDisplayValue: <T,>(value: T): T => main.engine.redactDisplayValue(value),
-      getDisplayPage: (before?: number, limit?: number) => view.getDisplayPage(before, limit),
+      getDisplayPage: (before?: number, limit?: number) => {
+        // The first page was read asynchronously above; use it once for the initial view.
+        if (before === undefined && limit === undefined && preloadedPage) { const page = preloadedPage; preloadedPage = undefined; return page; }
+        return view.getDisplayPage(before, limit);
+      },
+      getDisplayPageAsync: (before?: number, limit?: number) => view.getDisplayPageAsync(before, limit),
+      findDisplayMessageAsync: (predicate: (message: Message) => boolean) => view.findDisplayMessageAsync(predicate),
       getDisplayEntries: () => view.getDisplayEntries(),
       getLastCompactOffset: () => view.getLastCompactOffset(),
       getStatusTimingRecords: timings,
@@ -1349,14 +1445,13 @@ export class WebRepl {
       getDemoMode: () => undefined,
       getDisplayCount: () => 0,
     };
-    let initialMetrics = main.initialMetrics;
-    try {
-      // The live context is in memory while this process runs the agent; otherwise read it from the child transcript.
-      const contextMessages = task.messages?.length ? task.messages : messagesSinceLastCompact(view);
-      initialMetrics = buildContextMetrics({ model: execution.model, contextWindowTokensOverride: execution.contextWindowTokensOverride, messages: contextMessages, systemPrompt: "", tools: [] });
-    } catch { /* keep the owner metrics shape */ }
+    // Counted already (small contexts) or still counting: then the view opens with the window only and the
+    // estimate follows; real usage of a finished run is shown meanwhile.
+    const placeholder = pendingContextMetrics({ model: execution.model, contextWindowTokensOverride: execution.contextWindowTokensOverride, messageCount: task.messages?.length ?? 0 });
+    const counted = await Promise.race([metricsReady, new Promise<undefined>((resolve) => setImmediate(() => resolve(undefined)))]);
+    const initialMetrics = counted ?? placeholder;
     const runtime = {
-      ...main, engine, initialMetrics, envNotice: undefined, usage: new SessionUsageTracker(),
+      ...main, engine, initialMetrics, initialMetricsReady: undefined, envNotice: undefined, usage: new SessionUsageTracker(),
       taskStore: { subscribe: () => () => undefined, isTerminal: (value: Parameters<typeof main.taskStore.isTerminal>[0]) => main.taskStore.isTerminal(value), list: () => [] },
       execProcessManager: { subscribe: () => () => undefined, subscribeOutput: () => () => undefined, list: () => [], isBackgroundRunning: () => false },
     } as unknown as WebRuntime;
@@ -1376,6 +1471,12 @@ export class WebRepl {
     const observer: AgentObserver = { taskId, agentId: task.agentId, repl };
     repl.snapshot = (includeCatalog = false) => this.observedSnapshot(observer, this.snapshot(includeCatalog));
     this.observers.set(taskId, observer);
+    if (!counted) void metricsReady.then((metrics) => {
+      // Only replace the placeholder: live metrics from the running agent take precedence.
+      if (!metrics || this.observers.get(taskId) !== observer || repl.status.metrics?.contextUsageRatio !== undefined || repl.status.metrics?.estimatedInputTokens) return;
+      repl.status = { ...repl.status, metrics: { ...metrics, messageCount: repl.status.metrics?.messageCount ?? metrics.messageCount }, activityTick: repl.status.activityTick + 1 };
+      repl.broadcastSync();
+    });
     this.stopAgentEvents ??= activityStore.onEvent((agentId, event) => {
       for (const candidate of this.observers.values()) if (candidate.agentId === agentId) this.feedObserver(candidate, event);
     });
@@ -1419,8 +1520,8 @@ export class WebRepl {
     };
   }
 
-  private releaseObserver(observer: AgentObserver, subscriber: WebSubscriber): void {
-    observer.repl.subscribers.delete(subscriber);
+  private releaseObserver(observer: AgentObserver, subscriber: WebSubscriber | undefined): void {
+    if (subscriber) observer.repl.subscribers.delete(subscriber);
     if (observer.repl.subscribers.size || this.observers.get(observer.taskId) !== observer) return;
     this.observers.delete(observer.taskId);
     observer.repl.discardPendingDeltaOperations();
@@ -1530,8 +1631,16 @@ export class WebRepl {
     };
   }
 
+  /**
+   * Always current (clients re-fetch after changes that are not pushed, e.g. workspace scope), built by the same
+   * coalescing builder: concurrent requests share one build, and the result refreshes the cache new viewers get.
+   */
   async runtimeContext(): Promise<WebRuntimeContextPayload> {
-    return this.buildRuntimeContext(this.runtimeContextRevision);
+    this.runtimeContextStale = true;
+    this.requestRuntimeContextBuild();
+    await this.runtimeContextIdle();
+    // A failed build leaves no payload for this session: build once more here so the error reaches the caller.
+    return this.currentRuntimeContext() ?? this.buildRuntimeContext(this.runtimeContextRevision);
   }
 
   sessionPlugins() {
@@ -1834,6 +1943,7 @@ export class WebRepl {
       await this.detachRunningForeground("session switch");
       this.runtime.engine = this.runtime.engine.forkForSession(sessionId, true);
       await this.runtime.engine.initialize();
+      await this.runtime.taskStore.preloadSession?.(this.runtime.engine.snapshot().session?.sessionDir);
       activateSession(this.runtime);
       const snapshot = this.runtime.engine.snapshot().session;
       if (!snapshot) throw new Error("session transcripts are disabled");
@@ -1867,9 +1977,12 @@ export class WebRepl {
 
   private async refreshSessionView(publish = true): Promise<void> {
     this.disposeObservers();
-    const metrics = await this.runtime.engine.contextMetrics();
+    const ready = this.runtime.engine.contextMetrics();
+    const counted = await settledWithin(ready, OPEN_METRICS_WAIT_MS);
+    this.metricsEpoch++;
     this.runtime.usage.reset();
-    this.status = initialStatus(this.runtime, metrics);
+    this.status = initialStatus(this.runtime, counted ?? pendingMetricsFor(this.runtime.engine));
+    if (!counted) this.applyDeferredMetrics(ready.catch(() => undefined));
     const lineId = { current: 0 };
     this.previousTurnToolId = undefined;
     this.lines = this.initialHistory(this.runtime, lineId);
@@ -1898,7 +2011,7 @@ export class WebRepl {
     try {
       if (active) {
         // Retire the writer before removing files; an uninitialized fork owns no directory.
-        await this.runtimeContextPublishQueue;
+        await this.runtimeContextIdle();
         await previous.settleSessionWrites();
         await this.demoMessageQueues.get(previous);
         this.queuedInput = undefined; this.queuedAttachments = undefined;
@@ -2022,6 +2135,59 @@ export class WebRepl {
       if (block) return imagePayloadForBlock(block);
     }
     return undefined;
+  }
+
+  /** Newest displayed message matching `predicate`: async reverse scan when available (stops at the first match). */
+  private async findDisplayMessage(predicate: (message: Message) => boolean): Promise<Message | undefined> {
+    const engine = this.runtime.engine as { findDisplayMessageAsync?: (predicate: (message: Message) => boolean) => Promise<Message | undefined>; getDisplayEntries: () => SessionDisplayPageLike["entries"] };
+    if (engine.findDisplayMessageAsync) return engine.findDisplayMessageAsync(predicate);
+    const entries = engine.getDisplayEntries();
+    for (let index = entries.length - 1; index >= 0; index--) {
+      const entry = entries[index]!;
+      if (entry.type === "message" && predicate(entry.message)) return entry.message;
+    }
+    return undefined;
+  }
+
+  async fileAttachmentAsync(messageId: string, index: number): Promise<DisplayFileAttachment | undefined> {
+    const cached = this.historyMessages.get(messageId);
+    if (cached) return messageFileAttachments(cached)[index];
+    for (const observer of this.observers.values()) {
+      const found = await observer.repl.fileAttachmentAsync(messageId, index);
+      if (found) return found;
+    }
+    const message = await this.findDisplayMessage(candidate => candidate.id === messageId);
+    return message ? messageFileAttachments(message)[index] : undefined;
+  }
+
+  async imagePayloadAsync(messageId: string, blockIndex: number): Promise<{ body: Buffer; mimeType: string } | undefined> {
+    if (!messageId || !Number.isInteger(blockIndex) || blockIndex < 0) return undefined;
+    const cached = this.historyMessages.get(messageId)?.blocks[blockIndex];
+    if (cached?.type === "image") return imagePayloadForBlockAsync(cached);
+    for (const observer of this.observers.values()) {
+      const found = await observer.repl.imagePayloadAsync(messageId, blockIndex);
+      if (found) return found;
+    }
+    const message = await this.findDisplayMessage(candidate => candidate.id === messageId);
+    const block = message?.blocks[blockIndex];
+    return block?.type === "image" ? imagePayloadForBlockAsync(block) : undefined;
+  }
+
+  async imagePayloadByIdAsync(imageId: string): Promise<{ body: Buffer; mimeType: string } | undefined> {
+    if (!imageId) return undefined;
+    const isImage = (candidate: MessageBlock): candidate is Extract<MessageBlock, { type: "image" }> => candidate.type === "image" && candidate.imageId === imageId;
+    const registered = this.runtime.engine.getRegisteredImageBlock?.(imageId);
+    if (registered) return imagePayloadForBlockAsync(registered);
+    for (const message of this.historyMessages.values()) {
+      const block = message.blocks.find(isImage);
+      if (block) return imagePayloadForBlockAsync(block);
+    }
+    for (const observer of this.observers.values()) {
+      const found = await observer.repl.imagePayloadByIdAsync(imageId);
+      if (found) return found;
+    }
+    const block = (await this.findDisplayMessage(candidate => candidate.blocks.some(isImage)))?.blocks.find(isImage);
+    return block ? imagePayloadForBlockAsync(block) : undefined;
   }
 
   private async refreshSessionSettingMetrics(engine: QueryEngine): Promise<void> {
@@ -3086,7 +3252,8 @@ export class WebRepl {
       let attachedDisplay = false;
       for await (const event of stream) {
         if (!attachedDisplay && attachments.length && !continuationOnly && this.runtime.engine === engine) {
-          const stored = [...(engine.getDisplayPage?.()?.entries ?? engine.getDisplayEntries())].reverse().find(entry => entry.type === "message" && entry.message.role === "user" && !entry.message.isMeta);
+          const storedMessage = await engine.findDisplayMessageAsync(message => message.role === "user" && !message.isMeta);
+          const stored = storedMessage ? { type: "message" as const, message: storedMessage } : undefined;
           const optimistic = this.lines.find(line => line.messageId === optimisticMessageId);
           if (stored?.type === "message" && optimistic) {
             this.replaceLine(optimistic.id, { messageId: stored.message.id, files: messageFileAttachments(stored.message) });
@@ -3220,22 +3387,66 @@ export class WebRepl {
     });
   }
 
+  /**
+   * targets: these viewers need the current context (cached copy now, or the next build).
+   * No targets: the context changed; every viewer receives the next build.
+   */
   private publishRuntimeContext(targets?: WebSubscriber[]): void {
     if (this.deletingSession) return;
-    this.runtimeContextPublishQueue = this.runtimeContextPublishQueue.then(async () => {
-      const revision = ++this.runtimeContextRevision;
-      const payload = await this.buildRuntimeContext(revision);
-      const subscribers = targets ?? [...this.subscribers];
-      for (const subscriber of subscribers) {
-        if (!subscriber.response.destroyed && this.subscribers.has(subscriber)) this.send(subscriber, "runtime.context", payload);
+    if (targets) {
+      const cached = this.currentRuntimeContext();
+      for (const subscriber of targets) {
+        if (cached) this.sendRuntimeContext(subscriber, "runtime.context", cached);
+        else this.runtimeContextWaiting.add(subscriber);
       }
-    }).catch((error) => {
-      const payload = { protocolVersion: 1, message: error instanceof Error ? error.message : String(error) };
-      const subscribers = targets ?? [...this.subscribers];
-      for (const subscriber of subscribers) {
-        if (!subscriber.response.destroyed && this.subscribers.has(subscriber)) this.send(subscriber, "runtime.context.error", payload);
+      if (!cached) { this.runtimeContextStale = true; this.requestRuntimeContextBuild(); }
+      return;
+    }
+    this.runtimeContextStale = true;
+    this.runtimeContextBroadcast = true;
+    this.requestRuntimeContextBuild();
+  }
+
+  /** The cached payload, only if it belongs to the session shown now. */
+  private currentRuntimeContext(): WebRuntimeContextPayload | undefined {
+    const cached = this.runtimeContextCache;
+    return cached && cached.sessionId === this.runtime.engine.snapshot().session?.sessionId ? cached : undefined;
+  }
+
+  private requestRuntimeContextBuild(): void {
+    if (this.runtimeContextBuild) return; // the running builder loops while anything is still stale
+    this.runtimeContextBuild = (async () => {
+      while (this.runtimeContextStale && !this.deletingSession) {
+        this.runtimeContextStale = false;
+        const broadcast = this.runtimeContextBroadcast;
+        this.runtimeContextBroadcast = false;
+        const waiting = [...this.runtimeContextWaiting];
+        this.runtimeContextWaiting.clear();
+        // Broadcast recipients are taken when the build finishes: a viewer that joined meanwhile was served the
+        // previous cached copy and must still receive this newer one.
+        const recipients = () => broadcast ? [...new Set([...this.subscribers, ...waiting])] : waiting;
+        try {
+          const payload = await this.buildRuntimeContext(++this.runtimeContextRevision);
+          this.runtimeContextCache = payload;
+          for (const subscriber of recipients()) this.sendRuntimeContext(subscriber, "runtime.context", payload);
+        } catch (error) {
+          const payload = { protocolVersion: 1, message: error instanceof Error ? error.message : String(error) };
+          for (const subscriber of recipients()) this.sendRuntimeContext(subscriber, "runtime.context.error", payload);
+        }
       }
+    })().finally(() => {
+      this.runtimeContextBuild = undefined;
+      // A change requested after the loop's last check starts the next build.
+      if (this.runtimeContextStale && !this.deletingSession) this.requestRuntimeContextBuild();
     });
+  }
+
+  private async runtimeContextIdle(): Promise<void> {
+    while (this.runtimeContextBuild) await this.runtimeContextBuild;
+  }
+
+  private sendRuntimeContext(subscriber: WebSubscriber, event: "runtime.context" | "runtime.context.error", payload: unknown): void {
+    if (!subscriber.response.destroyed && this.subscribers.has(subscriber)) this.send(subscriber, event, payload);
   }
 
   private broadcastDelta(operation: WebLineOperation): void {
@@ -3421,7 +3632,7 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
       res.setHeader("Cache-Control", "no-store");
       try {
         if (url.searchParams.get("sessionId") !== repl.currentSessionId() || !url.searchParams.has("before")) throw new Error("History session changed; refresh session");
-        return sendJson(res, repl.history(Number(url.searchParams.get("before")), url.searchParams.get("epoch") ?? "", observeTaskId));
+        return sendJson(res, await repl.historyAsync(Number(url.searchParams.get("before")), url.searchParams.get("epoch") ?? "", observeTaskId));
       }
       catch (error) { return sendJson(res, { error: error instanceof Error ? error.message : String(error) }, 409); }
     }
@@ -3493,7 +3704,7 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     }
     const fileMatch = /^\/api\/message-files\/([^/]+)\/(\d+)$/u.exec(url.pathname);
     if ((req.method === "GET" || req.method === "HEAD") && fileMatch) {
-      const file = repl.fileAttachment(decodeURIComponent(fileMatch[1]!), Number(fileMatch[2]));
+      const file = await repl.fileAttachmentAsync(decodeURIComponent(fileMatch[1]!), Number(fileMatch[2]));
       if (!file) return sendJson(res, { error: "attachment not found" }, 404);
       try {
         const stat = await executionFs.stat(file.absolutePath);
@@ -3516,12 +3727,12 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     }
     const imageIdMatch = /^\/api\/images\/by-id\/([^/]+)$/u.exec(url.pathname);
     if ((req.method === "GET" || req.method === "HEAD") && imageIdMatch) {
-      const payload = repl.imagePayloadById(decodeURIComponent(imageIdMatch[1]));
+      const payload = await repl.imagePayloadByIdAsync(decodeURIComponent(imageIdMatch[1]));
       return payload ? sendImage(res, payload, req) : sendJson(res, { error: "image not found" }, 404);
     }
     const imageMatch = /^\/api\/images\/([^/]+)\/(\d+)$/u.exec(url.pathname);
     if ((req.method === "GET" || req.method === "HEAD") && imageMatch) {
-      const payload = repl.imagePayload(decodeURIComponent(imageMatch[1]), Number(imageMatch[2]));
+      const payload = await repl.imagePayloadAsync(decodeURIComponent(imageMatch[1]), Number(imageMatch[2]));
       return payload ? sendImage(res, payload, req) : sendJson(res, { error: "image not found" }, 404);
     }
     if (req.method === "GET" && url.pathname === "/api/app-prompt") return sendJson(res, repl.appPrompt());
@@ -3616,8 +3827,15 @@ function sendJson(res: ServerResponse, value: unknown, status = 200): void {
   res.end(JSON.stringify(value));
 }
 
+async function imagePayloadForBlockAsync(block: Extract<MessageBlock, { type: "image" }>): Promise<{ body: Buffer; mimeType: string } | undefined> {
+  return imagePayloadFromData(block, (await resolveImageBlockDataAsync(block))?.trim());
+}
+
 function imagePayloadForBlock(block: Extract<MessageBlock, { type: "image" }>): { body: Buffer; mimeType: string } | undefined {
-  const resolved = resolveImageBlockDataSync(block)?.trim();
+  return imagePayloadFromData(block, resolveImageBlockDataSync(block)?.trim());
+}
+
+function imagePayloadFromData(block: Extract<MessageBlock, { type: "image" }>, resolved: string | undefined): { body: Buffer; mimeType: string } | undefined {
   if (!resolved) return undefined;
   const dataUrl = /^data:([^;,]+);base64,([\s\S]*)$/iu.exec(resolved);
   const mimeType = (dataUrl?.[1] ?? block.mimeType).toLowerCase();
@@ -3780,6 +3998,21 @@ function restoredHistoryLines(runtime: Pick<WebRuntime, "engine">, page?: import
     if (line.activity && !line.titleStatus) line.activity = { ...line.activity, phase: "interrupted" };
   }
   return lines;
+}
+
+/** How long opening a session waits for its context count before showing the pending estimate. */
+const OPEN_METRICS_WAIT_MS = 25;
+
+/** The promise's value if it settles within `ms`, else undefined (a rejection propagates). */
+function settledWithin<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([promise, new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), ms); })])
+    .finally(() => clearTimeout(timer));
+}
+
+function pendingMetricsFor(engine: Pick<QueryEngine, "snapshot">): ContextMetrics {
+  const snapshot = engine.snapshot();
+  return pendingContextMetrics({ model: snapshot.model, contextWindowTokensOverride: snapshot.contextWindowTokensOverride, messageCount: snapshot.messages });
 }
 
 function initialStatus(runtime: WebRuntime, metrics = runtime.initialMetrics): UiStatus {
@@ -4161,14 +4394,22 @@ function envEntriesForLoginPayload(payload: LoginFormPayload): Record<string, st
   return entries;
 }
 
+/** Parsed .env per file version: every view snapshot builds the login form from it. */
+const parsedEnvFiles = new Map<string, { stamp: string; env: Record<string, string> }>();
 function parseEnvFileSafe(envPath: string): Record<string, string> {
-  if (!existsSync(envPath)) return {};
+  let stat;
+  try { stat = statSync(envPath, { throwIfNoEntry: false }); } catch { stat = undefined; }
+  if (!stat) { parsedEnvFiles.delete(envPath); return {}; }
+  const stamp = [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
+  const cached = parsedEnvFiles.get(envPath);
+  if (cached?.stamp === stamp) return { ...cached.env };
   const env: Record<string, string> = {};
   for (const line of readFileSync(envPath, "utf8").split(/\r?\n/)) {
     const parsed = parseEnvLine(line);
     if (parsed) env[parsed.key] = stripEnvQuotes(parsed.value.trim());
   }
-  return env;
+  parsedEnvFiles.set(envPath, { stamp, env });
+  return { ...env };
 }
 
 function stripEnvQuotes(value: string): string {
@@ -4380,13 +4621,6 @@ function imageLineForBlock(role: Message["role"], block: Extract<MessageBlock, {
       blockIndex,
     },
   };
-}
-
-/** Messages after the transcript's last compaction: the child's current context, for an estimate only. */
-function messagesSinceLastCompact(view: SessionTranscriptView): Message[] {
-  const entries = view.getDisplayEntries();
-  const start = entries.map((entry) => entry.type).lastIndexOf("compact") + 1;
-  return entries.slice(start).flatMap((entry) => entry.type === "message" ? [entry.message] : []);
 }
 
 function assistantText(message: Message): string | undefined {

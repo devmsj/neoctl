@@ -1,4 +1,4 @@
-import { estimateTextTokens } from "../core/context-metrics.js";
+import { estimatePartsTokens, estimatePartsTokensAsync } from "../core/context-metrics.js";
 import { resolveImageBlockDataLengthSync } from "../core/image-storage.js";
 import { jsonBody } from "./json-body.js";
 import { PayloadRefs, withPayloadRefs } from "../core/image-payload-refs.js";
@@ -68,23 +68,36 @@ export class AnthropicAdapter implements ProviderAdapter {
   /** One fixed compromise for every model using this protocol. */
   estimateInputTokens(request: ModelRequest): number | undefined {
     try {
-      // Images are counted at a fixed cost, so their payloads are never read or decoded here.
-      const body = buildAnthropicRequest(request, this.options, { imagePayloads: false });
-      const parts: string[] = [];
-      let imageTokens = 0;
-      const collect = (block: Record<string, unknown>) => {
-        if (block.type === "image") imageTokens += 1600; // Coarse fallback; the counting endpoint handles actual image cost.
-        else if (block.type === "thinking") parts.push(String(block.thinking ?? ""));
-        else if (block.type === "text") parts.push(String(block.text ?? ""));
-        else if (block.type === "tool_use") parts.push(JSON.stringify(block.input));
-        else if (block.type === "tool_result") parts.push(typeof block.content === "string" ? block.content : JSON.stringify(block.content));
-      };
-      for (const block of (body.system ?? []) as Record<string, unknown>[]) collect(block);
-      for (const tool of (body.tools ?? []) as Record<string, unknown>[]) parts.push(String(tool.name), String(tool.description ?? ""), JSON.stringify(tool.input_schema));
-      const messages = body.messages as { content: Record<string, unknown>[] }[];
-      for (const message of messages) for (const block of message.content) collect(block);
-      return Math.ceil(1.2 * estimateTextTokens(parts.join("\n")) + 3 * messages.length + (request.tools.length ? 400 : 0) + 8 + imageTokens);
+      const estimate = this.estimateParts(request);
+      return estimate.finish(estimatePartsTokens(estimate.parts));
     } catch { return undefined; }
+  }
+
+  /** Same estimate; the parts are tokenized in worker threads (each part is cached, so unchanged history is free). */
+  async estimateInputTokensAsync(request: ModelRequest): Promise<number | undefined> {
+    try {
+      const estimate = this.estimateParts(request);
+      return estimate.finish(await estimatePartsTokensAsync(estimate.parts));
+    } catch { return undefined; }
+  }
+
+  private estimateParts(request: ModelRequest): { parts: string[]; finish: (textTokens: number) => number } {
+    // Images are counted at a fixed cost, so their payloads are never read or decoded here.
+    const body = buildAnthropicRequest(request, this.options, { imagePayloads: false });
+    const parts: string[] = [];
+    let imageTokens = 0;
+    const collect = (block: Record<string, unknown>) => {
+      if (block.type === "image") imageTokens += 1600; // Coarse fallback; the counting endpoint handles actual image cost.
+      else if (block.type === "thinking") parts.push(String(block.thinking ?? ""));
+      else if (block.type === "text") parts.push(String(block.text ?? ""));
+      else if (block.type === "tool_use") parts.push(JSON.stringify(block.input));
+      else if (block.type === "tool_result") parts.push(typeof block.content === "string" ? block.content : JSON.stringify(block.content));
+    };
+    for (const block of (body.system ?? []) as Record<string, unknown>[]) collect(block);
+    for (const tool of (body.tools ?? []) as Record<string, unknown>[]) parts.push(String(tool.name), String(tool.description ?? ""), JSON.stringify(tool.input_schema));
+    const messages = body.messages as { content: Record<string, unknown>[] }[];
+    for (const message of messages) for (const block of message.content) collect(block);
+    return { parts, finish: (textTokens) => Math.ceil(1.2 * textTokens + 3 * messages.length + (request.tools.length ? 400 : 0) + 8 + imageTokens) };
   }
 
   /** Optional optimization: a counting failure must never fail a conversation. */

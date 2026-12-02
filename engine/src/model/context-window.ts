@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isReasoningEffort, type ReasoningEffort } from "./model-gateway.js";
@@ -131,13 +131,20 @@ export function loadModelCatalog(): ModelCatalog {
     });
     initializedFiles.add(file);
   }
-  // Read the small file on access: other CLI/Web processes observe saves immediately.
-  const raw = readFileSync(file, "utf8");
-  if (cachedSource !== file + raw) { const parsed = JSON.parse(raw) as ModelCatalog; validateModelCatalog(parsed); cachedCatalog = parsed; cachedSource = file + raw; }
+  // Checked on access: other CLI/Web processes observe saves immediately. Saves replace the file atomically
+  // (new inode and mtime), so an unchanged stamp skips re-reading it on every lookup of a turn or snapshot.
+  const stat = statSync(file);
+  const stamp = [file, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
+  if (cachedStamp !== stamp) {
+    const raw = readFileSync(file, "utf8");
+    if (cachedSource !== file + raw) { const parsed = JSON.parse(raw) as ModelCatalog; validateModelCatalog(parsed); cachedCatalog = parsed; cachedSource = file + raw; }
+    cachedStamp = stamp;
+  }
   return cachedCatalog!;
 }
 const initializedFiles = new Set<string>();
 let cachedSource = "";
+let cachedStamp = "";
 export function validateModelCatalog(catalog: ModelCatalog): void {
   if (!catalog || !Array.isArray(catalog.models)) throw new Error("模型元数据格式无效。");
   for (const key of ["excludedModelIds", "removedModelIds", "appliedMigrations"] as const) if (catalog[key] !== undefined && (!Array.isArray(catalog[key]) || catalog[key]!.some(id => typeof id !== "string" || !id.trim()))) throw new Error("模型删除记录无效。");
@@ -191,7 +198,7 @@ function commitCatalog(file: string, catalog: ModelCatalog): ModelCatalog {
   validateModelCatalog(catalog);
   catalog.models.sort((a, b) => a.id.localeCompare(b.id, "en", { numeric: true }));
   catalog.revision = randomUUID();
-  atomicJson(file, catalog); cachedSource = "";
+  atomicJson(file, catalog); cachedSource = ""; cachedStamp = "";
   return catalog;
 }
 export function saveModelMetadata(entry: ModelMetadata, original?: ModelMetadata, revision?: string): ModelCatalog {

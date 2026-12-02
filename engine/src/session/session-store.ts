@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { recordUserArchiveAppend } from "./user-message-archive.js";
-import { transcriptLines, reverseTranscriptLines, readResumeCache, writeResumeCache, transcriptStamp } from "./transcript-reader.js";
+import { transcriptLines, reverseTranscriptLines, reverseTranscriptLinesAsync, readResumeCache, writeResumeCache, writeResumeCacheText, transcriptStamp, type TranscriptLine } from "./transcript-reader.js";
 import { readTranscriptSummary, forgetTranscriptSummary } from "./session-summary.js";
 import { isExecutionState, type ExecutionState } from "../core/execution-state.js";
 import { isTimingRecord, restoredTiming, type TimingRecord } from "../core/query-timing.js";
@@ -161,7 +161,16 @@ export class SessionStore {
   private windowId: string;
 
   private readonly timings = new Map<string, TimingRecord>();
-  private latestRunTimings?: { key: string; records: TimingRecord[] };
+  /**
+   * Raw timing records of the latest run (file order), maintained on every append by this writer. Valid while the
+   * transcript size equals `size`; any other writer's append makes the next read rescan, as before.
+   */
+  private timingLog?: { size: number; displayStart: number; records: TimingRecord[] };
+  /** First history page read asynchronously on open; served once while nothing has been appended since. */
+  private firstPage?: { size: number; page: SessionDisplayPage };
+  /** fsync runs off the event loop after the synchronous append; appends during a sync are covered by one more. */
+  private durableSync?: Promise<void>;
+  private durableDirty = false;
 
   private constructor(options: SessionStoreOptions, sessionId: string, loaded: LoadedTranscript) {
     this.agentId = options.agentId;
@@ -222,10 +231,38 @@ export class SessionStore {
     store.cacheInvalid = options.resume ? loaded.sourceStamp !== (transcriptStat && transcriptStamp(transcriptStat)) : !!transcriptStat?.size;
     store.updatedAt = transcriptStat?.mtime.toISOString();
     store.createdAt = (transcriptStat ?? await fsp.stat(sessionDir)).birthtime.toISOString();
+    if (options.resume && options.lazyDisplay && transcriptStat?.size) {
+      // Read here with async I/O: the first page and the status timings are needed right after open, and the
+      // synchronous readers would otherwise block every other session while a large transcript is scanned.
+      const size = transcriptStat.size, displayStart = store.displayStart;
+      const [page, timings] = await Promise.all([
+        readDisplayPageAsync(transcriptPath, options.agentId, displayStart),
+        readLatestRunTimingsAsync(transcriptPath, options.agentId, displayStart, size, false),
+      ]);
+      store.firstPage = { size, page };
+      store.timingLog = { size, displayStart, records: timings };
+    } else if (!transcriptStat?.size) {
+      store.timingLog = { size: 0, displayStart: store.displayStart, records: [] };
+    }
     return store;
   }
 
+  /** Concurrent list requests (several tabs, list + quick switcher) share one directory scan; each gets its own copy. */
   static async list(options: SessionListOptions = {}): Promise<SessionSummary[]> {
+    const key = JSON.stringify([resolveSessionRoot(options), options.agentId ?? null, options.limit ?? null]);
+    // Joining is only safe if nothing was written since that scan started: otherwise it could miss the write.
+    let pending = inflightLists.get(key);
+    if (!pending || pending.generation !== transcriptWrites) {
+      const scan = SessionStore.scanList(options);
+      const entry = { generation: transcriptWrites, promise: scan };
+      inflightLists.set(key, entry);
+      void scan.finally(() => { if (inflightLists.get(key) === entry) inflightLists.delete(key); }).catch(() => undefined);
+      pending = entry;
+    }
+    return (await pending.promise).map((summary) => ({ ...summary }));
+  }
+
+  private static async scanList(options: SessionListOptions): Promise<SessionSummary[]> {
     const root = resolveSessionRoot(options);
     checkSessionDirectory(root);
     const entries = await fsp.readdir(root, { withFileTypes: true }).catch(() => []);
@@ -275,7 +312,10 @@ export class SessionStore {
     const stat = await fsp.stat(sessionDir).catch(() => undefined);
     if (!stat) return false;
     if (!stat.isDirectory()) throw new Error(`session path is not a directory: ${sessionDir}`);
-    await fsp.rm(sessionDir, { recursive: true, force: true });
+    // maxRetries: a writer's background fsync can hold the transcript for a few milliseconds (EBUSY on Windows).
+    transcriptWrites++;
+    await fsp.rm(sessionDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+    transcriptWrites++;
     forgetTranscriptSummary(path.join(sessionDir, "transcript.jsonl"));
     return true;
   }
@@ -305,7 +345,50 @@ export class SessionStore {
   /** Pages end at message boundaries. Tool result/use pairs are kept together across a page edge. */
   getDisplayPage(before?: number, limit = 100, maxBytes = 512 * 1024): SessionDisplayPage {
     checkSessionPaths(this.sessionDir);
+    const preloaded = this.takeFirstPage(before, limit, maxBytes);
+    if (preloaded) return preloaded;
     return readDisplayPage(this.transcriptPath, this.agentId, this.displayStart, before, limit, maxBytes);
+  }
+
+  /** Same page with async I/O: preferred by request handlers so other sessions keep running while it is read. */
+  async getDisplayPageAsync(before?: number, limit = 100, maxBytes = 512 * 1024): Promise<SessionDisplayPage> {
+    await checkSessionPathsAsync(this.sessionDir);
+    const preloaded = this.takeFirstPage(before, limit, maxBytes);
+    if (preloaded) return preloaded;
+    return readDisplayPageAsync(this.transcriptPath, this.agentId, this.displayStart, before, limit, maxBytes);
+  }
+
+  private takeFirstPage(before: number | undefined, limit: number, maxBytes: number): SessionDisplayPage | undefined {
+    const cached = this.firstPage;
+    this.firstPage = undefined;
+    if (!cached || before !== undefined || limit !== 100 || maxBytes !== 512 * 1024) return undefined;
+    let size: number | undefined;
+    try { size = fs.statSync(this.transcriptPath).size; } catch { return undefined; }
+    return size === cached.size ? cached.page : undefined;
+  }
+
+  /** Newest displayed message matching `predicate`, scanning back from the end and stopping at the first match. */
+  async findDisplayMessageAsync(predicate: (message: Message) => boolean): Promise<Message | undefined> {
+    if (!this.lazyDisplay) {
+      for (let index = this.displayEntries.length - 1; index >= 0; index--) {
+        const entry = this.displayEntries[index]!;
+        if (entry.type === "message" && predicate(entry.message)) return cloneMessage(entry.message);
+      }
+      return undefined;
+    }
+    await checkSessionPathsAsync(this.sessionDir);
+    const size = (await fsp.stat(this.transcriptPath).catch(() => undefined))?.size ?? 0;
+    if (size) for await (const line of reverseTranscriptLinesAsync(this.transcriptPath, size, this.displayStart)) {
+      if (!line.text.includes("\"message\"")) continue;
+      const entry = parseTranscriptEntry(line.text, this.transcriptPath, line.start);
+      if (entry.agentId === this.agentId && entry.type === "message" && predicate(entry.message)) return entry.message;
+    }
+    return undefined;
+  }
+
+  /** Resolves once every append so far has been fsynced (appends themselves are visible to readers immediately). */
+  async flushDurable(): Promise<void> {
+    while (this.durableSync) await this.durableSync;
   }
 
   /** Separate transcript facts: never part of resumedMessages or the model context. */
@@ -340,12 +423,29 @@ export class SessionStore {
 
   /** Same records as getTimings() for the latest run only. Runs are contiguous, so scan back to the previous run, never the whole archive. */
   getLatestRunTimings(): TimingRecord[] {
-    const stat = fs.existsSync(this.transcriptPath) ? fs.statSync(this.transcriptPath) : undefined;
-    const key = `${stat?.ino ?? 0}:${stat?.size ?? 0}:${stat?.mtimeMs ?? 0}:${this.displayStart}`;
-    if (this.latestRunTimings?.key !== key) {
-      this.latestRunTimings = { key, records: stat?.size ? readLatestRunTimings(this.transcriptPath, this.agentId, this.displayStart, stat.size) : [] };
+    let size = 0;
+    try { size = fs.statSync(this.transcriptPath).size; } catch { /* No transcript yet. */ }
+    const log = this.timingLog;
+    if (!log || log.size !== size || log.displayStart !== this.displayStart) {
+      // Not maintained here (first read, or another writer appended): scan back to the previous run once.
+      this.timingLog = { size, displayStart: this.displayStart, records: size ? readLatestRunTimings(this.transcriptPath, this.agentId, this.displayStart, size, false) : [] };
     }
-    return this.latestRunTimings.records.map(record => ({ ...record }));
+    return latestRunOf(this.timingLog!.records, true);
+  }
+
+  /** Keep the in-memory views in step with this writer's own append; drop them if anything else changed the file. */
+  private advanceAfterAppend(entry: SessionTranscriptEntry, before: number, after: number, bytes: number): void {
+    this.firstPage = undefined;
+    const log = this.timingLog;
+    if (!log) return;
+    if (log.size !== before || after !== before + bytes) { this.timingLog = undefined; return; }
+    log.size = after;
+    if (entry.type === "reset") { log.displayStart = this.displayStart; log.records = []; return; }
+    if (entry.type === "timing" && entry.agentId === this.agentId) {
+      log.records.push({ ...entry.timing });
+      // Earlier runs are never selected again once a later run exists; keep only the latest run's records.
+      if (log.records.length > 2000) log.records = latestRunOf(log.records, false);
+    }
   }
 
   recordMessage(message: Message, provenance?: { runGeneration?: number }): void {
@@ -566,7 +666,8 @@ export class SessionStore {
     clearTimeout(this.cacheTimer); this.cacheTimer = undefined;
     const stat = fs.statSync(this.transcriptPath);
     if (transcriptStamp(stat) !== this.cacheSourceStamp) { this.cacheInvalid = true; return; }
-    const state = JSON.parse(JSON.stringify({
+    // Serialized once, synchronously: this is the snapshot (later appends cannot leak in) and the cache payload.
+    const payload = JSON.stringify({
       messages: this.resumedMessages, displayEntries: [], replacements: this.contentReplacements,
       entries: 0, displayStart: this.displayStart, displayCount: this.displayCount, demoMode: this.demoMode,
       lastCompactOffset: this.lastCompactOffset, execution: this.execution,
@@ -575,9 +676,29 @@ export class SessionStore {
       modelSelectionCleared: this.modelSelectionCleared, contextWindowTokens: this.contextWindowTokens,
       lastCompaction: this.lastCompaction, windowNumber: this.windowNumber, firstWindowId: this.firstWindowId,
       previousWindowId: this.previousWindowId, windowId: this.windowId,
-    }));
-    this.cacheWrite = this.cacheWrite.catch(() => undefined).then(() => writeResumeCache(this.transcriptPath, this.agentId, state, stat));
+    });
+    this.cacheWrite = this.cacheWrite.catch(() => undefined).then(() => writeResumeCacheText(this.transcriptPath, this.agentId, payload, stat));
     await this.cacheWrite;
+  }
+
+  private scheduleDurableSync(): void {
+    this.durableDirty = true;
+    if (this.durableSync) return;
+    this.durableSync = (async () => {
+      while (this.durableDirty) {
+        this.durableDirty = false;
+        let handle: fsp.FileHandle | undefined;
+        try {
+          handle = await fsp.open(this.transcriptPath, "r+");
+          await handle.sync();
+        } catch (error) {
+          // A deleted session has nothing left to make durable; any other failure stops further writes.
+          if (!isNodeError(error) || error.code !== "ENOENT") this.writeFailed = true;
+        } finally {
+          await handle?.close().catch(() => undefined);
+        }
+      }
+    })().finally(() => { this.durableSync = undefined; });
   }
 
   private appendEntry(entry: SessionTranscriptEntry): void {
@@ -598,8 +719,10 @@ export class SessionStore {
       beforeStat = stat;
       if (!stat.isFile() || stat.nlink > 1) throw new Error("Unsafe session transcript");
       if (this.cacheSourceStamp ? transcriptStamp(stat) !== this.cacheSourceStamp : stat.size !== 0) this.cacheInvalid = true;
+      transcriptWrites++;
+    // The write stays synchronous (ordering, immediate visibility to readers, errors thrown to the caller);
+      // fsync — milliseconds per append on the shared event loop — runs in the background (scheduleDurableSync).
       fs.writeFileSync(descriptor, text, "utf8");
-      fs.fsyncSync(descriptor);
       writtenStat = fs.fstatSync(descriptor);
       if (writtenStat.size !== stat.size + Buffer.byteLength(text)) this.cacheInvalid = true;
       this.cacheSourceStamp = transcriptStamp(writtenStat);
@@ -624,12 +747,17 @@ export class SessionStore {
           if (!writtenStat || closed.size !== writtenStat.size || closed.ino !== writtenStat.ino || (process.platform !== "win32" && closed.dev !== writtenStat.dev)) this.cacheInvalid = true;
           this.cacheSourceStamp = transcriptStamp(closed);
           if (beforeStat && writtenStat) recordUserArchiveAppend(this.transcriptPath, entry, beforeStat, closed, Buffer.byteLength(text));
+          if (beforeStat && writtenStat) { this.advanceAfterAppend(entry, beforeStat.size, closed.size, Buffer.byteLength(text)); this.scheduleDurableSync(); }
         }
         catch (error) { this.writeFailed = true; throw error; }
       }
     }
   }
 }
+
+const inflightLists = new Map<string, { generation: number; promise: Promise<SessionSummary[]> }>();
+/** Appends and deletions by this process; a list scan started before the latest one is not shared. */
+let transcriptWrites = 0;
 
 interface LoadedTranscript {
   sourceStamp?: string;
@@ -800,48 +928,102 @@ async function loadTranscript(transcriptPath: string, agentId?: string, options:
   return loaded;
 }
 
-/** Pages end at message boundaries. Tool result/use pairs are kept together across a page edge. */
-function readDisplayPage(transcriptPath: string, agentId: string, displayStart: number, before?: number, limit = 100, maxBytes = 512 * 1024): SessionDisplayPage {
-  const stat = fs.existsSync(transcriptPath) ? fs.statSync(transcriptPath) : undefined;
-  const size = stat?.size ?? 0;
-  const epoch = `${stat?.ino ?? 0}:${stat?.birthtimeMs ?? 0}:${displayStart}`;
+/**
+ * Pages end at message boundaries. Tool result/use pairs are kept together across a page edge.
+ * One collector serves the sync and async readers, so both return identical pages.
+ */
+function displayPageCollector(transcriptPath: string, agentId: string, displayStart: number, size: number, before: number | undefined, limit: number, maxBytes: number) {
   let cursor = before ?? size;
   if (!Number.isSafeInteger(cursor) || cursor < displayStart || cursor > size) throw new Error("Invalid history cursor");
   const entries: SessionDisplayEntry[] = [], offsets: number[] = [], timings = new Map<string, TimingRecord>();
   const pendingTools = new Set<string>();
   let bytes = 0, scanned = 0;
-  if (size) for (const line of reverseTranscriptLines(transcriptPath, cursor, displayStart)) {
-    cursor = line.start; scanned += line.end - line.start;
-    if (!line.text.trim()) continue;
-    const entry = parseTranscriptEntry(line.text, transcriptPath, line.start);
-    if (entry.agentId !== agentId) continue;
-    if (entry.type === "timing" && isTimingRecord(entry.timing) && !timings.has(entry.timing.id)) timings.set(entry.timing.id, restoredTiming(entry.timing));
-    const display = displayEntry(entry);
-    if (display) {
-      entries.push(display); offsets.push(line.start); bytes += line.end - line.start;
-      if (entry.type === "message") for (const block of entry.message.blocks) {
-        if (block.type === "tool_result") pendingTools.add(block.toolUseId);
-        if (block.type === "tool_use") pendingTools.delete(block.id);
+  return {
+    get cursor() { return cursor; },
+    /** Returns true when the page is complete. */
+    take(line: TranscriptLine): boolean {
+      cursor = line.start; scanned += line.end - line.start;
+      if (!line.text.trim()) return false;
+      const entry = parseTranscriptEntry(line.text, transcriptPath, line.start);
+      if (entry.agentId !== agentId) return false;
+      if (entry.type === "timing" && isTimingRecord(entry.timing) && !timings.has(entry.timing.id)) timings.set(entry.timing.id, restoredTiming(entry.timing));
+      const display = displayEntry(entry);
+      if (display) {
+        entries.push(display); offsets.push(line.start); bytes += line.end - line.start;
+        if (entry.type === "message") for (const block of entry.message.blocks) {
+          if (block.type === "tool_result") pendingTools.add(block.toolUseId);
+          if (block.type === "tool_use") pendingTools.delete(block.id);
+        }
       }
-    }
-    if (((entries.length >= limit || bytes >= maxBytes) && !pendingTools.size) || (scanned >= 4 * 1024 * 1024 && !pendingTools.size)) break;
-  }
-  return { entries: entries.reverse(), offsets: offsets.reverse(), timings: [...timings.values()], before: cursor, hasMore: cursor > displayStart, epoch };
+      return ((entries.length >= limit || bytes >= maxBytes) && !pendingTools.size) || (scanned >= 4 * 1024 * 1024 && !pendingTools.size);
+    },
+    finish(epoch: string): SessionDisplayPage {
+      return { entries: entries.reverse(), offsets: offsets.reverse(), timings: [...timings.values()], before: cursor, hasMore: cursor > displayStart, epoch };
+    },
+  };
+}
+
+const pageEpoch = (stat: fs.Stats | undefined, displayStart: number) => `${stat?.ino ?? 0}:${stat?.birthtimeMs ?? 0}:${displayStart}`;
+
+function readDisplayPage(transcriptPath: string, agentId: string, displayStart: number, before?: number, limit = 100, maxBytes = 512 * 1024): SessionDisplayPage {
+  const stat = fs.existsSync(transcriptPath) ? fs.statSync(transcriptPath) : undefined;
+  const size = stat?.size ?? 0;
+  const page = displayPageCollector(transcriptPath, agentId, displayStart, size, before, limit, maxBytes);
+  if (size) for (const line of reverseTranscriptLines(transcriptPath, page.cursor, displayStart)) if (page.take(line)) break;
+  return page.finish(pageEpoch(stat, displayStart));
+}
+
+async function readDisplayPageAsync(transcriptPath: string, agentId: string, displayStart: number, before?: number, limit = 100, maxBytes = 512 * 1024): Promise<SessionDisplayPage> {
+  const stat = await fsp.stat(transcriptPath).catch(() => undefined);
+  const size = stat?.size ?? 0;
+  const page = displayPageCollector(transcriptPath, agentId, displayStart, size, before, limit, maxBytes);
+  if (size) for await (const line of reverseTranscriptLinesAsync(transcriptPath, page.cursor, displayStart)) if (page.take(line)) break;
+  return page.finish(pageEpoch(stat, displayStart));
 }
 
 /** Runs are contiguous, so scan back to the previous run, never the whole archive. */
-function readLatestRunTimings(transcriptPath: string, agentId: string, displayStart: number, size: number, restore = true): TimingRecord[] {
+function latestRunCollector(transcriptPath: string, agentId: string, restore: boolean) {
   const records = new Map<string, TimingRecord>();
   let runId: string | undefined;
-  for (const line of reverseTranscriptLines(transcriptPath, size, displayStart)) {
-    if (!line.text.includes("\"timing\"")) continue;
-    const entry = parseTranscriptEntry(line.text, transcriptPath, line.start);
-    if (entry.agentId !== agentId || entry.type !== "timing") continue;
-    if (runId !== undefined && entry.timing.runId !== runId) break;
-    if (runId === undefined && entry.timing.kind === "query") runId = entry.timing.runId;
-    if (!records.has(entry.timing.id)) records.set(entry.timing.id, restore ? restoredTiming(entry.timing) : { ...entry.timing });
+  return {
+    /** Returns true at the boundary of the previous run. */
+    take(line: TranscriptLine): boolean {
+      if (!line.text.includes("\"timing\"")) return false;
+      const entry = parseTranscriptEntry(line.text, transcriptPath, line.start);
+      if (entry.agentId !== agentId || entry.type !== "timing") return false;
+      return takeLatestRunTiming(records, entry.timing, runId, (id) => { runId = id; }, restore);
+    },
+    finish(): TimingRecord[] { return [...records.values()].filter(record => record.runId === runId).reverse(); },
+  };
+}
+
+function takeLatestRunTiming(records: Map<string, TimingRecord>, timing: TimingRecord, runId: string | undefined, setRunId: (id: string) => void, restore: boolean): boolean {
+  if (runId !== undefined && timing.runId !== runId) return true;
+  if (runId === undefined && timing.kind === "query") setRunId(timing.runId);
+  if (!records.has(timing.id)) records.set(timing.id, restore ? restoredTiming(timing) : { ...timing });
+  return false;
+}
+
+/** The latest-run selection over in-memory records in file order (oldest first): same rule as the file scan. */
+function latestRunOf(log: readonly TimingRecord[], restore: boolean): TimingRecord[] {
+  const records = new Map<string, TimingRecord>();
+  let runId: string | undefined;
+  for (let index = log.length - 1; index >= 0; index--) {
+    if (takeLatestRunTiming(records, log[index]!, runId, (id) => { runId = id; }, restore)) break;
   }
   return [...records.values()].filter(record => record.runId === runId).reverse();
+}
+
+function readLatestRunTimings(transcriptPath: string, agentId: string, displayStart: number, size: number, restore = true): TimingRecord[] {
+  const run = latestRunCollector(transcriptPath, agentId, restore);
+  for (const line of reverseTranscriptLines(transcriptPath, size, displayStart)) if (run.take(line)) break;
+  return run.finish();
+}
+
+async function readLatestRunTimingsAsync(transcriptPath: string, agentId: string, displayStart: number, size: number, restore = true): Promise<TimingRecord[]> {
+  const run = latestRunCollector(transcriptPath, agentId, restore);
+  for await (const line of reverseTranscriptLinesAsync(transcriptPath, size, displayStart)) if (run.take(line)) break;
+  return run.finish();
 }
 
 /**
@@ -864,6 +1046,53 @@ export class SessionTranscriptView {
       entries.unshift(...page.entries);
       if (!page.hasMore) return entries;
     }
+  }
+  async getDisplayPageAsync(before?: number, limit = 100, maxBytes = 512 * 1024): Promise<SessionDisplayPage> {
+    await checkSessionPathsAsync(this.sessionDir);
+    return readDisplayPageAsync(this.transcriptPath, this.agentId, 0, before, limit, maxBytes);
+  }
+  /** Messages after the last compaction (the agent's current context), read back only to that point. */
+  async messagesSinceLastCompactAsync(): Promise<Message[]> {
+    await checkSessionPathsAsync(this.sessionDir);
+    const size = (await fsp.stat(this.transcriptPath).catch(() => undefined))?.size ?? 0;
+    const messages: Message[] = [];
+    if (size) for await (const line of reverseTranscriptLinesAsync(this.transcriptPath, size, 0)) {
+      if (!line.text.trim()) continue;
+      const entry = parseTranscriptEntry(line.text, this.transcriptPath, line.start);
+      if (entry.agentId !== this.agentId) continue;
+      if (entry.type === "compact") break;
+      if (entry.type === "message") messages.push(entry.message);
+    }
+    return messages.reverse();
+  }
+  /** Fills the same size-keyed memo as getLastCompactOffset(), so later synchronous calls do not rescan. */
+  async getLastCompactOffsetAsync(): Promise<number> {
+    const size = (await fsp.stat(this.transcriptPath).catch(() => undefined))?.size ?? 0;
+    if (this.lastCompact?.size !== size) {
+      let offset = -1;
+      if (size) for await (const line of reverseTranscriptLinesAsync(this.transcriptPath, size, 0)) {
+        if (!line.text.includes("\"compact\"")) continue;
+        const entry = parseTranscriptEntry(line.text, this.transcriptPath, line.start);
+        if (entry.agentId === this.agentId && entry.type === "compact") { offset = line.start; break; }
+      }
+      this.lastCompact = { size, offset };
+    }
+    return this.lastCompact.offset;
+  }
+  /** Newest displayed message matching `predicate`, scanning back from the end and stopping at the first match. */
+  async findDisplayMessageAsync(predicate: (message: Message) => boolean): Promise<Message | undefined> {
+    await checkSessionPathsAsync(this.sessionDir);
+    const size = (await fsp.stat(this.transcriptPath).catch(() => undefined))?.size ?? 0;
+    if (size) for await (const line of reverseTranscriptLinesAsync(this.transcriptPath, size, 0)) {
+      if (!line.text.includes("\"message\"")) continue;
+      const entry = parseTranscriptEntry(line.text, this.transcriptPath, line.start);
+      if (entry.agentId === this.agentId && entry.type === "message" && predicate(entry.message)) return entry.message;
+    }
+    return undefined;
+  }
+  async getLatestRunTimingsAsync(running = false): Promise<TimingRecord[]> {
+    const size = (await fsp.stat(this.transcriptPath).catch(() => undefined))?.size ?? 0;
+    return size ? readLatestRunTimingsAsync(this.transcriptPath, this.agentId, 0, size, !running) : [];
   }
   /** Interrupted runs are restored only when the owner is not running (a live run's records stay live). */
   getLatestRunTimings(running = false): TimingRecord[] {
@@ -1007,6 +1236,15 @@ function checkSessionPaths(sessionDir: string): void {
   } catch (error) {
     if (!isNodeError(error) || error.code !== "ENOENT") throw error;
   }
+}
+
+async function checkSessionPathsAsync(sessionDir: string): Promise<void> {
+  for (const directory of [path.dirname(sessionDir), sessionDir]) {
+    const stat = await fsp.lstat(directory).catch((error: unknown) => { if (isNodeError(error) && error.code === "ENOENT") return undefined; throw error; });
+    if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) throw new Error("Unsafe session directory");
+  }
+  const transcript = await fsp.lstat(path.join(sessionDir, "transcript.jsonl")).catch((error: unknown) => { if (isNodeError(error) && error.code === "ENOENT") return undefined; throw error; });
+  if (transcript && (!transcript.isFile() || transcript.isSymbolicLink() || transcript.nlink > 1)) throw new Error("Unsafe session transcript");
 }
 
 function checkSessionDirectory(directory: string): void {

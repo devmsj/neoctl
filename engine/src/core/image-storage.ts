@@ -73,6 +73,38 @@ export function describeStoredImageSync(storage: ImageStorageLike | undefined): 
   return full.available ? { available: true, sizeBytes: Buffer.from(full.data.replace(/^data:[^;,]+;base64,/iu, ""), "base64").length } : full;
 }
 
+/**
+ * Stored payloads this process fully verified (size, base64 and content hash), keyed by path, expected hash,
+ * expected size and the file's current size and mtime: any change to the file falls back to full verification.
+ */
+const verifiedReadablePayloads = new Set<string>();
+
+/**
+ * Same result as resolveImageBlockDataSync for stored payloads, read with async I/O. A payload is decoded and
+ * hashed once per process; later reads (every thumbnail request) only read the file.
+ */
+export async function resolveImageBlockDataAsync(block: { data: string; storage?: ImageStorageLike }): Promise<string | undefined> {
+  if (block.data.trim()) return resolveImageBlockDataSync(block); // Inline payloads carry no file I/O to defer.
+  const storage = block.storage;
+  if (!storage?.path) return undefined;
+  let data: string, key: string;
+  try {
+    const stat = await fs.stat(storage.path);
+    key = `${storage.path}\u0000${storage.contentHash ?? ""}\u0000${storage.storedBytes ?? ""}\u0000${stat.size}\u0000${stat.mtimeMs}`;
+    data = await fs.readFile(storage.path, "utf8");
+  } catch {
+    return undefined;
+  }
+  if (verifiedReadablePayloads.has(key) && (storage.storedBytes === undefined || data.length === storage.storedBytes)) return data;
+  if (storage.storedBytes !== undefined && Buffer.byteLength(data, "utf8") !== storage.storedBytes) return undefined;
+  const parsed = parseImagePayload(data);
+  if (!parsed) return undefined;
+  if (storage.contentHash && hashBytes(parsed.bytes) !== storage.contentHash) return undefined;
+  if (verifiedReadablePayloads.size >= 4096) verifiedReadablePayloads.delete(verifiedReadablePayloads.values().next().value!);
+  verifiedReadablePayloads.add(key);
+  return data;
+}
+
 export function resolveImageBlockDataSync(block: { data: string; storage?: ImageStorageLike }): string | undefined {
   const resolved = resolveImageBlockDataResultSync(block);
   return resolved.available ? resolved.data : undefined;
@@ -179,18 +211,17 @@ export async function persistMessageImages(blocks: readonly MessageBlock[], opti
   return changed ? persisted : [...blocks];
 }
 
-// Already-canonical stored blocks verified by this process (storedImageKey + MIME). Every query turn re-runs
-// persistMessageImages over the whole window; without this, each turn re-reads, regex-validates, decodes and
-// SHA-256 hashes every image on the event loop (hundreds of ms per turn for screenshot-rich sessions).
-// The key includes size and mtime, so any change to the file falls back to full verification.
-const verifiedPersistedImages = new Set<string>();
-
 async function persistImageBlock(block: ImageBlock, options: PersistMessageImagesOptions): Promise<ImageBlock> {
   const imageId = block.imageId?.trim() || createImageId();
   const inline = block.data.trim();
-  const verifiedKey = block.imageId === imageId ? storedImageKey(block) : undefined;
-  const persistedKey = verifiedKey && `${verifiedKey}\u0000${block.mimeType}`;
-  if (persistedKey && verifiedPersistedImages.has(persistedKey)) return block;
+  // Already-canonical stored blocks: content-addressed files verified when written. Every query turn (and every
+  // new process) re-runs persistMessageImages over the whole window; decoding and hashing each stored image here
+  // blocked the shared event loop (hundreds of ms for screenshot-rich sessions). The bytes are still verified
+  // where they are used — model requests (resolveModelImageSync) and image serving — so tampering is detected there.
+  if (block.imageId === imageId && !inline && block.storage?.path && block.storage.contentHash && block.storage.storedBytes !== undefined) {
+    const size = (await fs.stat(block.storage.path).catch(() => undefined))?.size;
+    if (size === block.storage.storedBytes) return block;
+  }
   if (block.storage?.path) {
     const storedData = await fs.readFile(block.storage.path, "utf8");
     const parsed = requireValidImagePayload(storedData, block.mimeType);
@@ -206,13 +237,7 @@ async function persistImageBlock(block: ImageBlock, options: PersistMessageImage
       && !inline
       && block.storage.contentHash === contentHash
       && block.storage.storedBytes === storedBytes;
-    if (unchanged) {
-      if (persistedKey) {
-        if (verifiedPersistedImages.size >= 4096) verifiedPersistedImages.delete(verifiedPersistedImages.values().next().value!);
-        verifiedPersistedImages.add(persistedKey);
-      }
-      return block;
-    }
+    if (unchanged) return block;
     return {
       ...block,
       imageId,

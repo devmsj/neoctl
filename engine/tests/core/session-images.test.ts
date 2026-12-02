@@ -410,3 +410,22 @@ test("Windows transient catalog replacement retries atomically and permanent den
   assert.equal(store.snapshot().images.length, 2);
   assert.equal((await fs.readdir(dir)).some(name => name.endsWith(".tmp")), false);
 });
+
+
+test("persisting a history in one transaction equals persisting it message by message", async (t) => {
+  const history = [imageMessage("a"), { id: "text", role: "assistant", createdAt: new Date().toISOString(), blocks: [{ type: "text", text: "no image" }] } as Message, imageMessage("b", { data: other }), imageMessage("c")];
+  const one = await SessionImageStore.open(await temporary(t), "main");
+  const sequential: Message[] = [];
+  for (const message of history) sequential.push(await one.persistMessage(message, { touch: false }));
+  const batchDir = await temporary(t);
+  const two = await SessionImageStore.open(batchDir, "main");
+  const batch = await two.persistMessages(history, { touch: false });
+  const shape = (messages: Message[]) => messages.map(m => ({ id: m.id, retention: m.metadata?.imageRetention, blocks: m.blocks.map(b => b.type === "image" ? { alias: b.imageAlias, hash: b.storage?.contentHash } : b) }));
+  assert.deepEqual(shape(batch), shape(sequential));
+  assert.deepEqual(two.snapshot().images.map(e => [e.id, e.contentHash, e.sourceMessageId]), one.snapshot().images.map(e => [e.id, e.contentHash, e.sourceMessageId]));
+  assert.equal(batch[1], history[1], "messages without images pass through untouched");
+  // Re-persisting an already normalized history leaves the catalog file as it is.
+  const saved = await fs.readFile(path.join(batchDir, "image-resources.json"), "utf8");
+  await two.persistMessages(batch, { touch: false });
+  assert.equal(await fs.readFile(path.join(batchDir, "image-resources.json"), "utf8"), saved);
+});

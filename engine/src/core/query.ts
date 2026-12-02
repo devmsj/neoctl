@@ -16,7 +16,7 @@ import { supportsImageInput } from "../model/context-window.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import { runTools, type RunToolsEvent } from "../tools/tool-orchestration.js";
 import type { CanUseTool, ToolUseContext } from "../tools/tool.js";
-import type { AgentEvent } from "../types/events.js";
+import type { ContextMetrics, AgentEvent } from "../types/events.js";
 import { createTaskNotificationMessage, createTextMessage, createThinkingMessage, withoutThinkingBlocks, type Message, type MessageBlock, type ToolUseRequest } from "../types/messages.js";
 import {
   applyToolResultBudget,
@@ -34,9 +34,9 @@ import {
   type TerminalReason,
 } from "./state.js";
 import { AssistantOutputFilter } from "./assistant-output-filter.js";
-import { buildContextMetrics, computeStaticTokens } from "./context-metrics.js";
+import { buildContextMetricsAsync, buildContextMetricsConcurrent, computeStaticTokensAsync } from "./context-metrics.js";
 import { ContextTokenCalibration } from "./context-token-calibration.js";
-import { buildPromptCacheDiagnostics } from "./prompt-cache-telemetry.js";
+import { buildPromptCacheDiagnosticsAsync } from "./prompt-cache-telemetry.js";
 import type { ImageRetention } from "./image-registry.js";
 import { withCompactionProgress, type CompactionStarted } from "./compaction-progress.js";
 import { SessionImageStore } from "./session-images.js";
@@ -154,7 +154,7 @@ interface PreparedMessages {
   messagesForQuery: Message[];
   compactedMessages: Message[];
   compaction?: CompactionResult;
-  metrics: ReturnType<typeof buildContextMetrics>;
+  metrics: ContextMetrics;
 }
 
 export async function* query(
@@ -165,8 +165,8 @@ export async function* query(
   const imageStore = dependencies.imageStore ?? await SessionImageStore.open(dependencies.session?.sessionDir, options.agentId);
   if (!dependencies.imageStore) await imageStore.seedLegacyRegistry(getImageRegistryFromMessages(messages));
   dependencies = { ...dependencies, imageStore, contextTokenCalibration: dependencies.contextTokenCalibration ?? new ContextTokenCalibration() };
-  const normalizedMessages: Message[] = [];
-  for (const message of messages) normalizedMessages.push(await imageStore.persistMessage(message, { touch: false }));
+  // One catalog transaction for the whole history (not one lock + read + compare per image message per turn).
+  const normalizedMessages = await imageStore.persistMessages(messages, { touch: false });
   const initialState = createInitialState(normalizedMessages, {
     model: options.model,
   });
@@ -423,7 +423,9 @@ async function prepareMessagesForQuery(
   const budgeted = budgetResult.messages;
   const pairedBudgeted = ensureToolResultPairing(budgeted);
 
-  const staticTokens = computeStaticTokens(telemetry.systemPrompt, telemetry.toolDefinitions);
+  // Token counting runs in worker threads (async API): the event loop is shared by every session.
+  // Independent counts start together (static, messages, diagnostics, local estimate) instead of in sequence.
+  const staticTokensReady = computeStaticTokensAsync(telemetry.systemPrompt, telemetry.toolDefinitions);
   const pairedBudgetedWithRuntimeContext = applyRequestContext(
     applyRuntimeContextForPromptCache(pairedBudgeted, context.userContext, context.systemContext),
     telemetry.requestContext,
@@ -434,14 +436,15 @@ async function prepareMessagesForQuery(
     tools: telemetry.toolDefinitions, stream: true, reasoning: telemetry.reasoning, maxOutputTokens: telemetry.maxOutputTokens,
     toolChoice: telemetry.toolChoice, cancellation: abortSignal,
   };
-  const metricsBeforeCompact = await dependencies.contextTokenCalibration!.correct(buildContextMetrics({
+  const metricsBeforeCompact = await dependencies.contextTokenCalibration!.correct(buildContextMetricsConcurrent({
     model: telemetry.model,
     contextWindowTokensOverride: telemetry.contextWindowTokensOverride,
     messages: pairedBudgetedWithRuntimeContext,
     systemPrompt: telemetry.systemPrompt,
     tools: telemetry.toolDefinitions,
-    cachedToolsAndPromptTokens: staticTokens,
-    cacheDiagnostics: buildPromptCacheDiagnostics({
+  }, {
+    cachedToolsAndPromptTokens: staticTokensReady,
+    cacheDiagnostics: buildPromptCacheDiagnosticsAsync({
       model: telemetry.model,
       systemPrompt: telemetry.systemPrompt,
       promptSections: context.promptSections,
@@ -449,6 +452,7 @@ async function prepareMessagesForQuery(
       messages: pairedBudgetedWithRuntimeContext,
     }),
   }), dependencies.modelGateway, countRequest);
+  const staticTokens = await staticTokensReady;
   const compaction = withCompactionReport(await compactor.compact(pairedBudgeted, {
     ...dependencies.contextBudget,
     onCompactionStart,
@@ -466,14 +470,15 @@ async function prepareMessagesForQuery(
     applyRuntimeContextForPromptCache(retentionAppliedMessages, context.userContext, context.systemContext),
     telemetry.requestContext,
   );
-  const localMetrics = buildContextMetrics({
+  const localMetrics = buildContextMetricsConcurrent({
     model: telemetry.model,
     contextWindowTokensOverride: telemetry.contextWindowTokensOverride,
     messages: messagesForQuery,
     systemPrompt: telemetry.systemPrompt,
     tools: telemetry.toolDefinitions,
-    cachedToolsAndPromptTokens: staticTokens,
-    cacheDiagnostics: buildPromptCacheDiagnostics({
+  }, {
+    cachedToolsAndPromptTokens: Promise.resolve(staticTokens),
+    cacheDiagnostics: buildPromptCacheDiagnosticsAsync({
       model: telemetry.model,
       systemPrompt: telemetry.systemPrompt,
       promptSections: context.promptSections,
@@ -484,7 +489,7 @@ async function prepareMessagesForQuery(
   const finalCountRequest = { ...countRequest, messages: withoutThinkingBlocks(adaptMessagesForModelCapabilities(messagesForQuery, telemetry.model)) };
   const metrics = compaction.changed
     ? await dependencies.contextTokenCalibration!.correct(localMetrics, dependencies.modelGateway, finalCountRequest)
-    : dependencies.contextTokenCalibration!.apply(localMetrics, dependencies.modelGateway, finalCountRequest);
+    : await dependencies.contextTokenCalibration!.apply(localMetrics, dependencies.modelGateway, finalCountRequest);
   return {
     messagesForQuery,
     compactedMessages,
@@ -507,7 +512,7 @@ async function* callModelForTurn(
   dependencies: QueryDependencies,
   options: QueryOptions,
   toolContext: ToolUseContext,
-  telemetry: { systemPrompt: string; toolDefinitions: ReturnType<ToolRegistry["definitions"]>; metrics: ReturnType<typeof buildContextMetrics> },
+  telemetry: { systemPrompt: string; toolDefinitions: ReturnType<ToolRegistry["definitions"]>; metrics: ContextMetrics },
   timing: QueryTimingState,
 ): AsyncGenerator<AgentEvent, { terminal?: TerminalReason; output?: ModelTurnOutput; reactiveCompact?: QueryState }, void> {
   const assistantMessages: Message[] = [];
@@ -641,7 +646,7 @@ async function* callModelForTurn(
     if (isContextLengthError(error) && attempts < MAX_REACTIVE_COMPACT_ATTEMPTS) {
       const compactor = dependencies.compactor ?? new ModelDrivenCompactor(dependencies.modelGateway);
       const normalized = error instanceof Error ? error : new Error(String(error));
-      const reactiveMetrics = buildContextMetrics({
+      const reactiveMetrics = await buildContextMetricsAsync({
         model: activeModel,
         contextWindowTokensOverride: options.contextWindowTokensOverride,
         messages: state.messages,
