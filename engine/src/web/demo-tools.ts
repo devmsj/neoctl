@@ -125,9 +125,9 @@ export class DemoTools {
       });
       return { ok: true, output: { query: input.query, path: "demo", matches: files.reduce((sum, item) => sum + item.lines.length, 0), files } };
     }
-    if (name === "web_search") return { ok: true, output: { query: input.query, provider: "demo", results: [
-      { title: "Streaming responses", url: "https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events", text: "通过 SSE 增量发送内容、工具进度及完成事件。" },
-      { title: "Persistent resources", url: "https://developer.mozilla.org/en-US/docs/Web/API/File", text: "资源身份独立于上下文窗口，跨轮次继续引用。" },
+    if (name === "web_search") return { ok: true, output: { results: [
+      { title: "Streaming responses", url: "https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events", snippet: "通过 SSE 增量发送内容、工具进度及完成事件。" },
+      { title: "Persistent resources", url: "https://developer.mozilla.org/en-US/docs/Web/API/File", snippet: "资源身份独立于上下文窗口，跨轮次继续引用。" },
     ] } };
     if (name === "terminal_run" || name === "terminal_control") return this.terminal(name, input, context, options);
     if (name === "subagent_run") {
@@ -153,7 +153,6 @@ export class DemoTools {
       }
       return this.taskTools.get(name)!.call!(input, context, options);
     }
-    if (name === "image_note") return { ok: true, output: { imageId: this.firstImage, note: input.note ?? "保留图片身份与构图说明" } };
     // Reuse installed resource infrastructure, but only for fixtures and IDs owned by this demo.
     const resource = this.resourceTools.get(name);
     if (resource) {

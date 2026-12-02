@@ -150,7 +150,7 @@ export function createOpenAIImageGenerationTool(options: CreateOpenAIImageGenera
   };
   return {
     name: "image_create",
-    description: `Use for requested image generation or editing via OpenAI's Images API. ${IMAGE_SELECTION_GUIDE} Use mode=generate for new images and mode=edit for attached/prior images. The image model does not see this conversation. ${IMAGE_EDIT_REFERENCE_GUIDE} Valid results may include warnings: disclose material output mismatches. On validation failure, report the model and exact parameter reason. Available only when MODEL_PROVIDER=openai.`,
+    description: `Use for requested image generation or editing via OpenAI's Images API. ${IMAGE_SELECTION_GUIDE} Use mode=generate for new images and mode=edit for attached/prior images. The image model does not see this conversation. ${IMAGE_EDIT_REFERENCE_GUIDE} Disclose material output mismatches listed in warnings. On validation failure, report the model and exact parameter reason.`,
     inputSchema: { ...IMAGE_INPUT_SCHEMA, properties: { ...IMAGE_INPUT_SCHEMA.properties, model: { ...IMAGE_INPUT_SCHEMA.properties!.model, default: options.model?.trim() || process.env.OPENAI_IMAGE_MODEL?.trim() || DEFAULT_IMAGE_MODEL } } },
     metadata: {
       readOnly: false,
@@ -642,16 +642,45 @@ function createImageGenerationToolResultMessage(result: ToolResult, toolUseId: s
   };
 }
 
-function compactImageGenerationOutput(output: unknown): unknown {
+/**
+ * What the model needs after generating: each image's id (the img_N it passes to later tools), what it actually
+ * is (size, format, verified transparency) and where it was saved; plus where the output differs from the request.
+ * The prompt and parameters are the call input; timestamps, raw upstream data and pixel payloads are not repeated.
+ */
+export function compactImageGenerationOutput(output: unknown): unknown {
+  if (!output || typeof output !== "object" || Array.isArray(output)) return output;
+  const record = output as Record<string, unknown>;
+  const duration = typeof record.duration === "number" ? record.duration : typeof record.durationMs === "number" ? record.durationMs : undefined;
+  const warnings = Array.isArray(record.warnings) ? modelImageWarnings(record.warnings as ImageWarning[]) : [];
+  const common = { ...(typeof record.model === "string" ? { model: record.model } : {}), ...(duration !== undefined ? { duration_ms: duration } : {}), ...(warnings.length ? { warnings } : {}) };
+  if (typeof record.error === "string") return { error: record.error, ...common };
   if (!isImageGenerationToolOutput(output)) return output;
   return {
-    ...output,
     images: output.images.map((image) => ({
-      ...image,
-      base64: `[base64 image omitted from model context; image ${image.index}, ${image.mimeType}]`,
-      dataUrl: `[data URL omitted from model context; image ${image.index}, ${image.mimeType}]`,
+      id: image.imageAlias ?? image.imageId ?? `gen#${image.index + 1}`,
+      ...(image.label ? { label: image.label } : {}),
+      ...(image.width && image.height ? { size: `${image.width}x${image.height}` } : {}),
+      format: image.mimeType.replace(/^image\//u, ""),
+      ...(image.hasTransparentPixels === true || (image.hasTransparentPixels !== undefined && output.background !== "auto") ? { transparent: image.hasTransparentPixels } : {}),
+      ...(image.path ? { path: image.path } : {}),
+      ...(image.revisedPrompt ? { revisedPrompt: image.revisedPrompt } : {}),
     })),
+    ...common,
   };
+}
+
+// Model-unverifiable routing facts are not actionable for the model; mismatches are stated as requested vs actual.
+const SILENT_IMAGE_WARNINGS = new Set(["MODEL_UNVERIFIED", "QUALITY_UNVERIFIED"]);
+function modelImageWarnings(warnings: readonly ImageWarning[]): string[] {
+  return warnings.filter((warning) => !SILENT_IMAGE_WARNINGS.has(warning.code)).map((warning) => {
+    const record = warning as unknown as Record<string, unknown>;
+    const field = String(warning.field ?? "").replace(/^images\[\d+\]\./u, "");
+    if (record.requested !== undefined && record.actual !== undefined) {
+      const note = warning.code === "UPSTREAM_QUALITY_MISMATCH" ? " (upstream metadata only, not proof of a downgrade)" : "";
+      return `${field}: requested ${String(record.requested)}, got ${String(record.actual)}${note}`;
+    }
+    return `${field ? `${field}: ` : ""}${warning.message}`;
+  });
 }
 
 function isImageGenerationToolOutput(value: unknown): value is ImageGenerationToolOutput {

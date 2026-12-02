@@ -14,12 +14,9 @@ export interface PlanToolInput {
   note?: string;
 }
 
-export interface PlanToolOutput extends PlanToolInput {
-  summary: string;
-  total: number;
-  completed: number;
-  inProgress: number;
-  pending: number;
+/** The caller already holds the plan it sent; only the resulting progress is new. */
+export interface PlanToolOutput {
+  progress: string;
 }
 
 const PLAN_ITEM_STATUSES: PlanItemStatus[] = ["pending", "in_progress", "completed"];
@@ -28,12 +25,8 @@ function planItemSchema(depth = 3): JsonSchema {
   const schema: JsonSchema = {
     type: "object",
     properties: {
-      description: { type: "string", description: "A concise step description." },
-      status: {
-        type: "string",
-        enum: PLAN_ITEM_STATUSES,
-        description: "Current status for this step.",
-      },
+      description: { type: "string" },
+      status: { type: "string", enum: PLAN_ITEM_STATUSES },
     },
     required: ["description", "status"],
     additionalProperties: false,
@@ -43,7 +36,7 @@ function planItemSchema(depth = 3): JsonSchema {
       ...schema.properties,
       subitems: {
         type: "array",
-        description: "Optional ordered sub-steps for this item. Use these when a main item benefits from being split into smaller, trackable tasks.",
+        description: "Optional ordered sub-steps.",
         items: planItemSchema(depth - 1),
       },
     };
@@ -53,15 +46,15 @@ function planItemSchema(depth = 3): JsonSchema {
 
 export const planTool: Tool<PlanToolInput> = {
   name: "plan_update",
-  description: "Create or update the current task plan. Use this to make multi-step work visible; mark items completed as they are finished. When implementing a main plan item, you may reasonably split it into subitems to keep progress more detailed and verifiable.",
+  description: "Create or update the visible task plan. Send the full current plan each time and mark items completed as they finish; split a main item into subitems when that keeps progress verifiable. Returns the resulting progress.",
   inputSchema: {
     type: "object",
     properties: {
-      title: { type: "string", description: "Optional short title for the plan." },
-      note: { type: "string", description: "Optional short note about the current plan update." },
+      title: { type: "string", description: "Optional short title." },
+      note: { type: "string", description: "Optional short note about this update." },
       items: {
         type: "array",
-        description: "Ordered plan items. Include the full current plan each time you update it. Items may include subitems for finer-grained progress tracking.",
+        description: "Ordered plan items, each optionally with subitems.",
         items: planItemSchema(),
       },
     },
@@ -88,15 +81,8 @@ export const planTool: Tool<PlanToolInput> = {
   },
   async call(input) {
     const counts = countPlanItems(input.items);
-    const output: PlanToolOutput = {
-      ...input,
-      summary: `${counts.completed}/${counts.total} completed`,
-      total: counts.total,
-      completed: counts.completed,
-      inProgress: counts.inProgress,
-      pending: counts.pending,
-    };
-    return { ok: true, output };
+    const output: PlanToolOutput = { progress: `${counts.completed}/${counts.total}` };
+    return { ok: true, output, summary: `${counts.completed}/${counts.total} completed` };
   },
 };
 

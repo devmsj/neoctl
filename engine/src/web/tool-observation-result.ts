@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { sanitizeAgentToolPayload } from './tool-call-detail.js';
 import { terminalProjection } from './terminal-presentation.js';
+import { cleanSearchSnippet, cleanSearchUrl } from '../tools/builtins/search-result-text.js';
 
 // UI projections only. Full results remain in the existing tool detail/output infrastructure.
 // File tools are normalized to one shape per tool, including results recorded by older versions,
@@ -17,9 +18,10 @@ export function toolObservationResult(name: string, output: unknown): Projection
   const file = FILE_PROJECTIONS[name];
   if (file) return file(record);
   if (name === 'terminal_run' || name === 'terminal_control') return { ...terminalProjection(name, record) };
+  if (name === 'web_search') return searchProjection(record);
   const keys: Record<string, string[]> = {
-    web_search: ['query', 'results'], plan_update: ['title', 'items'],
-    image_inspect: ['images', 'total', 'nextOffset'], image_note: ['recorded', 'failed'], framework_feedback: ['title', 'id'],
+    plan_update: ['title', 'items', 'progress'],
+    image_inspect: ['images', 'total', 'nextOffset'], framework_feedback: ['saved'],
   };
   const fields = keys[name] || (name.startsWith('subagent_') ? ['tasks', 'status', 'task_id', 'agent_id', 'result', 'output', 'report', 'content', 'displaySource', 'run_generation', 'runGeneration', 'taskId', 'message'] : []);
   let budget = 40_000;
@@ -31,6 +33,23 @@ export function toolObservationResult(name: string, output: unknown): Projection
     return value;
   };
   return Object.fromEntries(fields.filter(k => record[k] !== undefined).map(k => [k, bound(record[k])]));
+}
+
+/** Current results are already clean; older ones carried highlights + text (the same prose) and a fake summary URL. */
+function searchProjection(record: Projection): Projection {
+  if (typeof record.summary === 'string') return { summary: record.summary.slice(0, 6000) };
+  const results = Array.isArray(record.results) ? record.results.filter((item): item is Projection => !!item && typeof item === 'object') : [];
+  const legacySummary = results.length === 1 && results[0]!.url === 'https://openai.com/search' ? str(results[0]!.text) : undefined;
+  if (legacySummary) return { summary: legacySummary.slice(0, 6000) };
+  return compact({
+    results: results.slice(0, 20).map(item => {
+      const title = str(item.title) ?? '';
+      const highlights = Array.isArray(item.highlights) ? item.highlights.filter((value): value is string => typeof value === 'string') : [];
+      const snippet = str(item.snippet) ?? cleanSearchSnippet(highlights.length ? highlights.join('\n') : str(item.text), title, str(item.url));
+      return compact({ title, url: cleanSearchUrl(str(item.url) ?? ''), snippet: snippet?.slice(0, 800), published: str(item.published) });
+    }),
+    truncated: record.truncated === true || undefined,
+  });
 }
 
 const str = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined;

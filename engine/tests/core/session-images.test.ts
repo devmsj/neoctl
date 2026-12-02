@@ -43,10 +43,14 @@ test("inspect returns reusable identity; repeated file reads reuse it and change
   const ctx = context(store);
   const first = await tool.call!({ imageRefs: [file], retention: "next_turn" }, ctx, {});
   const info = (first.output as LoadImageToolOutput).loadedImages[0];
-  assert.match(info.id, /^image_/);
+  // The model sees one id per image: the persisted img_N alias; the immutable id still resolves.
+  assert.equal(info.id, "img_1");
+  assert.match(info.imageId!, /^image_/);
   assert.equal(info.alias, "img_1");
-  assert.match(JSON.stringify(tool.renderToolResultMessage!(first, { id: "call", name: "image_inspect", input: {} })), new RegExp(info.id));
-  for (const ref of [info.id, info.alias!, "[img#1]", "image 1"]) {
+  const rendered = JSON.stringify(tool.renderToolResultMessage!(first, { id: "call", name: "image_inspect", input: {} }));
+  assert.match(rendered, /Loaded img_1 \\"source\.png\\"; visible next turn only\./);
+  assert.doesNotMatch(rendered, /image_[0-9a-f]{8}-/);
+  for (const ref of [info.id, info.imageId!, info.alias!, "[img#1]", "image 1"]) {
     assert.equal((await tool.call!({ imageRefs: [ref] }, ctx, {})).ok, true);
     assert.equal(resolveContextImage(ctx, ref).data, png);
   }
@@ -63,17 +67,15 @@ test("inspect returns reusable identity; repeated file reads reuse it and change
   assert.equal((listing.output as { total: number }).total, 2);
 });
 
-test("inspection analysis hints stay in tool results; pixel injection has explicit provenance in both protocols", async t => {
+test("inspection outcomes stay in tool results; pixel injection has explicit provenance in both protocols", async t => {
   const dir = await temporary(t);
   const file = path.join(dir, "source.png");
   await fs.writeFile(file, Buffer.from(png, "base64"));
   const store = await SessionImageStore.open(dir);
   const tool = createLoadImageTool();
-  const prompt = "ASSISTANT_ANALYSIS_HINT";
-  const input = { imageRefs: [file, "missing-ref"], prompt, retention: "while_relevant" as const, ttlTurns: 3 };
+  const input = { imageRefs: [file, "missing-ref"], retention: "while_relevant" as const, ttlTurns: 3 };
   const result = await tool.call!(input, context(store), {});
   assert.equal(result.ok, true);
-  assert.equal((result.output as LoadImageToolOutput).prompt, prompt);
   const injected = result.newMessages![0]!;
   assert.equal(injected.isMeta, true);
   assert.equal(injected.metadata?.imageRetention, "while_relevant");
@@ -82,27 +84,26 @@ test("inspection analysis hints stay in tool results; pixel injection has explic
   assert.equal(resolveContextImage(context(store), pixel.imageId!).data, png);
   const injectedText = injected.blocks.filter(b => b.type === "text").map(b => b.text).join("\n");
   assert.match(injectedText, /tool-provided visual context, not a new user message/);
-  assert.doesNotMatch(injectedText, /ASSISTANT_ANALYSIS_HINT|while_relevant|missing-ref/);
+  assert.doesNotMatch(injectedText, /while_relevant|missing-ref|visible for/);
   const call = { id: "inspect-call", name: "image_inspect", input };
   const rendered = tool.renderToolResultMessage!(result, call)!;
-  assert.match(JSON.stringify(rendered), /Assistant-supplied analysis context/);
-  assert.match(JSON.stringify(rendered), /ASSISTANT_ANALYSIS_HINT|while_relevant/);
+  assert.match(JSON.stringify(rendered), /visible for 3 turns/);
   assert.match(JSON.stringify(rendered), /missing-ref/);
   const assistant: Message = { ...createTextMessage("assistant", ""), blocks: [{ type: "tool_use", ...call }] };
   const messages = [createTextMessage("user", "Inspect the image"), assistant, rendered, injected];
   const request = { messages, tools: [], stream: true };
   const openai = buildResponsesRequest(request, { model: "test-openai" });
   const items = openai.input as Array<{ type?: string; role?: string; output?: string; content?: Array<{ type: string; text?: string }> }>;
-  assert.match(items.find(i => i.type === "function_call_output")!.output!, /ASSISTANT_ANALYSIS_HINT/);
-  assert.doesNotMatch(JSON.stringify(items.filter(i => i.role === "user")), /ASSISTANT_ANALYSIS_HINT/);
+  assert.match(items.find(i => i.type === "function_call_output")!.output!, /missing-ref/);
+  assert.doesNotMatch(JSON.stringify(items.filter(i => i.role === "user")), /missing-ref/);
   assert.equal(items.at(-1)!.content!.filter(b => b.type === "input_image").length, 1);
   const anthropic = buildAnthropicRequest(request, { model: "test-anthropic" });
   const turns = anthropic.messages as Array<{ role: string; content: Array<{ type: string; text?: string; content?: string }> }>;
   const last = turns.at(-1)!;
   assert.equal(last.role, "user");
   assert.equal(last.content[0]!.type, "tool_result");
-  assert.match(last.content[0]!.content!, /ASSISTANT_ANALYSIS_HINT/);
-  assert.doesNotMatch(JSON.stringify(last.content.filter(b => b.type === "text")), /ASSISTANT_ANALYSIS_HINT/);
+  assert.match(last.content[0]!.content!, /missing-ref/);
+  assert.doesNotMatch(JSON.stringify(last.content.filter(b => b.type === "text")), /missing-ref/);
   assert.equal(last.content.filter(b => b.type === "image").length, 1);
   const expired = applyImageRetention([...messages, ...Array.from({ length: 4 }, () => createTextMessage("assistant", "later"))]);
   assert.equal(expired.flatMap(m => m.blocks).some(b => b.type === "image"), false);
@@ -128,15 +129,17 @@ test("seven successive compactions and restart retain exact source bytes indepen
   assert.equal(store.snapshot().images.length, 8);
 });
 
-test("retention removes only pixels and exposes immutable per-image identities, never local img_1", async t => {
+test("retention removes only pixels and names each image by its persisted id", async t => {
   const dir = await temporary(t);
   const store = await SessionImageStore.open(dir);
   const first = await store.persistMessage(imageMessage("first"));
   const second = await store.persistMessage(imageMessage("second", { data: other }));
   const messages = applyImageRetention([first, second, createTextMessage("assistant", "a"), createTextMessage("assistant", "b")]);
   const text = JSON.stringify(messages);
-  assert.match(text, new RegExp((second.blocks[0] as ImageMessageBlock).imageId!));
-  assert.doesNotMatch(text, /use load_image|with img_1/);
+  // Persisted aliases are stable identities: the placeholder uses the same img_N the registry lists.
+  assert.equal((second.blocks[0] as ImageMessageBlock).imageAlias, "img_2");
+  assert.match(text, /\[img_2 /);
+  assert.doesNotMatch(text, /use load_image|image_[0-9a-f]{8}-/);
   assert.equal(messages.flatMap(message => message.blocks).some(block => block.type === "image"), false);
   assert.equal(resolveContextImage(context(store, messages), "img_2").data, other);
 });
@@ -273,12 +276,13 @@ test("inspect IDs round-trip through edit transport after compaction; latest ins
   const second = await store.persistMessage(imageMessage("second", { data: other }));
   const ctx = context(store, [first, second]);
   const inspected = await createLoadImageTool().call!({ imageRefs: ["img_1"] }, ctx, {});
-  const id = (inspected.output as LoadImageToolOutput).loadedImages[0].id;
+  const loaded = (inspected.output as LoadImageToolOutput).loadedImages[0];
+  const id = loaded.id;
   let messages = [first, second, ...inspected.newMessages!];
   for (let i = 0; i < 7; i++) messages = (await new DeterministicCompactor().manualCompact(messages, { keepRecentTokenBudget: 0 })).messages;
   const resumed = await SessionImageStore.open(dir);
   await resumed.persistMessage(second, { touch: false }); // preserved historical pixels must not change latest
-  assert.equal(resumed.latestRef(), id);
+  assert.equal(resumed.latestRef(), loaded.imageId);
   const uploads: string[][] = [];
   t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
     const form = init.body as FormData;

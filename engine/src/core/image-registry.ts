@@ -1,6 +1,5 @@
 import type { Message, MessageBlock } from "../types/messages.js";
 import { resolveStoredImageDataSync } from "./image-storage.js";
-import { readImageNoteForStoragePathSync, type ImageNote } from "./image-notes.js";
 
 export interface ImageEntry {
   /** Stable human-friendly alias persisted in compact boundaries (for example img_3). */
@@ -22,9 +21,10 @@ export interface ImageEntry {
   turnIndex: number;
   /** Text from the same source message, useful for choosing which image to load without sending pixels. */
   sourceTextSnippet?: string;
-  /** Agent-authored semantic note recorded after visually inspecting the image. */
-  note?: ImageNote;
 }
+
+/** How long loaded image pixels stay directly visible to the model. */
+export type ImageRetention = "next_turn" | "while_relevant" | "pinned";
 
 export interface ImageRegistry {
   images: ImageEntry[];
@@ -64,7 +64,6 @@ export function buildImageRegistry(messages: readonly Message[], startingTurnInd
         origin: inferImageOrigin(message, block),
         turnIndex,
         sourceTextSnippet,
-        note: storagePath ? readImageNoteForStoragePathSync(storagePath) : undefined,
       });
     }
     turnIndex += 1;
@@ -132,17 +131,16 @@ export function extractRegistryFromBoundary(messages: readonly Message[]): Image
  */
 export function formatImageRegistryForContext(registry: ImageRegistry): string {
   if (registry.images.length === 0) return "";
+  // One line per image: its id, label and origin; a few words of its message help pick the right one.
   const lines = registry.images.slice(-20).map((entry) => {
     const label = entry.label ? `"${escapeInline(entry.label)}"` : `unlabeled`;
-    const origin = entry.origin !== "unknown" ? `, origin=${entry.origin}` : "";
-    const alias = entry.label && /^gen#\d+$/iu.test(entry.label.trim()) ? `${entry.label.trim()}: ` : "";
+    const origin = entry.origin !== "unknown" ? ` (${entry.origin})` : "";
     const context = entry.sourceTextSnippet ? `, context="${escapeInline(truncate(entry.sourceTextSnippet, 160))}"` : "";
-    const note = formatImageNoteInline(entry.note);
-    const storage = entry.storagePath ? `, uri=neo://image/${entry.id}` : ", no stored payload";
-    return `- ${alias}${entry.id}: ${label}, ${entry.mimeType}${origin}${context}${note}${storage}`;
+    const storage = entry.storagePath ? "" : ", pixels unavailable";
+    return `- ${entry.id}: ${label}${origin}${context}${storage}`;
   });
   return [
-    "Available images from conversation history (use the listed img_N ID exactly for image tools; do not copy captions, URIs, paths, or surrounding text):",
+    "Available images from conversation history (pass the img_N id exactly to image tools):",
     ...(registry.images.length > 20 ? [`Showing the latest 20 of ${registry.images.length} images. Use image_inspect mode=list with offset/limit to discover all session images.`] : []),
     ...lines,
   ].join("\n");
@@ -248,17 +246,6 @@ function extractMessageTextSnippet(message: Message): string | undefined {
     .replace(/\s+/gu, " ")
     .trim();
   return text ? truncate(text, 240) : undefined;
-}
-
-function formatImageNoteInline(note: ImageEntry["note"]): string {
-  if (!note) return "";
-  const parts: string[] = [];
-  if (note.caption) parts.push(`caption="${escapeInline(truncate(note.caption, 160))}"`);
-  if (note.purpose) parts.push(`purpose="${escapeInline(truncate(note.purpose, 120))}"`);
-  if (note.detectedText?.length) parts.push(`text="${escapeInline(truncate(note.detectedText.join(" | "), 160))}"`);
-  if (note.tags?.length) parts.push(`tags=${note.tags.slice(0, 8).join(",")}`);
-  if (note.retention) parts.push(`retention=${note.retention}${note.ttlTurns ? `:${note.ttlTurns}` : ""}`);
-  return parts.length > 0 ? `, ${parts.join(", ")}` : "";
 }
 
 function truncate(text: string, max: number): string {

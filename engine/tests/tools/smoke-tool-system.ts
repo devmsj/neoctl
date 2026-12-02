@@ -282,7 +282,6 @@ async function main(): Promise<void> {
   const editCrlfWithLfOldStringOutput = toolOutput(editCrlfWithLfOldString[editCrlfWithLfOldString.length - 1]) as { replacements?: number; startLines?: number[]; normalized?: boolean };
   const webSearchOutput = toolOutput(webSearch[webSearch.length - 1]) as {
     provider?: string;
-    returnedResults?: number;
     results?: Array<{ url?: string }>;
   };
   const defaultOpenAISearchProvider = createSearchProvider({}, { MODEL_PROVIDER: "openai", OPENAI_API_KEY: "test-key" } as NodeJS.ProcessEnv);
@@ -379,14 +378,7 @@ async function main(): Promise<void> {
   } finally {
     globalThis.fetch = originalFetch;
   }
-  const planOutput = toolOutput(plan[plan.length - 1]) as {
-    summary?: string;
-    completed?: number;
-    inProgress?: number;
-    pending?: number;
-    total?: number;
-    items?: Array<{ status?: string; subitems?: Array<{ status?: string }> }>;
-  };
+  const planOutput = toolOutput(plan[plan.length - 1]) as Record<string, unknown>;
   const writeOutput = toolOutput(write[write.length - 1]) as { created?: boolean; lines?: number };
   const started = Date.now();
   const batch = await runTools(
@@ -423,15 +415,16 @@ async function main(): Promise<void> {
     grepNoLegacyRoot: !JSON.stringify(grep[grep.length - 1]).includes('"root"'),
     truncatedGrepOk: toolOk(truncatedGrep[truncatedGrep.length - 1]),
     webSearchOk: toolOk(webSearch[webSearch.length - 1]),
-    webSearchUsesProvider: webSearchOutput.provider === "mock" && webSearchOutput.returnedResults === 1,
+    // The model sees only results; provider bookkeeping stays out of its context.
+    webSearchUsesProvider: webSearchOutput.provider === undefined && webSearchOutput.results?.length === 1,
     webSearchFindsUrl: webSearchOutput.results?.[0]?.url === "https://example.com/mock",
     webSearchDefaultsToOpenAI: defaultOpenAISearchProvider.name === "openai",
     webSearchExplicitExaOverride: explicitExaSearchProvider.name === "exa",
     webSearchDefaultsToOpenAIWithoutConfig: fallbackSearchProvider.name === "openai",
     webSearchResponsesUrlAddsV1: openAIResponsesUrl("https://api.openai.com") === "https://api.openai.com/v1/responses",
     webSearchResponsesUrlPreservesV1: openAIResponsesUrl("https://api.openai.com/v1/") === "https://api.openai.com/v1/responses",
-    webSearchPromptUsesOpenAIDefault: searchToolPrompt.includes("OpenAI Responses web search is the default provider"),
-    webSearchPromptFallsBackToExa: searchToolPrompt.includes("Exa") && searchToolPrompt.includes("unavailable") && searchToolPrompt.includes("partially unavailable"),
+    webSearchPromptUsesOpenAIDefault: searchToolPrompt.includes("OpenAI is the default provider"),
+    webSearchPromptFallsBackToExa: searchToolPrompt.includes("select exa only when the user asks or OpenAI search failed or was incomplete"),
     imageCreateOnlyToolName: imageTool.name === "image_create" && !imageToolPrompt.includes("draw_image") && !imageToolPrompt.includes("generate_image") && !imageToolPrompt.includes("image2"),
     imageCreateDefaultsToGptImage25: imageDefaultValidation?.ok === true && imageDefaultValidation.value.model === "gpt-image-2.5-sunburst" && imageDefaultValidation.value.quality === "auto" && imageToolPrompt.includes("gpt-image-2"),
     imageCreateDefaultTimeoutIsSixMinutes: DEFAULT_IMAGE_TIMEOUT_MS === 360_000,
@@ -445,14 +438,9 @@ async function main(): Promise<void> {
       imageEditNumberOutput.imageRefs?.[0] === "image_00000000-0000-4000-a000-000000000002",
     planOk:
       toolOk(plan[plan.length - 1]) &&
-      planOutput.summary === "2/5 completed" &&
-      planOutput.total === 5 &&
-      planOutput.completed === 2 &&
-      planOutput.inProgress === 1 &&
-      planOutput.pending === 2 &&
-      planOutput.items?.[0]?.status === "completed" &&
-      planOutput.items?.[0]?.subitems?.[0]?.status === "completed" &&
-      String(planTool.description).includes("split it into subitems") &&
+      // The plan itself is the call input; the model only needs the resulting progress.
+      JSON.stringify(planOutput) === JSON.stringify({ progress: "2/5" }) &&
+      String(planTool.description).includes("split a main item into subitems") &&
       JSON.stringify(planTool.inputSchema).includes("subitems"),
     truncatedGrepCounts:
       truncatedGrepOutput.matches === 1 &&

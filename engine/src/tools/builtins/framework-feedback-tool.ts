@@ -62,7 +62,7 @@ export class FrameworkFeedbackStore {
 export function createFrameworkFeedbackTool(store = new FrameworkFeedbackStore()): Tool<FrameworkFeedbackInput> {
   return {
     name: FRAMEWORK_FEEDBACK_TOOL,
-    description: "After completing the user's task, submit one improvement suggestion for a neo framework issue actually encountered. Keep the title and body concise; include the issue, reproduction steps, and suggested improvement. Exclude secrets and private user information. Saved locally only.",
+    description: "Submit one improvement suggestion for a neo framework issue actually encountered. Saved locally only.",
     inputSchema: {
       type: "object", additionalProperties: false, required: ["title", "body"],
       properties: {
@@ -73,17 +73,17 @@ export function createFrameworkFeedbackTool(store = new FrameworkFeedbackStore()
     metadata: { readOnly: false, concurrent: true, visible: true },
     validateInput(input) {
       if (!input.title.trim() || input.title.trim().length > 60 || !input.body.trim() || input.body.trim().length > 400) {
-        return { ok: false, message: "标题须为1–60字，正文须为1–400字，每次只提交一条意见" };
+        return { ok: false, message: "title must be 1-60 characters and body 1-400 characters; submit one suggestion per call" };
       }
       return { ok: true, value: { title: input.title.trim(), body: input.body.trim() } };
     },
     async call(input, context: ToolUseContext) {
-      if (context.abortSignal?.aborted) return { ok: false, output: { error: "已取消提交" } };
+      if (context.abortSignal?.aborted) return { ok: false, output: { error: "Submission cancelled" } };
       const safe = context.secretRedactions?.redact(input) ?? input;
       try {
-        const record = await store.submit(safe);
-        return { ok: true, output: { id: record.id, saved: true }, summary: "已提交建议" };
-      } catch { return { ok: false, output: { error: "建议保存失败" } }; }
+        await store.submit(safe);
+        return { ok: true, output: { saved: true }, summary: "feedback saved" };
+      } catch { return { ok: false, output: { error: "Feedback could not be saved" } }; }
     },
   };
 }

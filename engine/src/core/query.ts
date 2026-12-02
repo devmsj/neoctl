@@ -37,11 +37,11 @@ import { AssistantOutputFilter } from "./assistant-output-filter.js";
 import { buildContextMetrics, computeStaticTokens } from "./context-metrics.js";
 import { ContextTokenCalibration } from "./context-token-calibration.js";
 import { buildPromptCacheDiagnostics } from "./prompt-cache-telemetry.js";
-import { readImageNoteForStoragePathSync, type ImageRetention } from "./image-notes.js";
+import type { ImageRetention } from "./image-registry.js";
 import { withCompactionProgress, type CompactionStarted } from "./compaction-progress.js";
 import { SessionImageStore } from "./session-images.js";
 import { getImageRegistryFromMessages } from "./message-pipeline.js";
-import { isHistoricalUserMessage, omitHistoricalUserImagePixels } from "./historical-images.js";
+import { imageReference, isHistoricalUserMessage, omitHistoricalUserImagePixels } from "./historical-images.js";
 
 export interface SessionSettingsPatch {
   model?: string;
@@ -1128,9 +1128,10 @@ export function applyImageRetention(messages: readonly Message[]): Message[] {
 
     const blocks: MessageBlock[] = message.blocks.flatMap((block) => {
       if (block.type !== "image") return [block];
-      const label = block.label ?? "image";
-      const ref = block.imageId ?? block.imageAlias ?? label;
-      return [{ type: "text", text: `[image pixels omitted after ${retention} retention expired: ${label}; use image_inspect with ${ref} if visual inspection is needed]` }];
+      // Same id the registry lists, so the model never sees two names for one image.
+      const ref = imageReference(block) ?? block.label ?? "image";
+      const label = block.label && block.label !== ref ? ` "${block.label}"` : "";
+      return [{ type: "text", text: `[${ref}${label}: pixels no longer visible (${retention}); image_inspect it to look again]` }];
     });
     next[index] = {
       ...message,
@@ -1143,35 +1144,15 @@ export function applyImageRetention(messages: readonly Message[]): Message[] {
   return changed ? next : [...messages];
 }
 
+// Retention is decided when the pixels are loaded and recorded on the message; nothing is read from disk here.
 function resolveMessageImageRetention(message: Message): { retention: ImageRetention; ttlTurns: number } | undefined {
-  const metadataRetention = message.metadata?.imageRetention;
-  const noteRetention = retentionFromImageNotes(message);
-  const retention = isImageRetention(metadataRetention) ? metadataRetention : noteRetention;
-  if (!retention) return undefined;
+  const retention = message.metadata?.imageRetention;
+  if (!isImageRetention(retention)) return undefined;
   const metadataTtl = message.metadata?.imageTtlTurns;
-  const noteTtl = ttlFromImageNotes(message);
-  const ttlTurns = noteTtl ?? (typeof metadataTtl === "number" && Number.isFinite(metadataTtl)
+  const ttlTurns = typeof metadataTtl === "number" && Number.isFinite(metadataTtl)
     ? Math.max(1, Math.min(12, Math.round(metadataTtl)))
-    : 4);
+    : 4;
   return { retention, ttlTurns };
-}
-
-function retentionFromImageNotes(message: Message): ImageRetention | undefined {
-  for (const block of message.blocks) {
-    if (block.type !== "image" || !block.storage?.path) continue;
-    const note = readImageNoteForStoragePathSync(block.storage.path);
-    if (isImageRetention(note?.retention)) return note.retention;
-  }
-  return undefined;
-}
-
-function ttlFromImageNotes(message: Message): number | undefined {
-  for (const block of message.blocks) {
-    if (block.type !== "image" || !block.storage?.path) continue;
-    const note = readImageNoteForStoragePathSync(block.storage.path);
-    if (typeof note?.ttlTurns === "number" && Number.isFinite(note.ttlTurns)) return Math.max(1, Math.min(12, Math.round(note.ttlTurns)));
-  }
-  return undefined;
 }
 
 function isImageRetention(value: unknown): value is ImageRetention {

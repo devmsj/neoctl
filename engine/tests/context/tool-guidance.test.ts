@@ -19,11 +19,12 @@ test('image guidance has one owner and remains available through tool definition
     assert.equal(schema.includes(guide), false);
     assert.equal(tool.description.split(guide).length - 1, 1);
   }
-  assert.doesNotMatch(system, /quality=auto|hasTransparentPixels|imageRefs|before description, OCR/);
-  for (const text of ['quality=auto', 'gpt-image-2.5-flare', 'mode=edit', 'imageRefs', 'useLatestImage=true', 'validation failure', 'material output mismatches', 'hasTransparentPixels']) assert.ok(tool.description.includes(text), text);
+  assert.doesNotMatch(system, /quality=auto|transparent is reported|imageRefs|before describing/);
+  for (const text of ['quality=auto', 'gpt-image-2.5-flare', 'mode=edit', 'imageRefs', 'useLatestImage=true', 'validation failure', 'material output mismatches', 'transparent is reported only when verified']) assert.ok(tool.description.includes(text), text);
+  assert.doesNotMatch(tool.description, /MODEL_PROVIDER|hasAlphaChannel/);
   const inspect = createLoadImageTool();
   assert.ok(typeof inspect.description === 'string');
-  for (const text of ['mode=list', 'image registry', 'context compaction', '20MB', 'next message']) assert.ok(inspect.description.includes(text), text);
+  for (const text of ['mode=list', 'img_1', 'context compaction', '20MB', 'next message']) assert.ok(inspect.description.includes(text), text);
 });
 
 test('disabled image tools keep truthful capability fallbacks without detailed instructions', () => {

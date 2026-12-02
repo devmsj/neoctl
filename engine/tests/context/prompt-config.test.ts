@@ -103,7 +103,7 @@ test("every ContextManager build reloads the baseline and preserves tool/plugin/
     assert.doesNotMatch(after.systemPrompt, /engineering agent running inside neo/);
     for (const text of ["PLUGIN_CONTRACT", "APP_CONTRACT", "agentId=session-A", "48000 serialized characters", "within 1-200000", "Secrets:"]) assert.ok(after.systemPrompt.includes(text), text);
   }
-  assert.doesNotMatch(before.systemPrompt, /gpt-image-2\.5|quality=auto|imageRefs|hasTransparentPixels|context compaction retains/);
+  assert.doesNotMatch(before.systemPrompt, /gpt-image-2\.5|quality=auto|imageRefs|transparent is reported|context compaction keeps/);
   const noTools = await managers[0].build({ ...input, enabledTools: [] });
   assert.match(noTools.systemPrompt, /no drawing\/image generation\/editing tool/);
   assert.match(noTools.systemPrompt, /no image loading tool/);

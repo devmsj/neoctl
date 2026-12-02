@@ -10,7 +10,7 @@ const fallbackMessages = {
   'web.search': '搜索网页“{query}”',
   'image.generate': '生成图片“{name}”', 'image.edit': '编辑图片“{name}”',
   'image.inspect': '查看图片 {ref}', 'image.inspectMany': '查看 {count} 张图片', 'image.list': '列出会话中的图片',
-  'image.note': '记录图片 {ref} 的信息', 'image.noteMany': '记录 {count} 张图片的信息',
+ 
   'plan.title': '更新计划“{title}”', 'plan.count': '更新 {count} 项计划',
   'feedback.title': '提交建议“{title}”',
   'agent.runName': '启动子任务 {name}', 'agent.runPrompt': '启动子任务：{prompt}',
@@ -48,10 +48,6 @@ function fallbackDescriptor(tool, input = {}) {
       if(p.mode==='list') return d('image.list');
       const refs=Array.isArray(p.imageRefs)?p.imageRefs.filter(tidy):[];
       return refs.length>1 ? d('image.inspectMany',{count:refs.length}) : refs.length ? d('image.inspect',{ref:refs[0]}) : generic();
-    }
-    case 'image_note': {
-      const refs=Array.isArray(p.notes)&&p.notes.length?p.notes.map(n=>n.imageRef).filter(tidy):text('imageRef')?[p.imageRef]:[];
-      return refs.length>1?d('image.noteMany',{count:refs.length}):refs.length?d('image.note',{ref:refs[0]}):generic();
     }
     case 'plan_update': return text('title')?d('plan.title',{title:p.title}):Array.isArray(p.items)?d('plan.count',{count:p.items.length}):generic();
     case 'framework_feedback': return text('title')?d('feedback.title',{title:p.title}):generic();

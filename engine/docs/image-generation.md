@@ -42,7 +42,8 @@ Images are session resources, not positions in the current model context. `sessi
 
 - User attachments, tool-loaded images, generated images and assistant image blocks are persisted and registered **before** entering the inner query loop, history or transcript. These consumers receive the same normalized identity and payload reference.
 - New local imports and generated outputs keep their authoritative payload under the session's `attachments/images` directory. Moving/deleting a generated export does not remove its edit source. Re-importing the same path and bytes reuses identity; changing the file contents creates a new resource, without changing the old ID.
-- `image_inspect` returns copyable UUIDs and aliases, including when loading local paths. Use `{"mode":"list","offset":0,"limit":20}` to discover references without loading pixels; `limit` is 1–100. Results include availability and pagination. This removes the need to provoke errors to discover IDs.
+- `image_inspect` answers with one line naming the copyable reference (`img_N` for persistent aliases, otherwise the immutable ID), including when loading local paths, e.g. `Loaded img_3 "shot.png"; visible next turn only.` Use `{"mode":"list","offset":0,"limit":20}` to discover references without loading pixels (`{images:[{id,label,origin,unavailable?}], total, nextOffset?}`); `limit` is 1–100. This removes the need to provoke errors to discover IDs.
+- The context image directory lists `- img_N: "label" (origin), context="…"` per line; no URIs, MIME types or storage paths, so the id is the only thing to copy.
 - `image_inspect` and `image_create` share reference and payload resolution. Unknown references, ambiguous labels and known references with missing/corrupt payloads are different errors. None silently substitutes another image. Explicit multi-image order is preserved.
 - `next_turn` / `while_relevant` / `pinned` govern pixel visibility only. Expiration placeholders keep the immutable ID. Continuous compaction and restart do not unregister resources. The latest-image fallback remembers the most recently loaded/generated image; replaying preserved historical messages does not change it.
 - Compaction receives an authoritative catalog snapshot. Boundaries retain compatibility metadata, but are not the source of truth; the model-facing directory shows at most 20 entries and points to paginated discovery.
@@ -67,7 +68,21 @@ Automatic model-driven compaction reports its start before waiting for the summa
 - `requested`: the actual outgoing API parameters, including model, quality and other defaults.
 - `actual.model`, `actual.quality`, `actual.background`: **upstream-reported** values, or null when absent. These are not independent verification of internal model routing or compute.
 - `actual.images` and `images`: MIME type and dimensions inspected from returned bytes. Every image includes `hasAlphaChannel` (boolean, encoded alpha presence from PNG color type / WebP alpha flag; JPEG is false), independently of `hasTransparentPixels` (true/false where decoded, omitted if unknown). An opaque RGBA/LA PNG still has `hasAlphaChannel=true` and `hasTransparentPixels=false`. PNG palette/color-key `tRNS` transparency is not a separate alpha channel: it can have `hasAlphaChannel=false` and `hasTransparentPixels=true`. Do not equate channel presence with actual transparent pixels.
-- `warnings`: `{ code, field, message, requested?, actual?, remedy? }`, retained in the model-visible tool result and summarized in REPL/web output.
+- `warnings`: `{ code, field, message, requested?, actual?, remedy? }`, kept on the tool result for REPL/web.
+
+### What the model receives
+
+The model-visible tool result is compacted (`compactImageGenerationOutput`); the prompt and parameters are already in the call input:
+
+```json
+{ "images": [{ "id": "img_4", "label": "red-mug-icon", "size": "1254x1254", "format": "png", "transparent": false, "path": "…/red-mug-icon.png" }],
+  "model": "gpt-image-2.5-sunburst", "duration_ms": 41230,
+  "warnings": ["size: requested 1536x1024, got 1254x1254"] }
+```
+
+- `transparent` appears when `background` is not `auto`, or when the pixels are verifiably transparent; unknown transparency is omitted.
+- Warnings are one readable string each (`field: requested X, got Y` for mismatches). `MODEL_UNVERIFIED` and `QUALITY_UNVERIFIED` are not sent: the model cannot act on them.
+- Failures: `{ error, model, duration_ms, warnings? }`.
 
 Examples: `COUNT_MISMATCH`, `SIZE_MISMATCH`, `FORMAT_MISMATCH`, `TRANSPARENCY_MISMATCH`, `MODEL_UNVERIFIED`, `QUALITY_UNVERIFIED`, `UPSTREAM_QUALITY_MISMATCH`, `INVALID_OUTPUT_IMAGE`.
 

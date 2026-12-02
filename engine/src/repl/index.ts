@@ -4202,7 +4202,6 @@ function toolTitle(toolName: string): string {
     plan: "plan",
     agent: "subagent",
     load_image: "image load",
-    image_note: "image note",
     image_create: "image generation",
     secret_list: "secret list",
     secret_info: "secret info",
@@ -4378,10 +4377,6 @@ function formatToolResult(toolName: string, output: unknown, ok: boolean): { tex
 
   if (toolName === "image_create" && isRecord(output)) {
     return { text: formatImageGenerationToolResult(output, ok), format: "ansi", summaryMaxLines: 8 };
-  }
-
-  if (toolName === "image_note" && isRecord(output)) {
-    return { text: formatImageNoteToolResult(output, ok), format: "ansi", summaryMaxLines: 16 };
   }
 
   if (toolName === "plan" && isPlanToolPayload(output)) {
@@ -4662,46 +4657,6 @@ function formatImageGenerationToolResult(output: Record<string, unknown>, ok: bo
   return lines.join("\n");
 }
 
-function formatImageNoteToolResult(output: Record<string, unknown>, ok: boolean): string {
-  const failed = Array.isArray(output.failed) ? output.failed.filter(isImageNoteFailureLike) : [];
-  const recorded = Array.isArray(output.recorded) ? output.recorded.filter(isImageNoteRecordLike) : [];
-  const lines = [`${recorded.length} note${recorded.length === 1 ? "" : "s"} recorded`];
-  for (const item of recorded.slice(0, IMAGE_NOTE_PREVIEW_COUNT)) {
-    lines.push("", item.imageRef);
-    const note = item.note;
-    if (typeof note.caption === "string" && note.caption.trim()) lines.push(`${dimAnsi("caption")} ${note.caption.trim()}`);
-    if (typeof note.purpose === "string" && note.purpose.trim()) lines.push(`${dimAnsi("purpose")} ${note.purpose.trim()}`);
-    if (Array.isArray(note.detectedText) && note.detectedText.length > 0) lines.push(`${dimAnsi("text")} ${note.detectedText.filter((value): value is string => typeof value === "string" && value.trim().length > 0).join("; ")}`);
-    if (Array.isArray(note.tags) && note.tags.length > 0) lines.push(`${dimAnsi("tags")} ${note.tags.filter((value): value is string => typeof value === "string" && value.trim().length > 0).join(", ")}`);
-    if (typeof note.retention === "string") lines.push(`${dimAnsi("retention")} ${note.retention}${typeof note.ttlTurns === "number" ? `, ${note.ttlTurns} turns` : ""}`);
-  }
-  if (recorded.length > IMAGE_NOTE_PREVIEW_COUNT) lines.push(dimAnsi(`showing first ${IMAGE_NOTE_PREVIEW_COUNT} of ${recorded.length} notes`));
-  if (!ok || failed.length > 0) {
-    lines.push("", dimAnsi("failed"));
-    for (const failure of failed.slice(0, 5)) lines.push(`${failure.imageRef}: ${failure.error}`);
-    if (failed.length > 5) lines.push(dimAnsi(`${failed.length - 5} more failures`));
-  }
-  return lines.join("\n");
-}
-
-interface ImageNoteRecordLike {
-  imageRef: string;
-  note: Record<string, unknown>;
-}
-
-interface ImageNoteFailureLike {
-  imageRef: string;
-  error: string;
-}
-
-function isImageNoteRecordLike(value: unknown): value is ImageNoteRecordLike {
-  return isRecord(value) && typeof value.imageRef === "string" && isRecord(value.note);
-}
-
-function isImageNoteFailureLike(value: unknown): value is ImageNoteFailureLike {
-  return isRecord(value) && typeof value.imageRef === "string" && typeof value.error === "string";
-}
-
 function imageGenerationDuration(output: Record<string, unknown>): number | undefined {
   const value = output.duration ?? output.elapsed ?? output.durationMs ?? output.elapsedMs;
   return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.round(value)) : undefined;
@@ -4772,11 +4727,12 @@ function formatWebSearchToolResult(output: Record<string, unknown>, ok: boolean)
   const error = typeof output.error === "string" ? output.error : undefined;
   if (!ok || error) return ["failed", error ?? formatJson(output, 1200)].join("\n");
 
-  const provider = typeof output.provider === "string" ? output.provider : "unknown";
+  if (typeof output.summary === "string") return ["search summary", truncate(output.summary.replace(/\s+/gu, " "), 800)].join("\n");
+  const provider = typeof output.provider === "string" ? ` via ${output.provider}` : "";
   const query = typeof output.query === "string" ? output.query : "";
   const returnedResults = typeof output.returnedResults === "number" ? output.returnedResults : undefined;
   const results = Array.isArray(output.results) ? output.results : [];
-  const header = [`${returnedResults ?? results.length} web result(s) via ${provider}`];
+  const header = [`${returnedResults ?? results.length} web result(s)${provider}`];
   if (query) header.push(`query: ${query}`);
   if (output.truncated === true) header.push("truncated");
   if (results.length === 0) return [...header, "no results"].join("\n");
@@ -4790,7 +4746,7 @@ function formatWebSearchToolResult(output: Record<string, unknown>, ok: boolean)
     lines.push(`[${index + 1}] ${title}${published}`);
     if (url) lines.push(url);
     const highlights = Array.isArray(item.highlights) ? item.highlights.filter((value): value is string => typeof value === "string" && value.trim().length > 0) : [];
-    const snippet = highlights[0] ?? (typeof item.text === "string" ? item.text : undefined);
+    const snippet = (typeof item.snippet === "string" ? item.snippet : undefined) ?? highlights[0] ?? (typeof item.text === "string" ? item.text : undefined);
     if (snippet) lines.push(truncate(snippet.replace(/\s+/gu, " "), 400));
   });
   return lines.join("\n");
@@ -5254,7 +5210,6 @@ const EXEC_STDOUT_PREVIEW_LINES = 40;
 const EXEC_STDERR_PREVIEW_LINES = 60;
 const READ_CONTENT_PREVIEW_LINES = 80;
 const IMAGE_PROMPT_PREVIEW_LINES = 8;
-const IMAGE_NOTE_PREVIEW_COUNT = 8;
 const GREP_MATCH_PREVIEW_COUNT = 20;
 const GREP_CONTEXT_PREVIEW_LINES = 2;
 const LIST_ENTRY_PREVIEW_COUNT = 12;

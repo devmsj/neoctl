@@ -19,6 +19,8 @@ export interface WebSearchResult {
   text?: string;
   score?: number;
   raw?: Record<string, unknown>;
+  /** Provider prose without citations: a summary, not a source. */
+  summary?: boolean;
 }
 
 export interface SearchProviderResult {
@@ -275,7 +277,7 @@ function buildOpenAIWebSearchPrompt(input: SearchToolInput): string {
   if (input.excludeDomains?.length) constraints.push(`Exclude these domains: ${input.excludeDomains.join(", ")}.`);
   if (input.startPublishedDate) constraints.push(`Prefer sources published on or after ${input.startPublishedDate}.`);
   if (input.endPublishedDate) constraints.push(`Prefer sources published on or before ${input.endPublishedDate}.`);
-  constraints.push("For each result, cite the source URL and include a concise snippet.");
+  constraints.push("Write one short paragraph per result: one or two sentences on what that source says, ending with its citation. Do not repeat titles or URLs in the text.");
   return `Search the web for: ${input.query}\n\n${constraints.join("\n")}`;
 }
 
@@ -288,9 +290,16 @@ function extractOpenAIResults(response: Record<string, unknown>): WebSearchResul
     const content = Array.isArray(item.content) ? item.content : [];
     for (const part of content) {
       if (!isRecord(part)) continue;
-      const annotations = Array.isArray(part.annotations) ? part.annotations : [];
+      const messageText = stringFromUntrimmed(part.text) ?? stringFromUntrimmed(part.output_text) ?? "";
+      // In citation order, each source gets the text written since the previous citation in its paragraph,
+      // so several sources cited in one paragraph do not all receive the same snippet.
+      const annotations = (Array.isArray(part.annotations) ? part.annotations : [])
+        .filter(isRecord)
+        .sort((a, b) => (typeof a.start_index === "number" ? a.start_index : 0) - (typeof b.start_index === "number" ? b.start_index : 0));
+      let previousEnd: number | undefined;
       for (const annotation of annotations) {
-        const citation = mapOpenAICitation(annotation, stringFromUntrimmed(part.text) ?? stringFromUntrimmed(part.output_text) ?? "");
+        const citation = mapOpenAICitation(annotation, messageText, previousEnd);
+        if (typeof annotation.end_index === "number") previousEnd = annotation.end_index;
         if (citation && !results.has(citation.url)) results.set(citation.url, citation);
       }
     }
@@ -298,8 +307,9 @@ function extractOpenAIResults(response: Record<string, unknown>): WebSearchResul
 
   if (results.size > 0) return [...results.values()];
 
+  // No citations: the provider's prose is a summary, not a source with a URL.
   const text = output.map((item) => (isRecord(item) && item.type === "message" ? extractOpenAIMessageText(item) : "")).filter(Boolean).join("\n\n").trim();
-  return text ? [{ title: "OpenAI web search summary", url: "https://openai.com/search", text, highlights: [text] }] : [];
+  return text ? [{ title: "", url: "", text, summary: true }] : [];
 }
 
 function extractOpenAIMessageText(message: Record<string, unknown>): string {
@@ -311,38 +321,36 @@ function extractOpenAIMessageText(message: Record<string, unknown>): string {
     .trim();
 }
 
-function mapOpenAICitation(annotation: unknown, messageText: string): WebSearchResult | undefined {
+function mapOpenAICitation(annotation: unknown, messageText: string, previousEnd?: number): WebSearchResult | undefined {
   if (!isRecord(annotation)) return undefined;
   const url = stringFrom(annotation.url);
   if (!url) return undefined;
   const title = stringFrom(annotation.title) ?? url;
   const start = typeof annotation.start_index === "number" ? annotation.start_index : undefined;
   const end = typeof annotation.end_index === "number" ? annotation.end_index : undefined;
-  // Citation offsets locate the citation marker, not the source summary. Keep its
-  // surrounding paragraph and use offsets from this exact, untrimmed content part.
-  const snippet = citationParagraph(messageText, start, end);
-  return {
-    title,
-    url,
-    highlights: snippet ? [snippet] : undefined,
-    text: snippet || messageText || undefined,
-    raw: annotation,
-  };
+  // Citation offsets locate the citation marker, not the source summary: take the text before the marker
+  // within its paragraph, starting after the previous citation; offsets are into this exact, untrimmed part.
+  const paragraph = citationParagraphBounds(messageText, start, end);
+  if (!paragraph.valid || start === undefined) return { title, url, text: messageText.trim() || undefined };
+  const from = previousEnd !== undefined && previousEnd > paragraph.from && previousEnd <= start ? previousEnd : paragraph.from;
+  const own = start > from ? messageText.slice(from, start).trim() : "";
+  const snippet = own || messageText.slice(paragraph.from, paragraph.to).trim();
+  return { title, url, text: snippet || undefined };
 }
 
 function stringFromUntrimmed(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-function citationParagraph(text: string, start: number | undefined, end: number | undefined): string {
+function citationParagraphBounds(text: string, start: number | undefined, end: number | undefined): { from: number; to: number; valid: boolean } {
   if (start === undefined || end === undefined || !Number.isInteger(start) || !Number.isInteger(end)
-    || start < 0 || end <= start || end > text.length) return text.trim();
+    || start < 0 || end <= start || end > text.length) return { from: 0, to: text.length, valid: false };
   let from = 0, to = text.length;
   for (const boundary of text.matchAll(/\r?\n[ \t]*\r?\n/gu)) {
     if (boundary.index + boundary[0].length <= start) from = boundary.index + boundary[0].length;
     else if (boundary.index >= end) { to = boundary.index; break; }
   }
-  return text.slice(from, to).trim();
+  return { from, to, valid: true };
 }
 
 function openAIErrorMessage(body: Record<string, unknown>): string | undefined {

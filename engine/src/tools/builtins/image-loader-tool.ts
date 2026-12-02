@@ -7,7 +7,7 @@ import { supportsImageInput } from "../../model/context-window.js";
 import { getContextImageStore, imageRegistryForContext, resolveContextImage } from "../../core/session-images.js";
 import { resolveImageRefResult, formatImageRegistryForContext, loadImageData } from "../../core/image-registry.js";
 import type { Message, MessageBlock } from "../../types/messages.js";
-import type { ImageRetention } from "../../core/image-notes.js";
+import type { ImageRetention } from "../../core/image-registry.js";
 import type { Tool, ToolResult, ToolUseContext } from "../tool.js";
 
 export interface LoadImageToolInput {
@@ -16,8 +16,6 @@ export interface LoadImageToolInput {
   mode?: "inspect" | "list";
   offset?: number;
   limit?: number;
-  /** Assistant-supplied analysis context, returned in the tool result rather than as user text. */
-  prompt?: string;
   /** How long the loaded image pixels should remain directly visible in model context. */
   retention?: ImageRetention;
   /** For while_relevant, number of assistant turns to keep sending pixels unless reloaded. */
@@ -38,7 +36,6 @@ export interface LoadImageToolOutput {
   loadedImages: LoadedImageInfo[];
   failedRefs: string[];
   warnings?: string[];
-  prompt?: string;
   retention?: ImageRetention;
   ttlTurns?: number;
 }
@@ -86,17 +83,19 @@ function loadExternalImage(filePath: string): { base64: string; mimeType: string
   }
 }
 
+/** The short img_N when it is persisted on the image (stable across windows and restarts), else the immutable id. */
+function stableImageRef(entry: { id: string; imageId?: string; persistentAlias?: boolean }): string {
+  return entry.persistentAlias || !entry.imageId ? entry.id : entry.imageId;
+}
+
 export function createLoadImageTool(): Tool<LoadImageToolInput> {
   return {
     name: "image_inspect",
     description:
-      "When a historical image is not visible in the active context, load its pixels before description, OCR or visual analysis. Use IDs/labels from the image registry; context compaction retains references, not visual facts. " +
-      "Use mode=list (no imageRefs required) to discover persistent session image IDs with offset/limit pagination. Inspect results return reusable IDs; retention only controls pixel visibility. Load one or more images into the current context for direct visual inspection by the model. " +
-      "Supports two sources: (1) conversation history images via ids (img_1), labels, or numeric refs; " +
-      "(2) external files via absolute or relative file paths (e.g. ./screenshot.png, C:\\images\\photo.jpg). " +
-      "Supported model formats: PNG, JPEG, GIF, WebP. Convert BMP/SVG to PNG first. Actual content is validated regardless of extension. Max file size: 20MB. Both image edges must be <= 3000 pixels; oversized images are skipped with a warning. " +
-      "The loaded images become visible to you in the next message. " +
-      "This tool is available only when the current model supports image input.",
+      "Load image pixels into context so you can look at them: conversation images by id (img_1) or label, or image files by path. " +
+      "Do this before describing, reading text from, or comparing an image whose pixels are not currently visible; context compaction keeps image ids, not what they showed. " +
+      "mode=list pages through all session image ids without loading pixels. " +
+      "Files: PNG, JPEG, GIF or WebP up to 20MB with both edges <= 3000px (convert BMP/SVG to PNG first). The pixels appear in the next message.",
     inputSchema: {
       type: "object",
       properties: {
@@ -106,20 +105,16 @@ export function createLoadImageTool(): Tool<LoadImageToolInput> {
         imageRefs: {
           type: "array",
           items: { type: "string" },
-          description: "Image references: registry ids (img_1), labels, numeric refs (image 1, [img#2]), or file paths (./photo.png, /abs/path/img.jpg, C:\\images\\pic.png).",
-        },
-        prompt: {
-          type: "string",
-          description: "Optional assistant-supplied analysis context or question about the image(s). Returned in the tool result, not as a new user request.",
+          description: "Image ids (img_1), labels, or file paths (./photo.png, C:\\images\\pic.png).",
         },
         retention: {
           type: "string",
           enum: ["next_turn", "while_relevant", "pinned"],
-          description: "Model-chosen pixel retention. Use next_turn for one-off inspection/OCR, while_relevant for multi-turn visual work such as UI design, and pinned only for explicit long-lived references.",
+          description: "How long the pixels stay visible: next_turn (default) for a one-off look, while_relevant for multi-turn visual work, pinned only for long-lived references.",
         },
         ttlTurns: {
           type: "number",
-          description: "For while_relevant retention, number of assistant turns to keep the image pixels directly visible. Defaults to 4, range 1-12.",
+          description: "Turns to keep pixels visible for while_relevant, 1-12 (default 4).",
         },
       },
       required: [],
@@ -141,7 +136,6 @@ export function createLoadImageTool(): Tool<LoadImageToolInput> {
       return {
         imageRefs: record.imageRefs ?? [],
         mode: record.mode, offset: record.offset, limit: record.limit,
-        prompt: record.prompt,
         retention: record.retention,
         ttlTurns: record.ttlTurns,
       };
@@ -181,11 +175,13 @@ export function createLoadImageTool(): Tool<LoadImageToolInput> {
       if (input.mode === "list") {
         const offset = input.offset ?? 0;
         const limit = input.limit ?? 20;
+        // One id per image, the same img_N the registry and placeholders use.
         const images = registry.images.slice(offset, offset + limit).map(entry => ({
-          id: entry.imageId ?? entry.id, alias: entry.id, label: entry.label, mimeType: entry.mimeType, origin: entry.origin,
-          available: Boolean(loadImageData(entry)),
+          id: stableImageRef(entry), label: entry.label, origin: entry.origin,
+          ...(loadImageData(entry) ? {} : { unavailable: true }),
         }));
-        return { ok: true, output: { images, total: registry.images.length, offset, nextOffset: offset + images.length < registry.images.length ? offset + images.length : null } };
+        const nextOffset = offset + images.length < registry.images.length ? offset + images.length : undefined;
+        return { ok: true, output: { images, total: registry.images.length, ...(nextOffset !== undefined ? { nextOffset } : {}) } };
       }
       const loadedImages: LoadedImageInfo[] = [];
       const failedRefs: string[] = [];
@@ -196,7 +192,7 @@ export function createLoadImageTool(): Tool<LoadImageToolInput> {
         const explicitPath = /[\\/]/u.test(ref) && path.extname(ref).toLowerCase() in SUPPORTED_EXTENSIONS;
         const resolution = explicitPath ? { status: "not-found" as const } : resolveImageRefResult(registry, ref);
         if (resolution.status === "ambiguous") {
-          failedRefs.push(`${ref} (ambiguous; use one of: ${resolution.candidates.map((entry) => entry.imageId ?? entry.id).join(", ")})`);
+          failedRefs.push(`${ref} (ambiguous; use one of: ${resolution.candidates.map(stableImageRef).join(", ")})`);
           continue;
         }
         if (resolution.status === "resolved") {
@@ -222,7 +218,7 @@ export function createLoadImageTool(): Tool<LoadImageToolInput> {
               : undefined,
           });
           loadedImages.push({
-            id: entry.imageId ?? entry.id,
+            id: stableImageRef(entry),
             imageId: entry.imageId, alias: entry.id,
             label: entry.label,
             mimeType: validated.mimeType,
@@ -247,7 +243,7 @@ export function createLoadImageTool(): Tool<LoadImageToolInput> {
           catch (error) { failedRefs.push(`${ref} (${String(error)})`); continue; }
           imageBlocks.push(block);
           loadedImages.push({
-            id: block.imageId!, imageId: block.imageId, alias: block.imageAlias,
+            id: block.imageAlias ?? block.imageId!, imageId: block.imageId, alias: block.imageAlias,
             label: result.label, mimeType: result.mimeType, origin: "external", storagePath: block.storage?.path,
           });
           continue;
@@ -297,7 +293,6 @@ export function createLoadImageTool(): Tool<LoadImageToolInput> {
         loadedImages,
         failedRefs,
         warnings,
-        prompt: input.prompt,
         retention,
         ttlTurns,
       };
@@ -315,11 +310,15 @@ export function createLoadImageTool(): Tool<LoadImageToolInput> {
         return { id: `image-list-${Date.now()}-${Math.random()}`, role: "tool_result", createdAt: new Date().toISOString(), blocks: [{ type: "tool_result", toolUseId: request.id, name: "image_inspect", ok: true, output: result.output }] };
       }
       const output = result.output as LoadImageToolOutput;
+      // One line: which images, and for how long their pixels stay visible.
+      const visibility = output.retention === "pinned" ? "visible until unpinned"
+        : output.retention === "while_relevant" ? `visible for ${output.ttlTurns ?? 4} turns`
+        : "visible next turn only";
       const text = result.ok
         ? [
-          output.loadedImages.length ? `Images loaded into context: ${output.loadedImages.map((i) => `${i.id}${i.alias ? ` (${i.alias})` : ""}: ${i.label ?? "image"}`).join(", ")}. You can now see them directly.` : "No image pixels were loaded into context.",
-          output.prompt ? `Assistant-supplied analysis context (tool argument, not a user request): ${JSON.stringify(output.prompt)}` : "",
-          output.retention ? `Image pixel retention: ${output.retention}${output.ttlTurns ? ` for ${output.ttlTurns} turn(s)` : ""}. Reload or change retention if the visual context is still needed.` : "",
+          output.loadedImages.length
+            ? `Loaded ${output.loadedImages.map((i) => `${i.id}${i.label && i.label !== i.id ? ` "${i.label}"` : ""}`).join(", ")}; ${visibility}.`
+            : "No image pixels were loaded.",
           ...(output.warnings ?? []),
           output.failedRefs.length > 0 ? `Failed: ${output.failedRefs.join(", ")}` : "",
         ].filter(Boolean).join("\n")

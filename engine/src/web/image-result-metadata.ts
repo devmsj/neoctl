@@ -29,10 +29,19 @@ export function imageResultMetadata(output: unknown): ImageResultMetadata | unde
     background: text(data.background), prompt: text(data.prompt), mode: text(data.mode), semanticName: text(data.semanticName),
     provider:text(data.provider),sourceImages:typeof data.sourceImages==='number'?data.sourceImages:undefined,
     revisedPrompt:text(data.revisedPrompt),startedAt:text(data.startedAt),finishedAt:text(data.finishedAt),
-    durationMs:typeof (data.duration ?? data.durationMs)==='number'?Number(data.duration ?? data.durationMs):undefined,
+    durationMs:typeof (data.duration ?? data.durationMs ?? data.duration_ms)==='number'?Number(data.duration ?? data.durationMs ?? data.duration_ms):undefined,
+    // Current results state an image's actual size as "WxH" and its format; older ones carried width/height/mimeType.
     images: data.images.map(value => {
       const image = value && typeof value === "object" ? value as Record<string, unknown> : {};
-      return { label: text(image.label), width: dimension(image.width), height: dimension(image.height), mimeType: text(image.mimeType), hasAlphaChannel: flag(image.hasAlphaChannel), hasTransparentPixels: flag(image.hasTransparentPixels) };
+      const size = typeof image.size === "string" ? /^(\d+)x(\d+)$/u.exec(image.size) : null;
+      return {
+        label: text(image.label),
+        width: dimension(image.width) ?? (size ? Number(size[1]) : undefined),
+        height: dimension(image.height) ?? (size ? Number(size[2]) : undefined),
+        mimeType: text(image.mimeType) ?? (typeof image.format === "string" ? `image/${image.format}` : undefined),
+        hasAlphaChannel: flag(image.hasAlphaChannel),
+        hasTransparentPixels: flag(image.hasTransparentPixels) ?? flag(image.transparent),
+      };
     }),
   };
 }

@@ -1,15 +1,16 @@
 import type { Tool, ToolResult } from "../tool.js";
 import { createSearchProvider, type SearchProvider, type SearchToolInput, type WebSearchResult } from "./search-providers.js";
+import { cleanSearchSnippet, cleanSearchUrl, type CleanSearchResult } from "./search-result-text.js";
 
 export interface WebSearchToolInput extends SearchToolInput {
   provider?: string;
 }
 
+/** One entry per source: what it is, where it is and what it says. The query is the call input. */
 export interface WebSearchToolOutput {
-  query: string;
-  provider: string;
-  returnedResults: number;
-  results: WebSearchResult[];
+  results?: CleanSearchResult[];
+  /** Provider prose when it cited no sources. */
+  summary?: string;
   truncated?: boolean;
   error?: string;
 }
@@ -22,19 +23,17 @@ export interface CreateSearchToolOptions {
 
 const DEFAULT_NUM_RESULTS = 5;
 const MAX_NUM_RESULTS = 10;
-const MAX_HIGHLIGHTS_PER_RESULT = 6;
-const MAX_HIGHLIGHT_CHARS = 800;
-const MAX_TEXT_CHARS = 1600;
+const MAX_SUMMARY_CHARS = 4000;
 
 export function createSearchTool(options: CreateSearchToolOptions = {}): Tool<WebSearchToolInput> {
   return {
     name: "web_search",
-    description: options.description ?? "Search the web for current information. OpenAI Responses web search is the default provider and inherits the configured OpenAI URL and API key. Use Exa's official MCP service only when OpenAI search is unavailable or only partially available for the requested queries. Use file_search for local workspace text lookup. Do not explicitly select Exa unless the user requests it or OpenAI has failed or returned incomplete availability.",
+    description: options.description ?? "Search the web for current information. Returns results with title, url and a snippet of what each source says. OpenAI is the default provider; select exa only when the user asks or OpenAI search failed or was incomplete. Use file_search for local workspace text.",
     inputSchema: {
       type: "object",
       properties: {
         query: { type: "string", description: "Web search query." },
-        provider: { type: "string", description: "Optional backend provider name. OpenAI is the default. Select exa only when the user requests it or OpenAI search is unavailable or partially unavailable for the requested queries." },
+        provider: { type: "string", description: "Optional provider: openai (default) or exa." },
         numResults: { type: "integer", description: `Maximum number of results to return, 1-${MAX_NUM_RESULTS}. Defaults to ${DEFAULT_NUM_RESULTS}.` },
         includeDomains: {
           type: "array",
@@ -93,37 +92,20 @@ export function createSearchTool(options: CreateSearchToolOptions = {}): Tool<We
       } catch (error) {
         return {
           ok: false,
-          output: {
-            query: input.query,
-            provider: input.provider?.trim() || "unknown",
-            returnedResults: 0,
-            results: [],
-            error: error instanceof Error ? error.message : String(error),
-          } satisfies WebSearchToolOutput,
+          output: { error: error instanceof Error ? error.message : String(error) } satisfies WebSearchToolOutput,
         };
       }
 
       callOptions.onProgress?.({ toolName: "web_search", message: `Searching the web with ${provider.name}` });
       try {
         const providerResult = await provider.search(input, context.abortSignal);
-        const output: WebSearchToolOutput = {
-          query: input.query,
-          provider: providerResult.provider,
-          returnedResults: providerResult.results.length,
-          results: normalizeResults(providerResult.results),
-        };
-        return { ok: true, output, summary: `${output.returnedResults} web result(s)` };
+        const output = searchOutput(providerResult.results);
+        return { ok: true, output, summary: output.summary ? "search summary" : `${output.results?.length ?? 0} web result(s)` };
       } catch (error) {
         const providerName = provider.name;
         return {
           ok: false,
-          output: {
-            query: input.query,
-            provider: providerName,
-            returnedResults: 0,
-            results: [],
-            error: error instanceof Error ? error.message : String(error),
-          } satisfies WebSearchToolOutput,
+          output: { error: `${providerName}: ${error instanceof Error ? error.message : String(error)}` } satisfies WebSearchToolOutput,
         };
       }
     },
@@ -136,51 +118,29 @@ export function createSearchTool(options: CreateSearchToolOptions = {}): Tool<We
 
 export const searchTool = createSearchTool();
 
-function normalizeResults(results: readonly WebSearchResult[]): WebSearchResult[] {
-  return results.map((result) => ({
-    title: trimText(result.title, 400),
-    url: result.url,
-    published: result.published,
-    author: result.author,
-    score: result.score,
-    highlights: result.highlights
-      ?.map((highlight) => trimText(highlight, MAX_HIGHLIGHT_CHARS))
-      .filter(Boolean)
-      .slice(0, MAX_HIGHLIGHTS_PER_RESULT),
-    text: result.text ? trimText(result.text, MAX_TEXT_CHARS) : undefined,
-  }));
+function searchOutput(results: readonly WebSearchResult[]): WebSearchToolOutput {
+  const summary = results.find((result) => result.summary)?.text?.trim();
+  if (summary && results.every((result) => result.summary)) return { summary: trimText(summary, MAX_SUMMARY_CHARS) };
+  return { results: results.filter((result) => !result.summary && result.url).map(cleanResult) };
+}
+
+/** Title, clean URL, one snippet (highlights and text are the same prose from providers), date when known. */
+function cleanResult(result: WebSearchResult): CleanSearchResult {
+  const title = trimText(result.title, 300);
+  const snippet = cleanSearchSnippet(result.highlights?.length ? result.highlights.join("\n") : result.text, title, result.url);
+  return { title, url: cleanSearchUrl(result.url), ...(snippet ? { snippet } : {}), ...(result.published ? { published: result.published } : {}) };
 }
 
 function shrinkSearchOutputForTransport(output: unknown, maxChars: number): unknown {
-  if (!isSearchOutput(output)) return output;
-  const serialized = JSON.stringify(output);
-  if (serialized.length <= maxChars) return output;
-
-  const shrunk: WebSearchToolOutput = {
-    ...output,
-    truncated: true,
-    results: output.results.map((result) => ({
-      title: trimText(result.title, 240),
-      url: result.url,
-      published: result.published,
-      author: result.author,
-      highlights: result.highlights?.slice(0, 3).map((highlight) => trimText(highlight, 300)),
-      text: result.text ? trimText(result.text, 600) : undefined,
-      score: result.score,
-    })),
-  };
-  return JSON.stringify(shrunk).length <= maxChars
-    ? shrunk
-    : {
-        ...shrunk,
-        results: shrunk.results.slice(0, Math.max(1, Math.floor(shrunk.results.length / 2))),
-      };
+  if (!isSearchOutput(output) || !output.results || JSON.stringify(output).length <= maxChars) return output;
+  const shrunk: WebSearchToolOutput = { results: output.results.map((result) => ({ ...result, ...(result.snippet ? { snippet: trimText(result.snippet, 240) } : {}) })), truncated: true };
+  return JSON.stringify(shrunk).length <= maxChars ? shrunk : { ...shrunk, results: shrunk.results!.slice(0, Math.max(1, Math.floor(shrunk.results!.length / 2))) };
 }
 
 function isSearchOutput(value: unknown): value is WebSearchToolOutput {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
-  return typeof record.query === "string" && typeof record.provider === "string" && Array.isArray(record.results);
+  return Array.isArray(record.results) || typeof record.summary === "string";
 }
 
 function trimText(value: string, maxChars: number): string {

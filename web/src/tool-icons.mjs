@@ -44,10 +44,6 @@ export const toolIcons = {
     "name": "读取图片",
     "body": "<rect x=\"3\" y=\"4\" width=\"22\" height=\"20\" rx=\"1.5\" /><circle cx=\"9\" cy=\"10\" r=\"2\" /><path d=\"m4 21 7-7 5 5 4-5 5 7\" /><g class=\"motion scan\"><circle cx=\"20\" cy=\"19\" r=\"4.5\" /><path d=\"m23 22 3 3\" /></g>"
   },
-  "image_note": {
-    "name": "记录图片",
-    "body": "<rect x=\"3\" y=\"4\" width=\"15\" height=\"18\" rx=\"1.5\" /><circle cx=\"8\" cy=\"9\" r=\"1.5\" /><path d=\"m4 19 5-6 6 6\" /><rect x=\"14\" y=\"14\" width=\"11\" height=\"11\" rx=\"1.5\" /><path d=\"M17 18h5 M17 21h4\" class=\"motion draw\" />"
-  },
   "plan_update": {
     "name": "任务计划",
     "body": "<rect x=\"5\" y=\"5\" width=\"19\" height=\"20\" rx=\"1.5\" /><rect x=\"10\" y=\"3\" width=\"9\" height=\"4\" rx=\"1.5\" /><path d=\"M9 11h2 M14 11h6 M9 16h2 M14 16h6 M9 21h2 M14 21h6\" class=\"motion reveal\" /><path d=\"m8 15 2 2 3-4\" class=\"motion tick\" />"

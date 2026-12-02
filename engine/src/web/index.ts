@@ -4749,8 +4749,8 @@ function buildToolResultDisplay(toolName: string, output: unknown, ok: boolean):
     subject = undefined;
     purpose = undefined;
   } else if (toolName === "web_search") {
-    subject = stringValue(data.query);
-    pushToolPreview(previews, undefined, "list", searchPreview(data));
+    // The query is the call input; results live once, in the observation projection.
+    subject = undefined;
   } else if (toolName === "image_create") {
     subject = stringValue(data.semanticName);
     pushToolFact(facts, "图片", `${numberValue(data.returnedImages) ?? arrayLength(data.images)} 张`);
@@ -4793,13 +4793,6 @@ function pushToolPreview(previews: UiToolPreview[], label: string | undefined, k
   previews.push({ label, kind, content: truncate(content, 1400) });
 }
 
-function searchPreview(data: Record<string, unknown>): string {
-  if (!Array.isArray(data.results)) return "";
-  return data.results.slice(0, 4).filter(isRecord).map((result) => {
-    const title = stringValue(result.title) || stringValue(result.url) || "";
-    return title;
-  }).filter(Boolean).join("\n");
-}
 
 function pushToolFact(facts: UiToolFact[], label: string, value: unknown, code = false, tone: UiToolFact["tone"] = "neutral"): void {
   const normalized = stringValue(value);
@@ -4856,90 +4849,38 @@ function fileToolResultText(toolName: string, output: Record<string, unknown>, o
 function formatToolResult(toolName: string, output: unknown, ok: boolean): { text: string; bodyTitle?: string; format?: UiLine["format"]; full?: boolean; summaryMaxLines?: number } {
   if (FILE_TOOLS.has(toolName) && isRecord(output)) return { text: fileToolResultText(toolName, output, ok) };
   if (TERMINAL_TOOLS.has(toolName) && isRecord(output)) return { text: terminalResultText(output, ok) };
-  if (toolName === "web_search" && isRecord(output)) return { text: formatWebSearchToolResult(output, ok), summaryMaxLines: EXPANDED_SUMMARY_MAX_LINES };
+  if (toolName === "web_search" && isRecord(output)) return { text: formatWebSearchToolResult(output, ok) };
   if (toolName === "image_create" && isRecord(output)) return { text: formatImageGenerationToolResult(output, ok), format: "plain", summaryMaxLines: 4 };
   const resources = toolResources(output);
   if (resources?.length) return { text: ok ? "资源已准备好。" : "资源准备失败。", full: true, bodyTitle: ok ? "资源已就绪" : "资源准备失败" };
   if (toolName === "plan_update" && isWebPlanPayload(output)) return { text: serializeWebPlanPayload(output), full: true, bodyTitle: webPlanBodyTitle(output) };
+  // Current results carry only the progress; the plan itself is the call input.
+  if (toolName === "plan_update" && isRecord(output) && typeof output.progress === "string") return { text: output.progress };
   if (typeof output === "string") return { text: output, format: hasAnsi(output) ? "ansi" : undefined, summaryMaxLines: EXPANDED_SUMMARY_MAX_LINES };
   return { text: `${ok ? "ok" : "failed"}\n${formatReplData(output, 6000)}`, summaryMaxLines: EXPANDED_SUMMARY_MAX_LINES };
 }
 
+/** One line; images, prompt and parameters are rendered from the image blocks, call input and imageResult. */
 function formatImageGenerationToolResult(output: Record<string, unknown>, ok: boolean): string {
   const error = typeof output.error === "string" ? output.error : undefined;
-  const mode = output.mode === "edit" ? "edit" : "generate";
-  if (!ok || error) return [`image ${mode} failed`, error ?? formatReplData(output, 1200)].join("\n");
-  const provider = typeof output.provider === "string" ? output.provider : "openai";
-  const model = typeof output.model === "string" ? output.model : undefined;
-  const returnedImages = typeof output.returnedImages === "number" ? output.returnedImages : Array.isArray(output.images) ? output.images.length : undefined;
-  const size = typeof output.size === "string" ? output.size : undefined;
-  const quality = typeof output.quality === "string" ? output.quality : undefined;
-  const format = typeof output.outputFormat === "string" ? output.outputFormat : undefined;
-  const sourceImages = typeof output.sourceImages === "number" ? output.sourceImages : undefined;
-  const prompt = typeof output.prompt === "string" ? output.prompt.trim() : "";
-  const semanticName = typeof output.semanticName === "string" ? output.semanticName.trim() : "";
-  const background = typeof output.background === "string" ? output.background : undefined;
-  const startedAtIso = typeof output.startedAtIso === "string" ? output.startedAtIso : undefined;
-  const finishedAtIso = typeof output.finishedAtIso === "string" ? output.finishedAtIso : undefined;
-  const revisedPrompt = Array.isArray(output.images)
-    ? output.images
-      .filter(isRecord)
-      .map((image) => typeof image.revisedPrompt === "string" ? image.revisedPrompt.trim() : "")
-      .find((value) => Boolean(value))
-    : undefined;
-  const lines = [`${mode === "edit" ? "edited" : "generated"} ${returnedImages ?? 0} image${returnedImages === 1 ? "" : "s"}`];
-  const details = [provider, model, size, quality && quality !== "auto" ? quality : undefined, format].filter((value): value is string => Boolean(value));
-  if (details.length > 0) lines.push(`${output.requested ? "requested: " : ""}${details.join("  ")}`);
-  if (isRecord(output.actual)) {
-    lines.push(`upstream-reported quality: ${String(output.actual.quality ?? "unreported")}`);
-    if (Array.isArray(output.images)) for (const image of output.images.filter(isRecord)) {
-      if (typeof image.width === "number" && typeof image.height === "number") lines.push(`actual image: ${image.width}x${image.height}  ${String(image.mimeType ?? "")}`);
-    }
-  }
-  if (Array.isArray(output.warnings)) for (const warning of output.warnings.filter(isRecord)) {
-    lines.push(`warning [${String(warning.code ?? "IMAGE_WARNING")}]: ${String(warning.message ?? "")}`);
-  }
-  if (sourceImages !== undefined) lines.push(`source images: ${sourceImages}`);
-  const duration = imageGenerationDuration(output);
-  if (duration !== undefined) lines.push(`duration: ${duration}ms`);
-  if (prompt) lines.push(`prompt: ${prompt}`);
-  if (revisedPrompt && revisedPrompt !== prompt) lines.push(`revisedPrompt: ${revisedPrompt}`);
-  lines.push(`mode: ${mode}`);
-  if (semanticName) lines.push(`semanticName: ${semanticName}`);
-  if (background) lines.push(`background: ${background}`);
-  if (startedAtIso) lines.push(`startedAt: ${startedAtIso}`);
-  if (finishedAtIso) lines.push(`finishedAt: ${finishedAtIso}`);
-  return lines.join("\n");
+  if (!ok || error) return error ?? "image generation failed";
+  const count = typeof output.returnedImages === "number" ? output.returnedImages : Array.isArray(output.images) ? output.images.length : 0;
+  const warnings = Array.isArray(output.warnings) ? output.warnings.length : 0;
+  return `${count} image${count === 1 ? "" : "s"}${warnings ? `, ${warnings} warning${warnings === 1 ? "" : "s"}` : ""}`;
 }
 
 function imageGenerationDuration(output: Record<string, unknown>): number | undefined {
-  const value = output.duration ?? output.elapsed ?? output.durationMs ?? output.elapsedMs;
+  const value = output.duration ?? output.elapsed ?? output.durationMs ?? output.elapsedMs ?? output.duration_ms;
   return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.round(value)) : undefined;
 }
 
+/** One line; results are rendered from the observation projection. */
 function formatWebSearchToolResult(output: Record<string, unknown>, ok: boolean): string {
   const error = typeof output.error === "string" ? output.error : undefined;
-  if (!ok || error) return ["failed", error ?? formatReplData(output, 1200)].join("\n");
-  const provider = typeof output.provider === "string" ? output.provider : "unknown";
-  const query = typeof output.query === "string" ? output.query : "";
-  const returnedResults = typeof output.returnedResults === "number" ? output.returnedResults : undefined;
-  const results = Array.isArray(output.results) ? output.results : [];
-  const lines = [`${returnedResults ?? results.length} web result(s) via ${provider}`];
-  if (query) lines.push(`query: ${query}`);
-  if (output.truncated === true) lines.push("truncated");
-  if (results.length === 0) return [...lines, "no results"].join("\n");
-  results.slice(0, 8).forEach((item, index) => {
-    if (!isRecord(item)) return;
-    const title = typeof item.title === "string" && item.title.trim() ? item.title.trim() : "Untitled";
-    const url = typeof item.url === "string" ? item.url : "";
-    const published = typeof item.published === "string" ? `  ${item.published}` : "";
-    lines.push(`[${index + 1}] ${title}${published}`);
-    if (url) lines.push(url);
-    const highlights = Array.isArray(item.highlights) ? item.highlights.filter((value): value is string => typeof value === "string" && value.trim().length > 0) : [];
-    const snippet = highlights[0] ?? (typeof item.text === "string" ? item.text : undefined);
-    if (snippet) lines.push(truncate(snippet.replace(/\s+/gu, " "), 400));
-  });
-  return lines.join("\n");
+  if (!ok || error) return error ?? "search failed";
+  if (typeof output.summary === "string") return "summary";
+  const count = Array.isArray(output.results) ? output.results.length : 0;
+  return `${count} result${count === 1 ? "" : "s"}${output.truncated === true ? "+" : ""}`;
 }
 
 function formatReplData(value: unknown, maxLength: number): string {

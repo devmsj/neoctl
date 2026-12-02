@@ -10,9 +10,9 @@ export function terminalObservation(line, tasks=[], lines=[]) {
 }
 // References are exact protocol IDs or labels, never extracted from assistant text.
 export function referencedImages(line, sources=[]) {
-  if(!['image_inspect','image_note'].includes(line?.toolName))return []
+  if(line?.toolName!=='image_inspect')return []
   const p=line.activity?.input||{}
-  const refs=line.toolName==='image_inspect'?p.imageRefs:p.notes?.map(n=>n.imageRef)||(p.imageRef?[p.imageRef]:[])
+  const refs=p.imageRefs
   if(!Array.isArray(refs))return []
   return sources.filter(image=>refs.includes(image.imageId)||refs.includes(image.label))
 }

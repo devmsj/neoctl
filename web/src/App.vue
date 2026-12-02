@@ -3837,7 +3837,6 @@ function renderLine(line) {
   if (isPlanToolLine(line)) return renderPlanResult(line)
   if (isImageCreateResultLine(line)) return renderImageCreateResult(line)
   if (lineResources(line).length) return renderLineResources(line)
-  if (isImageNoteLine(line)) return renderImageNoteResult(line)
   if (isSkillReadLine(line)) return renderSkillReadResult(line)
   const text = lineText(line)
   const exposedResources = exposedResourcesBeforeLine(line)
@@ -3911,6 +3910,8 @@ function parsePlanResult(line) {
   const parsed = parseFirstJsonObject(raw)
   const structured = parsed?.output && typeof parsed.output === 'object' ? parsed.output : parsed
   if (Array.isArray(structured?.items)) return structured
+  // Current results carry only the progress; the plan is the call input.
+  if (Array.isArray(line?.activity?.input?.items)) return line.activity.input
 
   const lines = raw.split(/\r?\n/).map((item) => item.trim()).filter(Boolean)
   const summary = /^(\d+)\s*\/\s*(\d+)\s+completed/i.exec(lines[0] || '')
@@ -3969,11 +3970,6 @@ function isImageCreateResultLine(line) {
   return isImageCreateLine(line) && /\b(ok|failed|generated|edited|image\s+(?:generate|edit)\s+failed)\b/i.test(String(line?.text || ''))
 }
 
-function isImageNoteLine(line) {
-  const title = String(line?.title || '').toLowerCase()
-  return line?.kind === 'tool' && title === 'image_note'
-}
-
 function isSkillReadLine(line) {
   const title = String(line?.title || '').toLowerCase()
   return line?.kind === 'tool' && title === 'skill_read'
@@ -3990,37 +3986,6 @@ function skillReadName(text) {
     /(?:^|\s)id:\s*([^\s]+)/i.exec(value)?.[1]
   const cleaned = String(name || '').trim()
   return cleaned ? cleaned : ''
-}
-
-function renderImageNoteResult(line) {
-  return sanitizeMarkdown(marked.parse(`图片记录${imageNoteLabel(line?.text || '')}`))
-}
-
-function imageNoteLabel(text) {
-  const label = firstImageNoteLabel(text)
-  return label ? ` ${label}` : ''
-}
-
-function firstImageNoteLabel(text) {
-  const value = String(text || '')
-  const filename = /(?:^|\s)(?:storagePath|path|file|filename):\s*([^\s]+\.(?:png|jpe?g|webp|gif|bmp|avif|txt))/i.exec(value)?.[1]
-  const filenameLabel = filename ? cleanImageNoteLabel(filename.split(/[\\/]/).pop() || '') : ''
-  if (filenameLabel) return filenameLabel
-  const imageRef = /(?:^|\s)imageRef:\s*([^\s]+)/i.exec(value)?.[1]
-  const refLabel = cleanImageNoteLabel(imageRef || '')
-  if (refLabel) return refLabel
-  const tag = /(?:^|\s)tags:\s*(?:[-*]\s*)?([^\n\r,，]+)/i.exec(value)?.[1] ||
-    /(?:^|\s)detectedText:\s*(?:[-*]\s*)?([^\n\r,，]+)/i.exec(value)?.[1] ||
-    /(?:^|\s)caption:\s*([^.,，。;\n\r]{2,24})/i.exec(value)?.[1]
-  return cleanImageNoteLabel(tag || '')
-}
-
-function cleanImageNoteLabel(value) {
-  let text = String(value || '').trim()
-  text = text.replace(/\.base64\.txt$/i, '').replace(/\.(?:png|jpe?g|webp|gif|bmp|avif|txt)$/i, '')
-  text = text.replace(/^[-*]\s*/, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim()
-  if (!text || /^ok$/i.test(text)) return ''
-  return text.length > 18 ? `${text.slice(0, 18)}...` : text
 }
 
 async function repairRuntimeSessionBinding() {
@@ -4725,7 +4690,7 @@ function activityTerminalTask(line){
   return id?[...(state.backgroundTasks||[]),...(state.terminalTaskHistory||[]),...(state.observedBackgroundTasks||[]),...(state.observedTerminalTaskHistory||[])].find(t=>t.kind==='terminal'&&t.sessionId===id):undefined
 }
 function observationImages(line){
-  if(!['image_inspect','image_note'].includes(line?.toolName))return []
+  if(line?.toolName!=='image_inspect')return []
   const direct=lineImagePreviews(line)
   if(direct.length)return direct
   const images=(state.lines||[]).flatMap(directLineImagePreviews)

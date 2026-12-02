@@ -27,7 +27,7 @@ test('historical user images become in-place placeholders with unique references
   const [h1, h2, p, l] = applyImageRetention([historical, other, pending, live]);
   assert.deepEqual(h1!.blocks.map(block => block.type), ['text', 'text', 'text', 'text'], 'order and position are preserved');
   const placeholder = (h1!.blocks[2] as { text: string }).text;
-  assert.match(placeholder, /^\[Image img_7 \(shown as \[img#1\] in this message, image\/jpeg\)/);
+  assert.match(placeholder, /^\[Image img_7 \(shown as \[img#1\] in this message\) attached/);
   assert.match(placeholder, /image_inspect with imageRefs \["img_7"\]/);
   // The same display label in another message maps to different unique references.
   assert.match((h2!.blocks[1] as { text: string }).text, /Image img_1 \(shown as \[img#1\]/);
@@ -38,7 +38,7 @@ test('historical user images become in-place placeholders with unique references
 });
 
 test('placeholder falls back to the immutable image id and never invents a reference', () => {
-  assert.match(historicalImagePlaceholder(image(undefined, '[img#3]', 'image_abc') as never), /Image image_abc \(shown as \[img#3\] in this message, image\/jpeg\)/);
+  assert.match(historicalImagePlaceholder(image(undefined, '[img#3]', 'image_abc') as never), /Image image_abc \(shown as \[img#3\] in this message\) attached/);
   const noRef = historicalImagePlaceholder({ type: 'image', data: '', mimeType: 'image/png', label: '[img#1]' } as never);
   assert.doesNotMatch(noRef, /image_inspect/);
   assert.match(noRef, /no stored reference/);

@@ -19,7 +19,8 @@ const message: Message = {
 
 test("image registry tells models to copy only the leading stable ID", () => {
   const rendered = formatImageRegistryForContext(buildImageRegistry([message]));
-  assert.match(rendered, /use the listed img_N ID exactly/);
-  assert.match(rendered, /do not copy captions, URIs, paths, or surrounding text/);
-  assert.match(rendered, /^- img_1:/m);
+  assert.match(rendered, /pass the img_N id exactly to image tools/);
+  assert.match(rendered, /^- img_1: "\[img#1\]" \(user\)$/m);
+  // Nothing besides the id looks like something to copy: no URI, storage path or MIME type.
+  for (const omitted of ["neo://image", "payload.base64.txt", "image/png"]) assert.ok(!rendered.includes(omitted), omitted);
 });

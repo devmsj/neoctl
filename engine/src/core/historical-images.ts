@@ -24,9 +24,9 @@ export function imageReference(block: ImageBlock): string | undefined {
 export function historicalImagePlaceholder(block: ImageBlock): string {
   const ref = imageReference(block);
   const label = block.label?.trim();
-  const details = [label && label !== ref ? `shown as ${label} in this message` : "", block.mimeType].filter(Boolean).join(", ");
-  if (!ref) return `[Image${details ? ` (${details})` : ""} attached by the user in this historical message; pixels are not included after context compaction and no stored reference is available.]`;
-  return `[Image ${ref} (${details}) attached by the user in this historical message. Pixels are not included after context compaction; to view it, call image_inspect with imageRefs ["${ref}"].]`;
+  const shown = label && label !== ref ? ` (shown as ${label} in this message)` : "";
+  if (!ref) return `[Image${shown} attached by the user in this historical message; pixels are not included after context compaction and no stored reference is available.]`;
+  return `[Image ${ref}${shown} attached by the user in this historical message. Pixels are not included after context compaction; to view it, call image_inspect with imageRefs ["${ref}"].]`;
 }
 
 /** Replace image pixels of a historical user message with on-demand placeholders; other blocks stay unchanged. */

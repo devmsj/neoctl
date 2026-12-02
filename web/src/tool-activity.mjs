@@ -1,6 +1,7 @@
 import { fallbackDescriptor, fallbackText } from './tool-fallback.mjs'
 import { fileObservation } from './file-observation.mjs'
 import { terminalView } from './terminal-observation.mjs'
+import { searchView } from './search-observation.mjs'
 export function terminalPhase(line, record) {
   const phase = activityPhase(line)
   if (phase === 'interrupted' || phase === 'generating' || phase === 'queued') return phase
@@ -38,6 +39,8 @@ export function activityContent(line) {
   if (file) return file
   const terminal = terminalView(line, phase)
   if (terminal) return terminal
+  const search = searchView(line, phase)
+  if (search) return search
   const previews = line.toolDisplay?.previews || []
   const stream = line.toolStream || {}, result = line.observation || {}
   const output = stream.chunks?.length ? stream.chunks.map(c => c.text || '').join('') : [stream.stdout,stream.stderr,stream.output].filter(Boolean).join('\n')
@@ -47,14 +50,12 @@ export function activityContent(line) {
     // History is restored structurally by Core; never infer a plan from prose.
     if (Array.isArray(result.items || items)) return { mode: 'plan', items:result.items || items }
   }
-  if (!draft && line.toolName==='web_search' && Array.isArray(result.results)) return {mode:'search',results:result.results}
   if (!draft && line.toolName?.startsWith('subagent_')) {
     if(Array.isArray(result.tasks))return {mode:'tasks',tasks:result.tasks}
     const visible=result.displaySource==='agent_report'||result.displaySource==='visible_text'
     const nested=[result.result,result.output,result.report].find(r=>r&&typeof r==='object'&&(r.displaySource==='agent_report'||r.displaySource==='visible_text'))
     if(visible||nested)return {mode:'text',text:(nested||result).content||''}
   }
-  if (line.toolName === 'image_note' && result.recorded?.length) return {mode:'text',text:result.recorded.map(r=>[r.note?.caption,...(r.note?.detectedText||[])].filter(Boolean).join('\n')).join('\n\n')}
   if(line.toolName==='subagent_message')return {mode:'text',text:p.message||line.toolError||''}
   if(line.toolName==='subagent_report')return {mode:'text',text:p.content||line.toolError||''}
   if(line.toolName==='subagent_stop')return {mode:'tasks',tasks:[{...result,task_id:result.task_id||p.task_id}]}

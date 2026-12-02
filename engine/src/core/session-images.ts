@@ -304,7 +304,7 @@ export function resolveContextImage(context: { imageStore?: SessionImageStore; m
   const registry = imageRegistryForContext(context);
   const resolution = resolveImageRefResult(registry, ref);
   if (resolution.status === "not-found") throw new Error(`Unknown image reference: ${ref}. Available imageRefs: ${registry.images.slice(-10).map(entry => entry.id).join(", ") || "none"}. Use image_inspect mode=list to discover session images.`);
-  if (resolution.status === "ambiguous") throw new Error(`Image reference is ambiguous: ${ref}. Use one of: ${resolution.candidates.map(entry => entry.imageId ?? entry.id).join(", ")}`);
+  if (resolution.status === "ambiguous") throw new Error(`Image reference is ambiguous: ${ref}. Use one of: ${resolution.candidates.map(entry => entry.persistentAlias || !entry.imageId ? entry.id : entry.imageId).join(", ")}`);
   const entry = resolution.entry;
   let data = loadImageData(entry);
   if (!data && !entry.storagePath) {

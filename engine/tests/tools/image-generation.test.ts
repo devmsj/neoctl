@@ -102,7 +102,10 @@ test("generate verifies bytes, preserves explicit max, warns without failure and
   assert.ok(output.warnings.find(w => w.code === "UPSTREAM_QUALITY_MISMATCH")!.message.includes("not proof"));
   const messages = tool.renderToolResultMessage!(result, { id: "gen", name: tool.name, input: base });
   assert.ok(messages!.blocks.some(b => b.type === "image"));
-  assert.ok(JSON.stringify(tool.mapResult!(result, { id: "gen", name: tool.name, input: base })).includes("SIZE_MISMATCH"));
+  const modelText = JSON.stringify(tool.mapResult!(result, { id: "gen", name: tool.name, input: base }));
+  assert.ok(modelText.includes("size: requested 1536x1024, got 1x1"), modelText);
+  assert.ok(modelText.includes("not proof of a downgrade"), modelText);
+  for (const omitted of ["MODEL_UNVERIFIED", "\"requested\"", "\"actual\"", "base64"]) assert.ok(!modelText.includes(omitted), omitted);
 });
 
 test("default auto is sent; count and damaged extra images are warnings; repeated labels do not overwrite", async (t) => {
@@ -175,10 +178,11 @@ test("alpha channel and pixel opacity survive model-visible runner results", asy
     assert.ok(block?.type === "tool_result" && block.ok);
     // JSON roundtrip checks the representation actually delivered to the model.
     const output = JSON.parse(JSON.stringify(block.output));
-    for (const image of [output.images[0], output.actual.images[0]]) {
-      assert.equal(image.hasAlphaChannel, sample.alphaChannel, sample.name);
-      assert.equal(image.hasTransparentPixels, sample.format === "webp" && sample.transparent ? undefined : sample.transparent, sample.name);
-    }
+    const image = output.images[0];
+    assert.equal(image.format, sample.format, sample.name);
+    assert.equal(image.size, "2x3", sample.name);
+    // background=auto: transparency is reported only when the pixels verifiably contain it.
+    assert.equal(image.transparent, sample.transparent && sample.format !== "webp" ? true : undefined, sample.name);
   }
 });
 
@@ -201,7 +205,7 @@ test("soft input issues pass validation and warnings survive the full runner", a
   const block = messages.flatMap(m => m.blocks).find(b => b.type === "tool_result");
   assert.ok(block?.type === "tool_result" && block.ok);
   const text = JSON.stringify(messages);
-  assert.match(text, /UNUSED_EDIT_SOURCES/); assert.match(text, /OUTPUT_PATH_PRECEDENCE/);
+  assert.match(text, /mode: Sources were provided in generate mode/); assert.match(text, /outputDir: Both outputDir and outputPath/);
   await assert.rejects(fs.stat(path.join(dir, "unused")));
 });
 

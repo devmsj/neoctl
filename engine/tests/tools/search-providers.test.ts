@@ -19,16 +19,16 @@ const message = (...content: unknown[]) => ({ type: "message", role: "assistant"
 
 test("citation indices identify citation markers, not the search result body", async t => {
   const a = "([a.example](https://a.example))", b = "([b.example](https://b.example))";
-  const first = `1. **First result**\n   This is the actual first source summary. ${a}`;
-  const second = `2. **Second result**\n   This is the actual second source summary. ${b}`;
-  const text = `${first}\n\n${second}`;
+  const first = "1. **First result**\n   This is the actual first source summary.";
+  const second = "2. **Second result**\n   This is the actual second source summary.";
+  const text = `${first} ${a}\n\n${second} ${b}`;
   const result = await searchResponse(t, [message({ ...part(text, "https://a.example", a), annotations: [
     ...part(text, "https://a.example", a).annotations,
     ...part(text, "https://b.example", b).annotations,
   ] })]);
   assert.equal(result.results.length, 2);
   assert.equal(result.results[0]!.text, first);
-  assert.deepEqual(result.results[0]!.highlights, [first]);
+  assert.equal(result.results[0]!.highlights, undefined);
   assert.equal(result.results[1]!.text, second);
   assert(!result.results[0]!.text!.includes("second source"));
 });
@@ -38,8 +38,8 @@ test("citation offsets are relative to each content part, without trimming or jo
   const first = `  😀 第一段正文。 ${marker}\n\nOther paragraph.`;
   const second = `\n\n第二段正文。 ${marker}`;
   const result = await searchResponse(t, [message(part(first, "https://first.example", marker), part(second, "https://second.example", marker))]);
-  assert.equal(result.results[0]!.text, `😀 第一段正文。 ${marker}`);
-  assert.equal(result.results[1]!.text, `第二段正文。 ${marker}`);
+  assert.equal(result.results[0]!.text, "😀 第一段正文。");
+  assert.equal(result.results[1]!.text, "第二段正文。");
 });
 
 test("missing or invalid citation offsets preserve available body instead of slicing unrelated text", async t => {
@@ -63,7 +63,17 @@ test("CRLF paragraph boundaries preserve the full cited paragraph", async t => {
   const marker = "[source]";
   const text = `Introduction.\r\n \t\r\nA useful summary. ${marker}\r\n\r\nUnrelated paragraph.`;
   const result = await searchResponse(t, [message(part(text, "https://a.example", marker))]);
-  assert.equal(result.results[0]!.text, `A useful summary. ${marker}`);
+  assert.equal(result.results[0]!.text, "A useful summary.");
+});
+
+test("several citations in one paragraph each keep only the text written for them", async t => {
+  const a = "[a]", b = "[b]";
+  const text = `Intro.\n\nAlpha is fast. ${a} Beta is small. ${b}\n\nOther.`;
+  const result = await searchResponse(t, [message({ type: "output_text", text, annotations: [
+    ...part(text, "https://b.example", b).annotations,
+    ...part(text, "https://a.example", a).annotations,
+  ] })]);
+  assert.deepEqual(result.results.map(r => [r.url, r.text]), [["https://a.example", "Alpha is fast."], ["https://b.example", "Beta is small."]]);
 });
 
 test("body-only fix leaves the configured request, optional budgets and provider endpoint unchanged", async t => {
