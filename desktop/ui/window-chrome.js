@@ -242,5 +242,8 @@
     syncSurface();
     void windowAction('state');
   };
+  // The init script also runs in embedded frames (plugin players, artifacts): the window chrome belongs to the
+  // top document only, so a frame gets no window controls, app menu or title-bar inset.
+  if (window.top !== window) return;
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, { once: true }); else mount();
 })();

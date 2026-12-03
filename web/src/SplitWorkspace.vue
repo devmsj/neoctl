@@ -2,7 +2,7 @@
 // The chat area: one session, or up to four side by side. With one panel it renders exactly the plain
 // chat; panels, heads and gutters appear only once a second session is opened beside it. Rules for what
 // goes where live in split-layout.mjs; this component only measures, renders and routes pointer input.
-import { computed, onBeforeUnmount, reactive, shallowReactive, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from 'vue'
 import SessionView from './SessionView.vue'
 import ChromeIcon from './components/ChromeIcon.vue'
 import { cleanSessionTitle } from './session-title.mjs'
@@ -37,7 +37,28 @@ function viewRef(key) {
 
 const split = computed(() => isSplit(layout))
 const focusedView = computed(() => views[layout.focusedKey] || views[PRIMARY_KEY] || null)
-const shownPanels = computed(() => layout.maximizedKey ? layout.panels.filter(panel => panel.key === layout.maximizedKey) : layout.panels)
+
+// Panels stay side by side only while each gets a readable width. Narrower (a small window, a phone, the
+// information column taking room) they stack: one panel shows, the others wait as tabs above it.
+const STACK_BELOW_PANEL_WIDTH = 320
+const root = ref(null)
+const width = ref(0)
+const narrowViewport = ref(false)
+let resizeObserver, viewportQuery
+const updateViewport = () => { narrowViewport.value = Boolean(viewportQuery?.matches) }
+onMounted(() => {
+  viewportQuery = matchMedia('(max-width: 820px)')
+  updateViewport()
+  viewportQuery.addEventListener('change', updateViewport)
+  resizeObserver = new ResizeObserver(([entry]) => { width.value = entry.contentRect.width })
+  if (root.value) resizeObserver.observe(root.value)
+})
+const stacked = computed(() => split.value && (narrowViewport.value || (width.value > 0 && width.value / layout.panels.length < STACK_BELOW_PANEL_WIDTH)))
+/** Rendered now: the focused panel when stacked, the maximized one, or all. */
+function panelShown(panel) {
+  if (stacked.value) return panel.key === layout.focusedKey
+  return !layout.maximizedKey || layout.maximizedKey === panel.key
+}
 /** sessionId -> panel number, only while split (a single panel needs no numbers). */
 const panelNumbers = computed(() => split.value ? Object.fromEntries(layout.panels.filter(panel => panel.sessionId).map((panel, index) => [panel.sessionId, index + 1])) : {})
 const panelNumber = key => layout.panels.findIndex(panel => panel.key === key) + 1
@@ -112,6 +133,15 @@ function close(key) {
   if (result.removed) dropView(result.removed)
   if (result.resume) views[PRIMARY_KEY]?.resumeSession({ sessionId: result.resume }, { quick: true })
 }
+// Leaving split view keeps the focused panel and closes the others (their sessions keep running). Phones show
+// one session at a time, so narrowing a split window to phone size does this; widening again does not undo it.
+function keepFocusedOnly() {
+  const focused = layout.panels.find(panel => panel.key === layout.focusedKey)
+  const keep = focused?.sessionId ? focused.key : PRIMARY_KEY
+  for (const panel of [...layout.panels]) if (panel.key !== keep && panel.key !== PRIMARY_KEY) close(panel.key)
+  if (keep !== PRIMARY_KEY) close(PRIMARY_KEY)
+}
+watch(() => props.splittable, splittable => { if (!splittable && split.value) keepFocusedOnly() })
 /** A deleted session leaves the screen: a secondary panel showing it closes. */
 function sessionDeleted(sessionId) {
   const panel = panelOf(layout, sessionId)
@@ -196,7 +226,25 @@ const ghostLabel = computed(() => {
 // ---------- Gutters: drag to share width between neighbours ----------
 let resize = null
 const panelElements = new Map()
-function panelElement(key) { return el => { if (el) panelElements.set(key, el); else panelElements.delete(key) } }
+// Each panel's own width (not the window's) decides how compact its context bars are.
+const panelWidths = reactive({})
+const panelResize = new ResizeObserver(entries => {
+  for (const entry of entries) if (entry.target.dataset.panelKey && entry.contentRect.width) panelWidths[entry.target.dataset.panelKey] = Math.round(entry.contentRect.width)
+})
+const panelElementRefs = new Map()
+function panelElement(key) {
+  if (!panelElementRefs.has(key)) panelElementRefs.set(key, el => {
+    const previous = panelElements.get(key)
+    if (previous && previous !== el) panelResize.unobserve(previous)
+    if (el) { panelElements.set(key, el); panelResize.observe(el) }
+    else { panelElements.delete(key); panelElementRefs.delete(key); delete panelWidths[key] }
+  })
+  return panelElementRefs.get(key)
+}
+function widthClass(key) {
+  const value = panelWidths[key] || 0
+  return { 'is-medium': value > 0 && value < 1040, 'is-narrow': value > 0 && value < 600, 'is-tight': value > 0 && value < 420 }
+}
 function beginResize(event, index) {
   if (event.button !== 0) return
   const left = layout.panels[index], right = layout.panels[index + 1]
@@ -231,14 +279,39 @@ function forwardClick(panel, event) {
   view.handleDocumentResourceClick(event)
 }
 
-onBeforeUnmount(() => { cancelDrag(); endResize(); for (const timer of timers.values()) clearTimeout(timer) })
+onBeforeUnmount(() => {
+  cancelDrag(); endResize(); for (const timer of timers.values()) clearTimeout(timer)
+  resizeObserver?.disconnect(); panelResize.disconnect(); viewportQuery?.removeEventListener('change', updateViewport)
+})
 
-defineExpose({ layout, views, focusedView, panelNumbers, split, open, openBeside: openBesideSession, beginPress, consumeClick, sessionDeleted, close })
+defineExpose({ layout, views, focusedView, panelNumbers, split, stacked, open, openBeside: openBesideSession, beginPress, consumeClick, sessionDeleted, close })
 </script>
 
 <template>
-  <div class="split-workspace" :class="{ 'is-split': split, 'is-maximized': Boolean(layout.maximizedKey) }">
-    <nav v-if="layout.maximizedKey && visible" class="split-strip" aria-label="其他面板">
+  <div ref="root" class="split-workspace" :class="{ 'is-split': split, 'is-stacked': stacked, 'is-maximized': Boolean(layout.maximizedKey) && !stacked }">
+    <nav v-if="stacked && visible" class="split-tabs" role="tablist" aria-label="面板">
+      <div
+        v-for="panel in layout.panels"
+        :key="panel.key"
+        class="split-tab"
+        :class="{ 'is-active': panel.key === layout.focusedKey }"
+        role="tab"
+        tabindex="0"
+        :aria-selected="panel.key === layout.focusedKey"
+        :data-tooltip="panelLabel(panel).text || '新会话'"
+        @click="focusPanel(layout, panel.key)"
+        @keydown.enter.prevent="focusPanel(layout, panel.key)"
+        @keydown.space.prevent="focusPanel(layout, panel.key)"
+      >
+        <span class="split-number">{{ panelNumber(panel.key) }}</span>
+        <span v-if="panelFlag(panel)" class="split-flag" :style="{ '--flag': flagColor(panelFlag(panel)) }" role="img" :aria-label="`标记：${flagName(panelFlag(panel))}`"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 17V3.5"/><path d="M5.5 4h9l-2.2 3.5 2.2 3.5h-9z"/></svg></span>
+        <span class="session-label" :data-state="panelLabel(panel).state"><span>{{ panelLabel(panel).text }}</span></span>
+        <span v-if="panelSession(panel).running" class="split-running" role="img" aria-label="运行中"><i/><i/></span>
+        <button type="button" class="split-tab-close" aria-label="关闭面板" data-tooltip="关闭面板" @click.stop="close(panel.key)"><ChromeIcon name="close" /></button>
+      </div>
+      <button type="button" class="split-tabs-exit" aria-label="退出分屏" data-tooltip="退出分屏" @click="keepFocusedOnly"><ChromeIcon name="single" /></button>
+    </nav>
+    <nav v-else-if="layout.maximizedKey && visible" class="split-strip" aria-label="其他面板">
       <template v-for="panel in layout.panels" :key="panel.key">
         <button v-if="panel.key !== layout.maximizedKey" type="button" class="split-strip-item" :data-tooltip="panelLabel(panel).text || '新会话'" @click="focusPanel(layout, panel.key)">
           <span class="split-number">{{ panelNumber(panel.key) }}</span>
@@ -252,11 +325,11 @@ defineExpose({ layout, views, focusedView, panelNumbers, split, open, openBeside
     <div class="split-panels">
       <template v-for="(panel, index) in layout.panels" :key="panel.key">
         <section
-          v-show="!layout.maximizedKey || layout.maximizedKey === panel.key"
+          v-show="panelShown(panel)"
           :ref="panelElement(panel.key)"
           class="split-panel"
-          :class="{ 'is-focused': split && layout.focusedKey === panel.key, 'is-loading': opening[panel.key]?.slow, 'is-settling': opening[panel.key]?.settling }"
-          :style="{ flexGrow: layout.maximizedKey ? 1 : panel.grow }"
+          :class="[{ 'is-focused': split && layout.focusedKey === panel.key, 'is-loading': opening[panel.key]?.slow, 'is-settling': opening[panel.key]?.settling }, widthClass(panel.key)]"
+          :style="{ flexGrow: layout.maximizedKey || stacked ? 1 : panel.grow }"
           :data-panel-key="panel.key"
           :data-session-id="panel.sessionId || undefined"
           :data-secondary-session="panel.key === PRIMARY_KEY ? undefined : ''"
@@ -265,7 +338,7 @@ defineExpose({ layout, views, focusedView, panelNumbers, split, open, openBeside
           @click="forwardClick(panel, $event)"
         >
           <span class="split-load-line" aria-hidden="true"></span>
-          <header v-if="split" class="split-panel-head" @pointerdown="pressHead($event, panel)">
+          <header v-if="split && !stacked" class="split-panel-head" @pointerdown="pressHead($event, panel)">
             <span class="split-number">{{ panelNumber(panel.key) }}</span>
             <span v-if="panelFlag(panel)" class="split-flag" :style="{ '--flag': flagColor(panelFlag(panel)) }" role="img" :aria-label="`标记：${flagName(panelFlag(panel))}`"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 17V3.5"/><path d="M5.5 4h9l-2.2 3.5 2.2 3.5h-9z"/></svg></span>
             <strong class="split-panel-title session-label" :data-state="panelLabel(panel).state" :data-tooltip="panelLabel(panel).text || undefined"><span>{{ panelLabel(panel).text }}</span></strong>
@@ -282,7 +355,7 @@ defineExpose({ layout, views, focusedView, panelNumbers, split, open, openBeside
               :primary="panel.key === PRIMARY_KEY"
               :persist-binding="panel.key === PRIMARY_KEY"
               :session-id="panel.key === PRIMARY_KEY ? '' : panel.sessionId"
-              :visible="visible && (!layout.maximizedKey || layout.maximizedKey === panel.key)"
+              :visible="visible && panelShown(panel)"
               :teleport-to="panel.key === PRIMARY_KEY ? 'body' : `#split-overlay-${panel.key}`"
             />
           </div>
@@ -291,7 +364,7 @@ defineExpose({ layout, views, focusedView, panelNumbers, split, open, openBeside
             <span class="split-drop-area"><span class="split-drop-icon"><ChromeIcon :name="dropIcon(drag.target.zone)" /></span></span>
           </div>
         </section>
-        <div v-if="index < layout.panels.length - 1" v-show="!layout.maximizedKey" class="split-gutter" role="separator" aria-orientation="vertical" aria-label="调整宽度" @pointerdown="beginResize($event, index)"></div>
+        <div v-if="index < layout.panels.length - 1" v-show="!layout.maximizedKey && !stacked" class="split-gutter" role="separator" aria-orientation="vertical" aria-label="调整宽度" @pointerdown="beginResize($event, index)"></div>
       </template>
     </div>
     <Teleport to="body">

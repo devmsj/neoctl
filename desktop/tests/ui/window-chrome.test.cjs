@@ -33,6 +33,7 @@ test('frameless shell keeps native transport hooks and owns frontend controls', 
   const ui = read('ui/window-chrome.js');
   for(const action of ['minimize','toggle_maximize','close','start_page','check_updates','uninstall']) assert.ok(ui.includes(action));
   assert.match(ui, /attachShadow/);
+  assert.match(ui, /if \(window\.top !== window\) return;\s*\n\s*if \(document\.readyState/, 'embedded frames never get the window chrome');
   assert.match(ui, /aria-label="应用菜单"/);
   assert.match(ui, /event.key === 'Escape'/);
   assert.doesNotMatch(ui, /·/);

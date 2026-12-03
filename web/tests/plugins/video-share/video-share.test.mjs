@@ -42,7 +42,10 @@ test('standalone publication, player, inline media and HEAD work without host im
   const page = await fetch(f.base + v.url);
   assert.equal(page.status, 200);
   assert.match(page.headers.get('content-security-policy'), /default-src 'none'/);
-  assert.match(await page.text(), /<video controls playsinline preload="metadata"/);
+  const player = await page.text();
+  assert.match(player, /<video controls playsinline preload="metadata"/);
+  // Play, seek, volume and full screen only: no overflow menu with download, speed or picture-in-picture.
+  assert.match(player, /controlslist="nodownload noplaybackrate noremoteplayback" disablepictureinpicture/);
   const media = await fetch(f.base + v.mediaUrl);
   assert.equal(media.headers.get('content-type'), 'video/mp4');
   assert.match(media.headers.get('content-disposition'), /^inline;/);

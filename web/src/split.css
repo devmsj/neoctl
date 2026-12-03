@@ -19,7 +19,7 @@
 .session-embed > .chat-panel { flex: 1; min-height: 0; }
 
 /* ---------- Split: each panel draws the frame its view used to draw ---------- */
-.split-workspace.is-split .split-panel {
+.split-workspace.is-split:not(.is-stacked) .split-panel {
   border: var(--appearance-border-width, 1px) solid var(--chrome-line-soft);
   border-radius: var(--appearance-radius, 7px);
   background: var(--appearance-transcript-bg, transparent);
@@ -29,10 +29,56 @@
   container-type: size;
   transition: border-color .18s ease;
 }
-.split-workspace.is-split .split-panel.is-focused { border-color: color-mix(in srgb, var(--chrome-accent) 42%, var(--chrome-line)); }
-:root[data-theme] .split-workspace.is-split .split-panel .chat-panel { border: 0 !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important; }
-/* Narrow panels: the floating mode switch keeps clear of the context bar's counters. */
-:root[data-theme] .split-workspace.is-split .chat-panel:has(.transcript-mode-button) .runtime-context-bar { width: min(920px, calc(100% - 76px)); }
+.split-workspace.is-split:not(.is-stacked) .split-panel.is-focused { border-color: color-mix(in srgb, var(--chrome-accent) 42%, var(--chrome-line)); }
+:root[data-theme] .split-workspace.is-split:not(.is-stacked) .split-panel .chat-panel { border: 0 !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important; }
+
+/* ---------- Stacked (not enough width, or a phone): one panel shows, the others are tabs ---------- */
+.split-tabs {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 2px; min-width: 0; padding: 0 0 8px;
+  overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+}
+.split-tabs::-webkit-scrollbar { display: none; }
+.split-tab {
+  position: relative; flex: 0 1 auto; display: inline-flex; align-items: center; gap: 6px; min-width: 72px; max-width: 220px; height: 30px;
+  padding: 0 4px 0 9px; border-radius: var(--appearance-radius, 5px); cursor: pointer; user-select: none;
+  color: var(--chrome-muted); font: calc(12px * var(--appearance-ui-scale, 1)) / 20px var(--chrome-sans);
+  transition: background-color .15s ease, color .15s ease;
+}
+.split-tab:hover { color: var(--chrome-text); background: var(--chrome-hover); }
+.split-tab.is-active { color: var(--chrome-strong); background: color-mix(in srgb, var(--chrome-accent-soft) 80%, transparent); }
+.split-tab.is-active .split-number { color: var(--chrome-accent); }
+.split-tab:focus-visible { outline: 1px solid var(--chrome-accent); outline-offset: -1px; }
+.split-tab .session-label { flex: 1 1 auto; }
+:root[data-theme] .split-tab .split-tab-close {
+  display: grid; place-items: center; flex: 0 0 22px; width: 22px; height: 22px; min-height: 0; padding: 0;
+  border: 0 !important; border-radius: var(--appearance-radius, 4px) !important; background: transparent !important; box-shadow: none !important;
+  color: var(--chrome-faint) !important; opacity: 0; cursor: pointer; transition: opacity .15s ease;
+}
+:root[data-theme] .split-tab .split-tab-close .chrome-icon { width: 13px; height: 13px; flex-basis: 13px; }
+.split-tab:is(:hover, .is-active, :focus-within) .split-tab-close { opacity: 1; }
+:root[data-theme] .split-tab .split-tab-close:hover { color: var(--chrome-text) !important; background: var(--chrome-hover) !important; }
+@media (hover: none) { .split-tab.is-active .split-tab-close { opacity: 1; } .split-tab:not(.is-active) .split-tab-close { display: none; } }
+/* Exit: the shown panel stays, the other tabs close. */
+:root[data-theme] .split-tabs .split-tabs-exit {
+  position: sticky; right: 0; display: grid; place-items: center; flex: 0 0 30px; width: 30px; height: 30px; min-height: 0; margin-left: auto; padding: 0;
+  border: 0 !important; border-radius: var(--appearance-radius, 5px) !important; box-shadow: none !important;
+  background: transparent !important; color: var(--chrome-faint) !important; cursor: pointer;
+}
+:root[data-theme] .split-tabs .split-tabs-exit:hover { color: var(--chrome-accent) !important; background: var(--chrome-hover) !important; }
+:root[data-theme] .split-tabs .split-tabs-exit:focus-visible { outline: 1px solid var(--chrome-accent); outline-offset: -1px; }
+.split-tabs-exit .chrome-icon { width: 15px; height: 15px; }
+
+/* ---------- Context bars follow the panel's own width, not the window's ---------- */
+/* The floating mode switch sits over the bar's end once the bar spans the panel. */
+:root[data-theme] .split-panel.is-medium .chat-panel:has(.transcript-mode-button) .runtime-context-bar { padding-right: 46px; }
+:root[data-theme] .split-panel.is-narrow :is(.runtime-context-bar, .compaction-context-bar) { flex-wrap: nowrap; gap: 8px; }
+:root[data-theme] .split-panel.is-narrow .runtime-context-bar-actions { flex-wrap: nowrap; gap: 0; flex: 0 0 auto; }
+:root[data-theme] .split-panel.is-narrow .runtime-context-bar button { min-width: 0; padding-inline: 6px; gap: 4px; }
+:root[data-theme] .split-panel.is-narrow :is(.runtime-context-bar-title, .compaction-context-title) { min-width: 0; flex: 0 1 auto; }
+:root[data-theme] .split-panel.is-narrow :is(.runtime-context-bar-title, .compaction-context-title) > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Very narrow: the counters keep their icons and numbers; the bar's name gives way first. */
+:root[data-theme] .split-panel.is-tight .runtime-context-bar-title > strong { display: none; }
+:root[data-theme] .split-panel.is-tight .compaction-context-actions { gap: 6px; }
 
 .split-gutter { flex: 0 0 clamp(10px, 1.1vw, 16px); position: relative; cursor: col-resize; touch-action: none; }
 .split-gutter::after {
@@ -136,10 +182,9 @@ body.split-resizing .split-panel { pointer-events: none; }
 @keyframes session-caret { 50% { opacity: .2; } }
 @keyframes session-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
 
-/* Narrow screens never split: only the focused panel shows, without its head. */
+/* Phones: the tab row sits under the top bar with a little side room. */
 @media (max-width: 820px) {
-  .split-workspace.is-split .split-panel:not(.is-focused), .split-gutter, .split-panel-head, .split-strip { display: none !important; }
-  .split-workspace.is-split .split-panel { border: 0; border-radius: 0; contain: none; container-type: normal; }
+  .split-tabs { padding: 6px 8px 6px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .split-running i, .split-load-line::after, .session-label > span, .split-panel.is-settling .transcript { animation: none !important; }

@@ -11,6 +11,8 @@ const props = defineProps({
   panelNumbers: { type: Object, default: () => ({}) },
   /** Session actions on hover (open beside, flag); off for read-only administrator viewing. */
   actions: { type: Boolean, default: true },
+  /** Phones show one session at a time: no open-beside action. */
+  splittable: { type: Boolean, default: true },
   /** sessionId -> flag set in this window before the next list refresh. */
   flags: { type: Object, default: () => ({}) },
 })
@@ -219,7 +221,7 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
           <span v-if="runningIds.includes(item.sessionId)" class="quick-running" role="img" aria-label="运行中" data-tooltip="运行中"><i/><i/></span>
           <span v-if="actions && !admin" class="quick-acts">
             <span role="button" tabindex="-1" class="quick-act" aria-label="标记" data-tooltip="标记" @click.stop="emit('flag', $event, item)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 17V3.5M5.5 4h9l-2.2 3.5 2.2 3.5h-9"/></svg></span>
-            <span v-if="!panelNumbers[item.sessionId] && key(item) !== currentKey" role="button" tabindex="-1" class="quick-act" aria-label="分屏打开" data-tooltip="分屏打开" @click.stop="emit('split', item)"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M9 4v12M13 8.3v3.4M11.3 10h3.4"/></svg></span>
+            <span v-if="splittable && !panelNumbers[item.sessionId] && key(item) !== currentKey" role="button" tabindex="-1" class="quick-act" aria-label="分屏打开" data-tooltip="分屏打开" @click.stop="emit('split', item)"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M9 4v12M13 8.3v3.4M11.3 10h3.4"/></svg></span>
           </span>
         </button>
       </template>

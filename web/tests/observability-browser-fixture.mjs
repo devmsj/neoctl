@@ -29,7 +29,7 @@ export async function createObservabilityBrowser(snapshot, handleApi, options = 
   let browser
   try {
     browser = await playwright.chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge', headless: true })
-    const page = await browser.newPage({ viewport: options.viewport || { width: 1440, height: 1000 } })
+    const page = await browser.newPage({ viewport: options.viewport || { width: 1440, height: 1000 }, ...options.page })
     const requests = []
     const errors = []
     page.on('pageerror', error => errors.push(error.message))

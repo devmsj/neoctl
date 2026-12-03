@@ -62,6 +62,12 @@ const path = require('node:path');
     assert.deepEqual(surface.color,[248,249,251]);assert.equal(surface.dark,false);
     const calls=await page.evaluate(()=>window.calls);
     for(const action of ['start_page','toggle_maximize','minimize','close']) assert.ok(calls.some(c=>c.action===action));
-    console.log('PASS desktop chrome commands, menu keyboard, responsive hit areas');
+    // An embedded frame (a plugin's video player) runs the same init script but gets no window chrome.
+    await page.evaluate(()=>{const f=document.createElement('iframe');f.id='embed';f.srcdoc='<!doctype html><body><video controls></video></body>';document.body.append(f)});
+    const frame=await (await page.$('#embed')).contentFrame();await frame.waitForLoadState();
+    await frame.evaluate(()=>{window.__TAURI_INTERNALS__={invoke:async()=>false}});
+    await frame.addScriptTag({path:path.join(__dirname,'../../ui/window-chrome.js')});
+    assert.deepEqual(await frame.evaluate(()=>({chrome:document.querySelectorAll('neo-window-chrome').length,desktop:'neoDesktop' in document.documentElement.dataset,padding:document.body.style.paddingTop})),{chrome:0,desktop:false,padding:''});
+    console.log('PASS desktop chrome commands, menu keyboard, responsive hit areas, none in embedded frames');
   } finally {await browser.close()}
 })().catch(error=>{console.error(error);process.exitCode=1});

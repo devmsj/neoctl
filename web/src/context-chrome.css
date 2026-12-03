@@ -74,17 +74,36 @@
   background: transparent !important; color: var(--chrome-muted) !important;
   font: 11px/1.4 var(--mono); font-variant-numeric: tabular-nums;
 }
-:root[data-theme] .compaction-context-bar { border-radius: var(--appearance-radius, 5px) !important; padding-inline: 8px; }
-:root[data-theme] .compaction-context-bar[role='button']:hover {
-  background: var(--chrome-hover) !important; border-color: var(--chrome-line-soft) !important;
+/* Compaction is a boundary in the conversation, not a card: a quiet rule with what was kept in its middle. */
+:root[data-theme] .compaction-context-bar {
+  min-height: 34px; justify-content: center; gap: 10px; padding: 0 !important;
+  border: 0 !important; border-radius: var(--appearance-radius, 5px) !important; background: transparent !important;
+  color: var(--chrome-faint) !important;
 }
+:root[data-theme] .compaction-context-bar::before,
+:root[data-theme] .compaction-context-bar::after {
+  content: ''; flex: 1 1 24px; min-width: 12px; height: 0;
+  border-top: var(--appearance-border-width, 1px) solid var(--chrome-line-soft);
+  transition: border-color .18s ease;
+}
+:root[data-theme] .compaction-context-bar.current::before,
+:root[data-theme] .compaction-context-bar.current::after { border-top-color: color-mix(in srgb, var(--chrome-accent) 28%, var(--chrome-line-soft)); }
+:root[data-theme] :is(.compaction-context-title, .compaction-context-actions) { flex: 0 1 auto; min-width: 0; white-space: nowrap; }
+:root[data-theme] .compaction-context-title { gap: 6px; }
+:root[data-theme] .compaction-context-title > strong { color: var(--chrome-muted); overflow: hidden; text-overflow: ellipsis; }
+:root[data-theme] .compaction-context-title > .chrome-icon { width: 14px; height: 14px; flex-basis: 14px; color: var(--chrome-faint); }
 :root[data-theme] .compaction-context-bar.current .compaction-context-title > .chrome-icon { color: var(--chrome-accent); }
-:root[data-theme] .compaction-context-actions { gap: 12px; }
+:root[data-theme] .compaction-context-actions { flex-shrink: 0; gap: 10px; }
 :root[data-theme] .compaction-context-actions > span {
-  min-height: 28px; padding: 0; gap: 5px; border: 0 !important;
+  min-height: 0; padding: 0; gap: 4px; border: 0 !important;
   background: transparent !important; color: var(--chrome-faint) !important;
 }
-:root[data-theme] .compaction-context-actions .chrome-icon { width: 14px; height: 14px; flex-basis: 14px; }
+:root[data-theme] .compaction-context-actions .chrome-icon { width: 13px; height: 13px; flex-basis: 13px; }
+:root[data-theme] .compaction-context-bar[role='button']:hover { background: transparent !important; }
+:root[data-theme] .compaction-context-bar[role='button']:hover::before,
+:root[data-theme] .compaction-context-bar[role='button']:hover::after { border-top-color: color-mix(in srgb, var(--chrome-accent) 45%, var(--chrome-line-soft)); }
+:root[data-theme] .compaction-context-bar[role='button']:hover :is(.compaction-context-title > strong, .compaction-context-title > .chrome-icon, .compaction-context-actions strong, .context-chevron) { color: var(--chrome-accent) !important; }
+@media (prefers-reduced-motion: reduce) { :root[data-theme] .compaction-context-bar::before, :root[data-theme] .compaction-context-bar::after { transition: none; } }
 :root[data-theme] .context-chevron { color: var(--chrome-faint); }
 :root[data-theme] .message.context-compaction { padding-block: 6px !important; }
 :root[data-theme] .composer .compact-button {

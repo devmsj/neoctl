@@ -146,8 +146,67 @@ async function loadQuickPage({ page, pageSize, q, signal }) {
 }
 function openQuickSession(session) {
   if (workspace.value?.consumeClick()) return
+  closeDrawer()
   return resumeSession(session, { quick: true })
 }
+function newSessionFromList() {
+  closeDrawer()
+  return newSession()
+}
+
+// Phones: the session list is a drawer. It slides in from the left and pushes the chat aside, leaving its edge
+// to tap; it follows the finger from the screen's left edge, and a swipe back closes it.
+const mobileViewport = ref(false)
+const drawerOpen = ref(false)
+const shellElement = ref(null)
+const drawerButton = ref(null)
+let mobileQuery, drawerSwipe = null
+const drawerAvailable = computed(() => mobileViewport.value && controls.sessions)
+// Motion only once the layout has settled, so crossing the breakpoint (resize, rotation) never slides anything.
+const drawerMotion = ref(false)
+function updateMobileViewport() {
+  mobileViewport.value = Boolean(mobileQuery?.matches)
+  drawerMotion.value = false
+  requestAnimationFrame(() => requestAnimationFrame(() => { drawerMotion.value = mobileViewport.value }))
+}
+function toggleDrawer() { closeMobileMenu(); drawerOpen.value = !drawerOpen.value }
+function closeDrawer({ restoreFocus = false } = {}) {
+  if (!drawerOpen.value) return
+  drawerOpen.value = false
+  if (restoreFocus) void nextTick(() => drawerButton.value?.focus({ preventScroll: true }))
+}
+const drawerWidth = () => Math.min(innerWidth * 0.86, 340)
+function drawerTouchStart(event) {
+  drawerSwipe = null
+  if (!drawerAvailable.value || event.touches.length !== 1 || state.activePanel !== 'chat' && !drawerOpen.value) return
+  const touch = event.touches[0]
+  if (!drawerOpen.value && touch.clientX > 28) return
+  drawerSwipe = { x: touch.clientX, y: touch.clientY, from: drawerOpen.value ? 1 : 0, active: false, progress: drawerOpen.value ? 1 : 0, at: performance.now() }
+}
+function drawerTouchMove(event) {
+  if (!drawerSwipe) return
+  const touch = event.touches[0], dx = touch.clientX - drawerSwipe.x, dy = touch.clientY - drawerSwipe.y
+  if (!drawerSwipe.active) {
+    if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return
+    if (Math.abs(dy) > Math.abs(dx)) { drawerSwipe = null; return }
+    drawerSwipe.active = true
+    shellElement.value?.classList.add('drawer-dragging')
+  }
+  drawerSwipe.progress = Math.max(0, Math.min(1, drawerSwipe.from + dx / drawerWidth()))
+  shellElement.value?.style.setProperty('--drawer-p', String(drawerSwipe.progress))
+}
+// A cancelled gesture (system back swipe, incoming call) leaves the drawer where it was.
+function drawerTouchEnd(event) {
+  const swipe = drawerSwipe
+  drawerSwipe = null
+  if (!swipe?.active) return
+  shellElement.value?.classList.remove('drawer-dragging')
+  shellElement.value?.style.removeProperty('--drawer-p')
+  if (event.type === 'touchcancel') return
+  const quick = performance.now() - swipe.at < 260
+  drawerOpen.value = quick ? swipe.progress > swipe.from : swipe.progress > 0.5
+}
+watch(() => state.activePanel, () => closeDrawer())
 
 // Session flags: known from list pages; changes show at once and are written in order (session-flag-sync.mjs).
 const sessionFlags = reactive({})
@@ -170,11 +229,12 @@ function openFlagMenu(event, session) {
 const panelNumbers = computed(() => workspace.value?.panelNumbers || {})
 function openSessionBeside(session) {
   if (adminViewing.value) return
+  closeDrawer()
   state.activePanel = 'chat'
   workspace.value?.openBeside(session, { isRunning: id => quickRunningIds.value.includes(id) })
 }
 function splitReason(session) {
-  if (adminViewing.value || !session) return null
+  if (adminViewing.value || mobileViewport.value || !session) return null
   return panelNumbers.value[session.sessionId] || isCurrentSession(session.sessionId) ? '已在显示' : ''
 }
 function pressSessionRow(event, session) {
@@ -192,6 +252,7 @@ const theme = ref(resolveInitialTheme())
 const mobileMenu = ref(null)
 const mobileCard = ref('')
 const { controls, reset: resetControls } = useControlVisibility(notify)
+watch(drawerAvailable, available => { if (!available) closeDrawer() })
 const controlsOpen = ref(false)
 function toggleControls() { closeMobileMenu(); controlsOpen.value = !controlsOpen.value }
 function changeControl(key, value) { controls[key] = value }
@@ -339,6 +400,9 @@ onMounted(async () => {
   window.addEventListener('neo:menu-navigate', onMenuNavigate)
   window.addEventListener('neo:open-settings', openDesktopSettings)
   document.documentElement.dataset.neoThemeReady = ''
+  mobileQuery = matchMedia('(max-width: 820px)')
+  updateMobileViewport()
+  mobileQuery.addEventListener('change', updateMobileViewport)
   void appearance.load()
   await Promise.all([fetchClientInfo(), fetchCpaState(), fetchMemoryState()])
   runningStatusTimer = setInterval(refreshRunningSessions, 3000)
@@ -372,6 +436,7 @@ onBeforeUnmount(() => {
   if (confirmDialogResolver) resolveConfirmation(false)
   window.removeEventListener('keydown', handleGlobalKeydown)
   document.removeEventListener('pointerdown', handleMobileMenuOutsidePointer, true)
+  mobileQuery?.removeEventListener('change', updateMobileViewport)
 })
 
 async function fetchClientInfo() {
@@ -769,6 +834,7 @@ function openDesktopSettings() {
   else void openLogin()
 }
 function toggleSessionManager() {
+  closeDrawer()
   if (state.activePanel === 'sessions') void returnToChat()
   else void openSessions()
 }
@@ -878,6 +944,7 @@ function handleGlobalKeydown(event) {
     resolveConfirmation(false)
     return
   }
+  if (event.key === 'Escape' && drawerOpen.value) { event.preventDefault(); closeDrawer({ restoreFocus: true }); return }
   mainView.value?.handleGlobalKeydown(event)
 }
 
@@ -924,15 +991,15 @@ provide(SESSION_HOST, createSessionHost({
 </script>
 
 <template>
-  <div class="shell" :class="{ 'controls-no-left': !controls.sessions, 'controls-no-right': !rightPanelCards.length, 'controls-no-composer': !controls.composer }">
-    <aside v-show="controls.sessions" class="sidebar">
+  <div ref="shellElement" class="shell" :class="{ 'controls-no-left': !controls.sessions, 'controls-no-right': !rightPanelCards.length, 'controls-no-composer': !controls.composer, 'drawer-open': drawerOpen, 'drawer-motion': drawerMotion }" @touchstart.passive="drawerTouchStart" @touchmove.passive="drawerTouchMove" @touchend="drawerTouchEnd" @touchcancel="drawerTouchEnd">
+    <aside v-show="controls.sessions" class="sidebar" :inert="mobileViewport && !drawerOpen" :aria-hidden="mobileViewport && !drawerOpen ? 'true' : undefined">
       <nav v-if="adminViewing" class="sidebar-top" aria-label="全局导航">
         <button v-if="adminViewing" type="button" class="sidebar-top-action" :class="{ active: state.activePanel === 'users' }" aria-label="用户管理" data-tooltip="用户管理" @click="openUserManagement">
           <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="7" cy="7" r="3"/><path d="M2.5 16c.5-3 2-4.5 4.5-4.5s4 1.5 4.5 4.5M13 7h4M15 5v4"/></svg>
         </button>
       </nav>
 
-      <SessionQuickList ref="quickList" :load-page="loadQuickPage" :current="quickCurrentSession" :running-ids="quickRunningIds" :pending-key="quickPendingKey" :revision="quickListRevision" :hold="!!sessionContextTarget" :admin="adminViewing" :managing="state.activePanel === 'sessions'" :panel-numbers="panelNumbers" :flags="sessionFlags" :actions="!adminViewing" @new="newSession" @manage="toggleSessionManager" @open="openQuickSession" @context="openSessionContext" @split="openSessionBeside" @flag="openFlagMenu" @press="pressSessionRow" />
+      <SessionQuickList ref="quickList" :load-page="loadQuickPage" :current="quickCurrentSession" :running-ids="quickRunningIds" :pending-key="quickPendingKey" :revision="quickListRevision" :hold="!!sessionContextTarget" :admin="adminViewing" :managing="state.activePanel === 'sessions'" :panel-numbers="panelNumbers" :flags="sessionFlags" :actions="!adminViewing" :splittable="!mobileViewport" @new="newSessionFromList" @manage="toggleSessionManager" @open="openQuickSession" @context="openSessionContext" @split="openSessionBeside" @flag="openFlagMenu" @press="pressSessionRow" />
 
       <div class="sidebar-footer">
         <SidebarActions :mode="appearance.state.config.mode" :can-create="!adminViewing" @theme="cycleTheme" @settings="openLogin()" @navigate="openMobilePanel" @create="createMobileSession" @controls="toggleControls" />
@@ -956,13 +1023,17 @@ provide(SESSION_HOST, createSessionHost({
       <SidebarActions :mode="appearance.state.config.mode" :can-create="!adminViewing" @theme="cycleTheme" @settings="openLogin()" @navigate="openMobilePanel" @create="createMobileSession" @controls="toggleControls" />
     </div>
     <ControlVisibility v-if="controlsOpen" :controls="controls" @change="changeControl" @reset="resetControls" @close="controlsOpen = false" />
-    <main class="workspace">
+    <button v-if="drawerOpen" type="button" class="drawer-scrim" aria-label="收起会话列表" @click="closeDrawer({ restoreFocus: true })"></button>
+    <main class="workspace" :inert="drawerOpen">
       <header class="topbar">
         <div class="top-actions">
+          <button v-if="controls.sessions" ref="drawerButton" type="button" class="mobile-drawer-button" aria-label="会话列表" data-tooltip="会话列表" :aria-expanded="drawerOpen" @click="toggleDrawer">
+            <svg class="ui-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6.5h12M4 10.5h7" /></svg>
+          </button>
           <details ref="mobileMenu" class="mobile-nav-menu">
             <summary aria-label="打开导航菜单" data-tooltip="导航菜单">
               <svg class="ui-icon" viewBox="0 0 20 20" aria-hidden="true">
-                <path d="M4 5.5h12M4 10h12M4 14.5h12" />
+                <path d="M5 10h.01M10 10h.01M15 10h.01" stroke-width="2.4" />
               </svg>
             </summary>
             <nav>
@@ -992,7 +1063,7 @@ provide(SESSION_HOST, createSessionHost({
 
       <!-- The information column follows the focused panel; panels appear only once a session opens beside another. -->
       <section v-show="state.activePanel === 'chat'" class="content-grid chat-grid split-grid">
-        <SplitWorkspace ref="workspace" :visible="state.activePanel === 'chat'" :flags="sessionFlags" :splittable="!adminViewing" />
+        <SplitWorkspace ref="workspace" :visible="state.activePanel === 'chat'" :flags="sessionFlags" :splittable="!adminViewing && !mobileViewport" />
         <RightPanel :mobile-card="mobileCard" :show-tasks="controls.tasks" :show-memory="controls.memory" :show-speed="controls.speed" :tasks-title="rightPanelTitle('tasks')" :memory-title="rightPanelTitle('memory')" :speed-title="rightPanelTitle('speed')" :tasks="mainView?.rightPanelTasks || EMPTY_TASKS" :quota="rightPanelQuota" :memory="state.memory" :speed="mainView?.state.modelSpeed || []" :speed-live="mainView?.state.modelSpeedLive || []" @close-card="closeMobileCard" @open-task="task => mainView?.openRightPanelTask(task)" @rotate-quota="rotateCpaQuota" />
       </section>
 

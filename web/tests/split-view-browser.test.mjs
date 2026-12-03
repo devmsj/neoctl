@@ -6,7 +6,7 @@ const now = Date.now()
 const sessions = ['Alpha', 'Beta', 'Gamma', 'Delta'].map((title, i) => ({ sessionId: title.toLowerCase(), title, updatedAt: new Date(now - (i + 1) * 60000).toISOString() }))
 const snapshot = id => observabilitySnapshot({ session: { sessionId: id, title: id === 'obs-session' ? 'Current' : id[0].toUpperCase() + id.slice(1) }, lines: [{ id: 1, kind: 'user', text: 'Content ' + id }] })
 
-async function open() {
+async function open(viewport = { width: 1600, height: 900 }) {
   const flagWrites = []
   const f = await createObservabilityBrowser(snapshot('obs-session'), async route => {
     const url = new URL(route.request().url())
@@ -14,7 +14,7 @@ async function open() {
     if (url.pathname === '/api/sessions/flag') { flagWrites.push(route.request().postDataJSON()); await route.fulfill({ json: { ok: true } }); return true }
     if (url.pathname === '/api/state') { await route.fulfill({ json: snapshot(url.searchParams.get('sessionId') || 'obs-session') }); return true }
     return false
-  }, { viewport: { width: 1600, height: 900 } })
+  }, { viewport })
   await f.page.locator('.quick-session').nth(4).waitFor()
   return { ...f, flagWrites }
 }
@@ -29,7 +29,7 @@ async function dragTo(page, from, panelIndex, ratio) {
 }
 
 test('one panel is the plain chat; dragging a session to a side splits, the center replaces, a full screen blocks sides', async () => {
-  const f = await open()
+  const f = await open({ width: 2200, height: 900 })
   try {
     const { page } = f
     assert.equal(await page.locator('.split-workspace.is-split').count(), 0)
@@ -62,8 +62,73 @@ test('one panel is the plain chat; dragging a session to a side splits, the cent
   } finally { await f.close() }
 })
 
-test('panels resize, maximize, swap by head and close; closing the primary takes over its neighbour', async () => {
+test('without room for readable panels they stack as tabs; width coming back puts them side by side again', async () => {
   const f = await open()
+  try {
+    const { page } = f
+    const beside = page.locator('.quick-session').filter({ hasText: 'Alpha' })
+    await beside.hover(); await beside.getByRole('button', { name: '分屏打开' }).click()
+    await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 2)
+    assert.equal(await page.locator('.split-workspace.is-stacked').count(), 0)
+    await page.setViewportSize({ width: 1100, height: 860 })
+    await page.locator('.split-workspace.is-stacked').waitFor()
+    const tabs = page.getByRole('tab')
+    assert.equal(await tabs.count(), 2)
+    assert.equal(await page.locator('.split-panel:visible').count(), 1)
+    assert.equal(await page.locator('.split-panel-head:visible, .split-gutter:visible').count(), 0)
+    assert.equal(await tabs.nth(1).getAttribute('aria-selected'), 'true')
+    await tabs.nth(0).click()
+    assert.equal(await tabs.nth(0).getAttribute('aria-selected'), 'true')
+    assert.equal(await page.locator('.split-panel:visible').getAttribute('data-panel-key'), 'main')
+    await page.waitForFunction(() => document.querySelector('.quick-session[aria-current="true"]')?.textContent.includes('Current'))
+    // Width coming back shows both panels again.
+    await page.setViewportSize({ width: 1600, height: 900 })
+    await page.waitForFunction(() => !document.querySelector('.split-workspace.is-stacked'))
+    assert.equal(await page.locator('.split-panel:visible').count(), 2)
+    // A phone does not split: the focused panel stays, the other closes, and a wide window keeps the one.
+    await page.locator('.split-panel').nth(1).click({ position: { x: 40, y: 200 } })
+    await page.waitForFunction(() => document.querySelector('.split-panel.is-focused')?.dataset.sessionId === 'alpha')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 1)
+    await page.waitForFunction(() => document.querySelector('.mobile-session-title')?.textContent === 'Alpha')
+    assert.equal(await page.getByRole('tab').count(), 0)
+    assert.equal(await page.locator('.quick-act[aria-label="分屏打开"]').count(), 0)
+    await page.setViewportSize({ width: 1600, height: 900 })
+    await page.waitForTimeout(300)
+    assert.equal(await page.locator('.split-panel').count(), 1)
+    assert.deepEqual(await panelSessions(page), ['alpha'])
+    const beta = page.locator('.quick-session').filter({ hasText: 'Beta' })
+    await beta.hover(); await beta.getByRole('button', { name: '分屏打开' }).click()
+    await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 2)
+    // Closing a tab closes that panel; one panel left is the plain chat.
+    await page.setViewportSize({ width: 1100, height: 860 })
+    await page.getByRole('tab').nth(1).hover()
+    await page.getByRole('tab').nth(1).getByRole('button', { name: '关闭面板' }).click()
+    await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 1)
+    assert.equal(await page.getByRole('tab').count(), 0)
+    // Exiting split view from the tabs keeps the shown panel and closes the rest.
+    await page.setViewportSize({ width: 1600, height: 900 })
+    for (const title of ['Beta', 'Gamma']) {
+      const row = page.locator('.quick-session').filter({ hasText: title })
+      await row.hover(); await row.getByRole('button', { name: '分屏打开' }).click()
+    }
+    await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 3)
+    await page.setViewportSize({ width: 900, height: 860 })
+    await page.locator('.split-workspace.is-stacked').waitFor()
+    await page.getByRole('tab').filter({ hasText: 'Beta' }).click()
+    const exit = await page.getByRole('button', { name: '退出分屏' }).boundingBox()
+    const tabsBox = await page.locator('.split-tabs').boundingBox()
+    assert.ok(exit.x + exit.width <= tabsBox.x + tabsBox.width + 1 && exit.x + exit.width > tabsBox.x + tabsBox.width - 4, 'exit sits at the end of the tabs')
+    await page.getByRole('button', { name: '退出分屏' }).click()
+    await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 1 && document.querySelector('.split-panel')?.dataset.sessionId === 'beta')
+    assert.equal(await page.getByRole('tab').count(), 0)
+    assert.equal(await page.locator('.split-workspace.is-split').count(), 0)
+    assert.deepEqual(f.errors, [])
+  } finally { await f.close() }
+})
+
+test('panels resize, maximize, swap by head and close; closing the primary takes over its neighbour', async () => {
+  const f = await open({ width: 2000, height: 900 })
   try {
     const { page } = f
     for (const title of ['Alpha', 'Beta']) {

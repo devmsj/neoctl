@@ -49,12 +49,16 @@
     background: transparent !important;
     border: 0 !important;
   }
+  /* Session list on the left with the title right beside it; menu and new session on the right. */
   :root[data-theme] .topbar .top-actions {
     position: relative; inset: auto; width: 100%; min-width: 0;
-    display: grid !important; grid-template-columns: 40px minmax(0, 1fr) 40px;
+    display: grid !important; grid-template-columns: 40px minmax(0, 1fr) 40px 40px;
     align-items: center; gap: 10px;
   }
-  :root[data-theme] .topbar .mobile-nav-menu { grid-column: 1; grid-row: 1; }
+  :root[data-theme] .topbar .top-actions .mobile-session-title { margin-left: -4px; }
+  :root[data-theme] .topbar .mobile-drawer-button { grid-column: 1; grid-row: 1; justify-self: start; }
+  :root[data-theme] .topbar .mobile-nav-menu { grid-column: 3; grid-row: 1; }
+  :root[data-theme] .topbar .mobile-nav-menu nav { left: auto; right: 0; }
   :root[data-theme] .topbar .mobile-session-title {
     position: static; grid-column: 2; grid-row: 1;
     font-family: var(--appearance-ui-font, var(--chrome-sans));
@@ -62,24 +66,54 @@
     line-height: 20px; letter-spacing: .02em; text-align: left;
     color: var(--chrome-muted);
   }
-  :root[data-theme] .topbar :is(.mobile-nav-menu > summary, .new-session-button) {
+  :root[data-theme] .topbar :is(.mobile-drawer-button, .mobile-nav-menu > summary, .new-session-button) {
     display: grid; place-items: center; width: 40px; height: 40px;
     min-height: 0; padding: 0; margin: 0;
     border: 0 !important; background: transparent !important;
     color: var(--chrome-accent) !important;
     border-radius: var(--appearance-radius, 5px) !important;
   }
-  :root[data-theme] .topbar .new-session-button { grid-column: 3; grid-row: 1; }
-  :root[data-theme] .topbar :is(.mobile-nav-menu > summary, .new-session-button) .ui-icon {
+  :root[data-theme] .topbar .new-session-button { grid-column: 4; grid-row: 1; }
+  :root[data-theme] .topbar :is(.mobile-drawer-button, .mobile-nav-menu > summary, .new-session-button) .ui-icon {
     width: 17px; height: 17px; stroke-width: 1.45;
   }
-  :root[data-theme] .topbar :is(.mobile-nav-menu > summary, .new-session-button):hover,
+  :root[data-theme] .topbar :is(.mobile-drawer-button, .mobile-nav-menu > summary, .new-session-button):hover,
   :root[data-theme] .topbar .mobile-nav-menu[open] > summary {
     background: var(--chrome-accent-soft) !important;
   }
   :root[data-theme] .topbar .mobile-nav-menu nav { top: 44px; }
   :root[data-neo-desktop] .chat-grid { height: calc(100dvh - 48px - var(--neo-window-inset, 36px)); }
+
+  /* The session list is a drawer: it slides in from the left and pushes the chat aside, whose edge stays to tap. */
+  /* A sideways swipe belongs to the drawer, not to the browser's back gesture. */
+  :root, :root body { overscroll-behavior-x: none; }
+  :root .shell { --drawer-w: min(86vw, 340px); --drawer-p: 0; overflow: hidden; }
+  :root .shell.drawer-open { --drawer-p: 1; }
+  :root[data-theme] .shell > .sidebar {
+    display: flex !important; position: fixed; z-index: 80; top: 0; bottom: 0; left: 0; width: var(--drawer-w);
+    padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px);
+    background: var(--chrome-panel) !important; border-right: 0 !important;
+    transform: translateX(calc((var(--drawer-p) - 1) * 100%));
+    will-change: transform;
+  }
+  :root .shell.drawer-motion > .sidebar { transition: transform .32s cubic-bezier(.22, .9, .24, 1); }
+  :root .shell.drawer-motion > .workspace { transition: transform .32s cubic-bezier(.22, .9, .24, 1), border-radius .32s ease, box-shadow .32s ease; }
+  :root .shell:is(.drawer-open, .drawer-dragging) > .workspace {
+    transform: translateX(calc(var(--drawer-p) * var(--drawer-w)));
+    border-radius: calc(var(--drawer-p) * 18px) 0 0 calc(var(--drawer-p) * 18px);
+    box-shadow: -1px 0 0 var(--chrome-line-soft), -12px 0 32px #0000001f;
+    overflow: hidden;
+  }
+  :root .shell.drawer-dragging > :is(.sidebar, .workspace) { transition: none; }
+  :root[data-theme] .drawer-scrim {
+    position: fixed; z-index: 90; top: 0; bottom: 0; left: var(--drawer-w); right: 0;
+    min-height: 0; padding: 0; border: 0 !important; border-radius: 0 !important; box-shadow: none !important;
+    background: transparent !important; cursor: pointer;
+  }
 }
+.mobile-drawer-button { display: none; }
+@media (max-width: 820px) { :root[data-theme] .topbar .mobile-drawer-button { display: grid; } }
+@media (prefers-reduced-motion: reduce) { :root .shell > :is(.sidebar, .workspace) { transition: none !important; } }
 
 :root[data-theme] .app-menu-divider { border:0; border-top:1px solid var(--chrome-line); margin:5px 8px; opacity:.7; }
 

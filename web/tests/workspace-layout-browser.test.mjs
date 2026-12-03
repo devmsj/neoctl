@@ -36,11 +36,11 @@ try {
     await page.evaluate(value => { if(value) document.documentElement.dataset.neoDesktop=''; else delete document.documentElement.dataset.neoDesktop },desktop)
     for(const width of [1440,1180,1000,888,821,820,760,390,320]) {
       await page.setViewportSize({width,height:800}); await page.waitForTimeout(60)
-      const sizes = await page.evaluate(() => {const rect=s=>document.querySelector(s).getBoundingClientRect(); return {left:rect('.sidebar').width,right:rect('.right-panel').width,chat:rect('.chat-panel').width,composer:rect('.composer').width,scroll:document.documentElement.scrollWidth,height:rect('.chat-panel').bottom}})
+      const sizes = await page.evaluate(() => {const rect=s=>document.querySelector(s).getBoundingClientRect(); return {left:rect('.sidebar').width,leftEdge:rect('.sidebar').right,right:rect('.right-panel').width,chat:rect('.chat-panel').width,composer:rect('.composer').width,scroll:document.documentElement.scrollWidth,height:rect('.chat-panel').bottom}})
       assert.ok(sizes.scroll<=width+1,`no overflow at ${width}: ${JSON.stringify(sizes)}`)
       assert.ok(sizes.height<=801,`composer fits viewport ${width}`)
       if(width>820){assert.ok(sizes.chat>=380,`conversation priority at ${width}: ${JSON.stringify(sizes)}`);if(width<=1000){assert.ok(sizes.left<=217&&sizes.right<=209,`sidebars shrink first: ${JSON.stringify(sizes)}`)}}
-      else assert.equal(sizes.left,0)
+      else assert.ok(sizes.leftEdge<=0,`the session list waits off screen as a drawer at ${width}`)
       console.log(JSON.stringify({desktop,width,...sizes}))
     }
   }

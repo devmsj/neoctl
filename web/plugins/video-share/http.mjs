@@ -11,7 +11,7 @@ export function playerPage(entry, options = {}) {
   const theme = options.theme === 'light' ? 'light' : 'dark';
   return `<!doctype html><html lang="zh-CN" data-theme="${theme}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>
   :root{color-scheme:dark;--bg:#11151d;--fg:#eee;--muted:#aab2c1}html[data-theme=light]{color-scheme:light;--bg:#fff;--fg:#222;--muted:#667085}*{box-sizing:border-box}html,body{height:100%;margin:0}body{background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif}main{height:100%;display:flex;flex-direction:column;gap:10px;padding:14px}h1{margin:0;font-size:16px;overflow-wrap:anywhere}video{display:block;flex:1;min-height:0;width:100%;background:#000;border-radius:8px}p{margin:0;color:var(--muted);font-size:12px;line-height:1.5}
-  </style></head><body><main><h1>${title}</h1><video controls playsinline preload="metadata" src="${src}">浏览器不支持视频播放。</video></main></body></html>`;
+  </style></head><body><main><h1>${title}</h1><video controls playsinline preload="metadata" controlslist="nodownload noplaybackrate noremoteplayback" disablepictureinpicture src="${src}">浏览器不支持视频播放。</video></main></body></html>`;
 }
 
 // A single byte range is sufficient for HTML5 media. Ignore unknown/multipart ranges.
