@@ -68,6 +68,26 @@ test("context metrics: async equals sync, including stored and inline images", a
   assert.deepEqual(concurrent, buildContextMetrics({ ...base, cachedToolsAndPromptTokens: computeStaticTokens(base.systemPrompt, tools), cacheDiagnostics: diagnostics }));
 });
 
+test("sentinel text such as <|endoftext|> is counted, not rejected, on every path", async () => {
+  const sentinels = "<|endoftext|> <|fim_prefix|><|fim_middle|><|fim_suffix|> <|endofprompt|>";
+  const allowAll = (text: string) => (encode as (text: string, options: { disallowedSpecial: Set<string> }) => number[])(text, { disallowedSpecial: new Set() }).length;
+  // The tokenizer's default rejects these: this is the input that used to fail state/history loads.
+  assert.throws(() => encode(sentinels));
+  const short = `upstream error: ${sentinels}`, long = `${sample(20_000)} ${sentinels} ${sample(20_000)}`;
+  assert.deepEqual(await countTokensInWorkers([short, sentinels]), [allowAll(short), allowAll(sentinels)]);
+  assert.equal(estimateTextTokens(short), allowAll(short));
+  assert.equal(await estimateTextTokensAsync(long), estimateTextTokens(long));
+  const messages: Message[] = [
+    createTextMessage("user", "open the session"),
+    { ...createTextMessage("assistant", ""), blocks: [{ type: "tool_use", id: "s1", name: "terminal_run", input: { cmd: "curl" } }] },
+    { ...createTextMessage("tool_result", ""), blocks: [{ type: "tool_result", toolUseId: "s1", name: "terminal_run", ok: false, output: { stderr: `${sample(9000)} ${sentinels}` } }] },
+  ];
+  const input = { model: "gpt-5", messages, systemPrompt: `system ${sentinels}`, tools: [] as never };
+  const asyncMetrics = await buildContextMetricsAsync(input);
+  assert.deepEqual(asyncMetrics, buildContextMetrics(input));
+  assert.ok(asyncMetrics.estimatedInputTokens > 0);
+});
+
 test("a large async count leaves the event loop responsive", async () => {
   const text = sample(3_000_000);
   let last = performance.now(), maxGap = 0;

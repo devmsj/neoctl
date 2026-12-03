@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-11-13",
+  "updatedAt": "2026-11-18",
   "notes": [
     "Bundled metadata for current mainstream Claude models and supported OpenAI models.",
     "Claude contextWindowTokens is neo's configured 512000-token usage ceiling, not the upstream model maximum or a pricing guarantee.",
@@ -120,6 +120,32 @@
         "xhigh",
         "max"
       ]
+    },
+    {
+      "id": "gpt-6.2-astra",
+      "provider": "openai",
+      "protocols": ["openai"],
+      "modelIds": ["gpt-6.2-astra"],
+      "contextWindowTokens": 1050000,
+      "maxOutputTokens": 128000,
+      "reasoning": true,
+      "imageInput": true,
+      "source": "openai-models",
+      "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
+      "notes": "Reasoning cannot be disabled; reasoning effort none is not supported."
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "provider": "openai",
+      "protocols": ["openai"],
+      "modelIds": ["gpt-6.2-sol"],
+      "contextWindowTokens": 1050000,
+      "maxOutputTokens": 128000,
+      "reasoning": true,
+      "imageInput": true,
+      "source": "openai-models",
+      "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
+      "notes": "Reasoning cannot be disabled; reasoning effort none is not supported."
     },
     {
       "id": "gpt-6-astra",

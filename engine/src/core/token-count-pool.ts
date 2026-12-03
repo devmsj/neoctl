@@ -25,7 +25,9 @@ parentPort.on("message", ({ id, texts }) => {
   try {
     if (!encode) throw new Error("gpt-tokenizer has no encode()");
     const counts = new Array(texts.length);
-    for (let i = 0; i < texts.length; i++) counts[i] = encode(texts[i]).length;
+    // Sentinel text such as <|endoftext|> can appear in a quoted provider error. Counting must not reject
+    // it: a worker failure here degrades every state/history load for the session.
+    for (let i = 0; i < texts.length; i++) counts[i] = encode(texts[i], { disallowedSpecial: new Set() }).length;
     parentPort.postMessage({ id, counts });
   } catch (error) {
     parentPort.postMessage({ id, error: String((error && error.message) || error) });

@@ -8,10 +8,13 @@ import { resolveContextWindowTokens } from "../model/context-window.js";
 import { resolveImageBlockDataLengthSync } from "./image-storage.js";
 import { countTokensInWorkers } from "./token-count-pool.js";
 
-let _encode: ((text: string) => number[]) | undefined;
+type EncodeOptions = { disallowedSpecial?: Set<string> };
+type Encode = (text: string, options?: EncodeOptions) => number[];
+
+let _encode: Encode | undefined;
 let _encoderLoadFailed = false;
 
-function getEncoder(): ((text: string) => number[]) | undefined {
+function getEncoder(): Encode | undefined {
   if (_encode || _encoderLoadFailed) return _encode;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -36,6 +39,12 @@ function getEncoder(): ((text: string) => number[]) | undefined {
 const TOKEN_CACHE_MAX = 32_768;
 const TOKEN_CACHE_INLINE_KEY_CHARS = 256;
 const CHUNK_CHARS = 8192;
+/**
+ * Transcripts may legitimately contain model sentinel text such as `<|endoftext|>` (for example inside
+ * an upstream error that was quoted back into a tool result). Counting tokens must not reject that input:
+ * an exception here fails the whole state/history request and makes the session impossible to open.
+ */
+const NO_DISALLOWED_SPECIAL: EncodeOptions = { disallowedSpecial: new Set() };
 const _tokenCache = new Map<string, number>();
 /** Chunks already being counted by a worker: concurrent callers share one count. */
 const _inflight = new Map<string, Promise<number | undefined>>();
@@ -56,7 +65,7 @@ function countChunkSync(chunk: string, cacheKey = tokenCacheKey(chunk)): number 
   const cached = _tokenCache.get(cacheKey);
   if (cached !== undefined) return cached;
   const encode = getEncoder();
-  const count = encode ? encode(chunk).length : heuristicTokenCount(chunk);
+  const count = encode ? encode(chunk, NO_DISALLOWED_SPECIAL).length : heuristicTokenCount(chunk);
   rememberTokenCount(cacheKey, count);
   return count;
 }
