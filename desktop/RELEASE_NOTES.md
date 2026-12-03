@@ -1,12 +1,11 @@
-# Neo Desktop 0.1.43
+# Neo Desktop 0.1.44
 
-Includes Web 0.1.57 and Core 0.2.77.
+Includes Web 0.1.64 and Core 0.2.85.
 
-- Fix launcher tooltip contrast with a dark surface and readable light text matching the launcher.
-- Remove redundant launcher tooltips from text buttons, including Stop Backend and Update Web / Core; retain useful hints for icon-only controls and warnings.
-- Include the latest model-speed indicator with first-output timing, compact concurrent-request bars and per-request hover details.
-- Include the latest workspace rendering isolation and subagent interaction improvements from Web and Core.
+- Plugin players and other embedded frames no longer show the desktop window controls, app menu or title-bar inset.
+- The title-bar light/dark entry shows the current mode ("当前：日间 / 夜间 / 跟随系统") with its icon; a click still moves to the next.
+- Includes the latest Web and Core: split view in the chat area, session flags, a phone session drawer, settings and session manager as a centred dialog, and a calmer session list.
 
-The launcher fixes are bundled into the desktop application. Updating Web / Core alone does not update the launcher; install this desktop release to receive them.
+The title-bar fixes are bundled into the desktop application. Updating Web / Core alone does not update them; install this desktop release to receive them.
 
 Windows x64 installer, SHA-256 checksum, source commit, and payload/version manifests are attached to this release.
