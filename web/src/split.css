@@ -58,15 +58,6 @@
 .split-tab:is(:hover, .is-active, :focus-within) .split-tab-close { opacity: 1; }
 :root[data-theme] .split-tab .split-tab-close:hover { color: var(--chrome-text) !important; background: var(--chrome-hover) !important; }
 @media (hover: none) { .split-tab.is-active .split-tab-close { opacity: 1; } .split-tab:not(.is-active) .split-tab-close { display: none; } }
-/* Exit: the shown panel stays, the other tabs close. */
-:root[data-theme] .split-tabs .split-tabs-exit {
-  position: sticky; right: 0; display: grid; place-items: center; flex: 0 0 30px; width: 30px; height: 30px; min-height: 0; margin-left: auto; padding: 0;
-  border: 0 !important; border-radius: var(--appearance-radius, 5px) !important; box-shadow: none !important;
-  background: transparent !important; color: var(--chrome-faint) !important; cursor: pointer;
-}
-:root[data-theme] .split-tabs .split-tabs-exit:hover { color: var(--chrome-accent) !important; background: var(--chrome-hover) !important; }
-:root[data-theme] .split-tabs .split-tabs-exit:focus-visible { outline: 1px solid var(--chrome-accent); outline-offset: -1px; }
-.split-tabs-exit .chrome-icon { width: 15px; height: 15px; }
 
 /* ---------- Context bars follow the panel's own width, not the window's ---------- */
 /* The floating mode switch sits over the bar's end once the bar spans the panel. */

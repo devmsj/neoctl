@@ -111,7 +111,8 @@
       controlsAction.setAttribute('aria-expanded', String(document.documentElement.dataset.controlsOpen === 'true'));
       themeAction.hidden = hidden;
       const mode = document.documentElement.dataset.appearanceMode || 'system';
-      const [label, icon] = { light: ['切到夜间', 'moon'], dark: ['日夜跟随系统', 'system'], system: ['切到白天', 'sun'] }[mode];
+      // The entry shows the current mode; a click moves to the next.
+      const [label, icon] = { light: ['当前：日间', 'sun'], dark: ['当前：夜间', 'moon'], system: ['当前：跟随系统', 'system'] }[mode];
       themeAction.innerHTML = `${svg(icon)}<span>${label}</span>`;
       themeAction.dataset.tooltip = label;
       shadow.querySelectorAll('[data-navigate], [data-workspace-menu]').forEach(el => { el.hidden = hidden; });

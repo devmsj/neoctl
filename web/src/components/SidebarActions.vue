@@ -2,7 +2,8 @@
 import ChromeIcon from './ChromeIcon.vue'
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 const props = defineProps({ mode: { type: String, default: 'system' }, canCreate: Boolean })
-const label = computed(() => ({ light: '切到夜间', dark: '日夜跟随系统', system: '切到白天' }[props.mode]))
+// The entry shows the current mode; a click moves to the next (light → dark → system → light).
+const label = computed(() => ({ light: '当前：日间', dark: '当前：夜间', system: '当前：跟随系统' }[props.mode]))
 const emit = defineEmits(['theme', 'settings', 'navigate', 'create', 'controls'])
 const root = ref(null), trigger = ref(null), action = ref(null), open = ref(false)
 function closeOutside(event) { if (!event.composedPath().includes(root.value)) open.value = false }
@@ -38,7 +39,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', closeOutside))
       </button>
       <button type="button" role="menuitem" class="sidebar-menu-action" @click="open = false; emit('controls')"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16m8-16v16" /></svg><span>显示控件</span></button>
       <button type="button" role="menuitem" data-theme-cycle :data-tooltip="label" class="sidebar-menu-action theme-mode-action" @click="cycleTheme">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><template v-if="mode === 'system'"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></template><path v-else-if="mode === 'light'" d="M20 15.5A8.5 8.5 0 0 1 8.5 4a8.5 8.5 0 1 0 11.5 11.5Z"/><template v-else><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></template></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><template v-if="mode === 'light'"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></template><path v-else-if="mode === 'dark'" d="M20 15.5A8.5 8.5 0 0 1 8.5 4a8.5 8.5 0 1 0 11.5 11.5Z"/><template v-else><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></template></svg>
         <span>{{ label }}</span>
       </button>
     </div>

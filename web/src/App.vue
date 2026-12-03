@@ -169,7 +169,12 @@ function updateMobileViewport() {
   drawerMotion.value = false
   requestAnimationFrame(() => requestAnimationFrame(() => { drawerMotion.value = mobileViewport.value }))
 }
-function toggleDrawer() { closeMobileMenu(); drawerOpen.value = !drawerOpen.value }
+async function toggleDrawer() {
+  closeMobileMenu()
+  // The list belongs to the chat: a page open over it closes first.
+  if (state.activePanel !== 'chat') { await returnToChat(); if (state.activePanel !== 'chat') return }
+  drawerOpen.value = !drawerOpen.value
+}
 function closeDrawer({ restoreFocus = false } = {}) {
   if (!drawerOpen.value) return
   drawerOpen.value = false
@@ -339,7 +344,7 @@ const activePanelLabel = computed(() => ({
   settings: '全局配置',
 }[state.activePanel] || state.activePanel))
 const isDarkTheme = computed(() => theme.value === 'dark')
-const themeModeLabel = computed(() => ({ light: '切到夜间', dark: '日夜跟随系统', system: '切到白天' }[appearance.state.config.mode]))
+const themeModeLabel = computed(() => ({ light: '当前：日间', dark: '当前：夜间', system: '当前：跟随系统' }[appearance.state.config.mode]))
 const currentCpaQuota = computed(() => {
   if (!state.cpaQuotas.length) return null
   return state.cpaQuotas[state.cpaQuotaIndex % state.cpaQuotas.length] || state.cpaQuotas[0]
@@ -829,6 +834,23 @@ async function returnToChat() {
   if (!await leaveAppearance()) return
   mobileCard.value = ''; closeMobileMenu(); state.activePanel = 'chat'
 }
+
+// Pages (session manager, users, settings) are a dialog over the chat. Opening one moves focus into it unless
+// focus is already there; closing it returns focus to whatever opened it.
+const pageModal = ref(null)
+const pageModalTitle = computed(() => ({ sessions: '会话管理', users: '用户管理', settings: '全局配置' })[state.activePanel] || '运行时能力')
+let pageModalOrigin = null
+watch(() => state.activePanel !== 'chat', async open => {
+  if (open) {
+    if (!pageModalOrigin) pageModalOrigin = document.activeElement
+    await nextTick()
+    if (!pageModal.value?.contains(document.activeElement)) pageModal.value?.focus({ preventScroll: true })
+    return
+  }
+  const origin = pageModalOrigin
+  pageModalOrigin = null
+  if (origin?.isConnected && origin !== document.body && !origin.closest?.('[inert]')) origin.focus?.({ preventScroll: true })
+})
 function openDesktopSettings() {
   if (state.activePanel === 'settings') void returnToChat()
   else void openLogin()
@@ -945,6 +967,13 @@ function handleGlobalKeydown(event) {
     return
   }
   if (event.key === 'Escape' && drawerOpen.value) { event.preventDefault(); closeDrawer({ restoreFocus: true }); return }
+  // A page dialog owns the keyboard: Escape closes it (after anything inside it took the key), and the chat
+  // underneath gets no shortcuts (Ctrl+C there would stop a run).
+  if (state.activePanel !== 'chat') {
+    const inPage = pageModal.value?.contains(document.activeElement) || document.activeElement === document.body
+    if (event.key === 'Escape' && inPage && !event.defaultPrevented && document.querySelectorAll('[aria-modal="true"]').length <= 1) { event.preventDefault(); void returnToChat() }
+    return
+  }
   mainView.value?.handleGlobalKeydown(event)
 }
 
@@ -1062,186 +1091,192 @@ provide(SESSION_HOST, createSessionHost({
       </header>
 
       <!-- The information column follows the focused panel; panels appear only once a session opens beside another. -->
-      <section v-show="state.activePanel === 'chat'" class="content-grid chat-grid split-grid">
-        <SplitWorkspace ref="workspace" :visible="state.activePanel === 'chat'" :flags="sessionFlags" :splittable="!adminViewing && !mobileViewport" />
+      <section class="content-grid chat-grid split-grid">
+        <SplitWorkspace ref="workspace" visible :flags="sessionFlags" :splittable="!adminViewing && !mobileViewport" />
         <RightPanel :mobile-card="mobileCard" :show-tasks="controls.tasks" :show-memory="controls.memory" :show-speed="controls.speed" :tasks-title="rightPanelTitle('tasks')" :memory-title="rightPanelTitle('memory')" :speed-title="rightPanelTitle('speed')" :tasks="mainView?.rightPanelTasks || EMPTY_TASKS" :quota="rightPanelQuota" :memory="state.memory" :speed="mainView?.state.modelSpeed || []" :speed-live="mainView?.state.modelSpeedLive || []" @close-card="closeMobileCard" @open-task="task => mainView?.openRightPanelTask(task)" @rotate-quota="rotateCpaQuota" />
       </section>
 
-      <section v-if="state.activePanel === 'sessions'" class="content-grid single">
-        <div class="panel-page sessions-page">
-          <div class="page-head sessions-page-head">
-            <div>
-              <h2>会话管理</h2>
-
-            </div>
-            <button v-if="!adminViewing" class="primary page-icon-button" data-tooltip="新建会话" aria-label="新建会话" @click="newSession"><ChromeIcon name="plus" /></button>
-          </div>
-          <div class="session-toolbar">
-            <label class="session-search" aria-label="搜索会话">
-              <input v-model="sessionSearch" type="search" placeholder="搜索标题或 ID" autocomplete="off" />
-            </label>
-            <span class="session-count">{{ sessionSearch.trim() ? `${sessionTotal} / ${sessionTotalCount}` : `${sessionTotalCount} 个会话` }}</span>
-          </div>
-          <div v-if="state.sessionsLoading" class="empty-state" role="status" aria-label="正在加载会话"><LoadingRing /></div>
-          <div v-else-if="!state.sessions.length" class="empty-state">{{ sessionSearch.trim() ? '没有匹配的会话' : '暂无会话' }}</div>
-          <div v-else class="session-list">
-            <article v-for="session in state.sessions" :key="`${session.ownerUsername || ''}:${session.sessionId}`" :class="['session-card', { current: isCurrentSession(session.sessionId), running: isRunningSession(session.sessionId) }]">
-              <div class="session-card-main">
-                <div class="session-card-title" @contextmenu.prevent.stop="openSessionContext($event, session)" @keydown.shift.f10.prevent.stop="openSessionContext($event, session)" tabindex="0">
-                  <strong>{{ displaySessionTitle(session) }}</strong>
-                  <span v-if="adminViewing" class="current-pill">{{ session.ownerUsername }}{{ session.ownerDeleted ? '（已删除）' : '' }}</span>
-                  <span v-if="isCurrentSession(session.sessionId) && (!adminViewing || authState.adminOwnerUsername === session.ownerUsername)" class="current-pill">当前</span>
-                  <span v-else-if="isRunningSession(session.sessionId)" class="live-pill">运行中</span>
-                </div>
-                <div class="session-card-meta">
-                  <code :data-tooltip="session.sessionId">ID {{ session.sessionId }}</code>
-                  <time :datetime="session.updatedAt || session.createdAt">更新于 {{ formatSessionTime(session.updatedAt || session.createdAt) }}</time>
-                </div>
-              </div>
-              <div class="session-actions">
-                <button class="page-icon-button" :disabled="sessionState.sessionResumeLoading || state.sessionsLoading" :data-tooltip="sessionState.pendingResumeSessionId === session.sessionId && sessionState.sessionResumeLoading ? '打开中' : '打开'" aria-label="打开会话" :aria-busy="sessionState.pendingResumeSessionId === session.sessionId && sessionState.sessionResumeLoading" @click="resumeSession(session)"><LoadingRing v-if="sessionState.pendingResumeSessionId === session.sessionId && sessionState.sessionResumeLoading" /><ChromeIcon v-else name="apply" /></button>
-                <button v-if="!adminViewing" class="danger page-icon-button" data-tooltip="删除会话" aria-label="删除会话" :disabled="sessionState.sessionResumeLoading || state.sessionsLoading" @click="deleteSession(session.sessionId)"><ChromeIcon name="trash" /></button>
-              </div>
-            </article>
-          </div>
-          <nav v-if="!state.sessionsLoading && sessionTotal && sessionTotalPages > 1" class="session-pagination" aria-label="会话分页">
-            <button type="button" :disabled="sessionPage === 1" @click="loadSessionPage(sessionPage - 1)" data-tooltip="上一页" aria-label="上一页"><ChromeIcon name="back" /></button>
-            <button
-              v-for="page in sessionPageNumbers"
-              :key="page"
-              type="button"
-              :class="{ active: page === sessionPage }"
-              :aria-current="page === sessionPage ? 'page' : undefined"
-              @click="page !== sessionPage && loadSessionPage(page)"
-            >{{ page }}</button>
-            <button type="button" :disabled="sessionPage === sessionTotalPages" @click="loadSessionPage(sessionPage + 1)" data-tooltip="下一页" aria-label="下一页"><ChromeIcon name="apply" /></button>
-          </nav>
-        </div>
-      </section>
-
-      <section v-else-if="adminViewing && state.activePanel === 'users'" class="content-grid single">
-        <div class="panel-page sessions-page admin-users-page">
-          <div class="page-head sessions-page-head">
-            <div><h2>用户管理</h2></div>
-          </div>
-          <form class="admin-user-form" @submit.prevent="createManagedUser">
-            <label>用户名<input v-model="adminUsername" maxlength="100" autocomplete="off" required /></label>
-            <button class="primary page-icon-button" data-tooltip="创建普通用户" aria-label="创建普通用户" :disabled="state.adminUserBusy"><ChromeIcon name="plus" /></button>
-          </form>
-          <p v-if="state.adminUserError" class="admin-user-error" role="alert">{{ state.adminUserError }}</p>
-          <div v-if="state.adminUsersLoading" class="empty-state" role="status" aria-label="正在加载用户"><LoadingRing /></div>
-          <div v-else class="session-list admin-user-list">
-            <article v-for="user in state.adminUsers" :key="user.username" class="session-card">
-              <div class="session-card-main">
-                <div class="session-card-title"><strong>{{ user.username }}</strong><span class="current-pill">{{ user.role === 'admin' ? '超管' : '普通用户' }}</span></div>
-              </div>
-              <div class="session-actions"><button v-if="user.role !== 'admin'" class="danger page-icon-button" data-tooltip="删除账号" aria-label="删除账号" :disabled="state.adminUserBusy" @click="deleteManagedUser(user)"><ChromeIcon name="trash" /></button></div>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <section v-else-if="state.activePanel === 'settings'" class="content-grid single">
-        <div class="panel-page settings-page">
-          <AppearanceSettings v-if="state.settingsPage === 'appearance'" ref="appearanceEditor" :controller="appearance" :confirm="requestConfirmation" @back="state.settingsPage = ''" />
-          <template v-else-if="canConfigureModel && state.settingsPage === 'prompt'">
-            <div class="page-head settings-page-head">
-              <div class="settings-subpage-title">
-                <button type="button" class="settings-icon-button" data-tooltip="返回全局配置" aria-label="返回全局配置" @click="navigateSettings('')"><ChromeIcon name="back" /></button>
-                <h2>提示词</h2>
-              </div>
-            </div>
-            <PromptConfigEditor :endpoint="appUrl('/api/prompt-config')" @saved="onPromptConfigSaved" />
-          </template>
-          <template v-else-if="state.settingsPage === 'feedback'">
-            <div class="page-head settings-page-head">
-              <div class="settings-subpage-title">
-                <button type="button" class="settings-icon-button" data-tooltip="返回全局配置" aria-label="返回全局配置" @click="navigateSettings('')"><ChromeIcon name="back" /></button>
-                <h2>框架改进建议</h2>
-              </div>
-            </div>
-            <FrameworkFeedbackList :endpoint="runtimeUrl('/api/framework-feedback')" :confirm-delete="requestConfirmation" />
-          </template>
-          <template v-else-if="['model', 'cpa', 'tools', 'plugins'].includes(state.settingsPage)">
-            <div class="page-head settings-page-head">
-              <div class="settings-subpage-title">
-                <button type="button" class="settings-icon-button" data-tooltip="返回全局配置" aria-label="返回全局配置" @click="navigateSettings('')"><ChromeIcon name="back" /></button>
-                <h2 tabindex="-1">{{ settingsTitles[state.settingsPage] }}</h2>
-              </div>
-            </div>
-
-            <div class="settings-form">
-            <ModelSettings v-if="state.settingsPage === 'model'" :endpoint="runtimeUrl('/api/model-settings')" @applied="fetchState()" @metadata-saved="fetchState()" />
-
-            <form v-if="state.settingsPage === 'cpa'" class="settings-card settings-cpa-card" aria-label="CPA 配置" @submit.prevent="saveCpaConfig">
-              <header class="settings-card-head"><strong>CPA</strong><SettingsSaveButton label="保存 CPA 配置" :busy="state.cpaSaving" :disabled="!state.cpaConfig.loaded" /></header>
-              <div class="settings-field-grid">
-                <label class="settings-field">
-                  <span>URL</span>
-                  <input v-model="state.cpaConfig.url" :disabled="state.cpaSaving || !state.cpaConfig.loaded" type="text" placeholder="http://127.0.0.1:8317" autocomplete="off" />
-                </label>
-                <label class="settings-field">
-                  <span>管理密码</span>
-                  <input v-model="state.cpaConfig.password" :disabled="state.cpaSaving || !state.cpaConfig.loaded" type="password" placeholder="请输入管理密码" autocomplete="new-password" />
-                </label>
-              </div>
-            </form>
-
-            <form v-if="state.settingsPage === 'tools'" class="settings-card settings-tools-card" aria-label="全局工具" @submit.prevent="saveGlobalTools">
-              <header class="settings-card-head">
-                <strong>工具</strong>
-                <SettingsSaveButton label="保存全局工具" :busy="state.globalTools.loading" :disabled="sessionState.busy" />
-              </header>
-              <div class="plugin-settings-list">
-                <label v-for="tool in state.globalTools.items" :key="tool.name" class="plugin-settings-row">
-                  <span><strong><code>{{ tool.name }}</code></strong><small>{{ tool.source === 'plugin' ? `${tool.pluginName || tool.pluginId}` : tool.source === 'external' ? '外部工具' : '内置工具' }}</small></span>
-                  <span class="plugin-toggle">
-                    <input v-model="tool.configuredEnabled" :disabled="sessionState.busy || state.globalTools.loading" type="checkbox" :aria-label="tool.name" />
-                    <span aria-hidden="true"></span>
-                  </span>
-                </label>
-              </div>
-            </form>
-
-            <form v-if="state.settingsPage === 'plugins'" class="settings-card settings-plugins-card" aria-label="全局插件" @submit.prevent="saveGlobalPlugins">
-              <header class="settings-card-head">
-                <strong>插件</strong>
-                <!-- <button v-if="state.globalPlugins.installationSupported" type="button" class="mini-button" :disabled="state.globalPlugins.locked || state.globalPlugins.loading" @click="installPlugin">安装可信插件</button> -->
-                <SettingsSaveButton label="保存全局插件" :busy="state.globalPlugins.loading" :disabled="state.globalPlugins.locked" />
-              </header>
-              <div class="plugin-settings-list">
-                <div v-for="plugin in state.globalPlugins.items" :key="plugin.id" class="plugin-settings-row">
-                  <span><strong>{{ plugin.name }}</strong><small>{{ plugin.tools.length }} 个工具</small></span>
-                  <span class="plugin-toggle">
-                    <input v-model="plugin.configuredEnabled" type="checkbox" :disabled="state.globalPlugins.locked || state.globalPlugins.loading" :aria-label="plugin.name" />
-                    <span aria-hidden="true"></span>
-                  </span>
-                <button v-if="state.globalPlugins.installationSupported" type="button" class="settings-icon-button plugin-uninstall" :data-tooltip="'卸载 ' + plugin.name" :aria-label="'卸载 ' + plugin.name" :disabled="state.globalPlugins.locked || state.globalPlugins.loading" @click="uninstallPlugin(plugin)"><ChromeIcon name="trash" /></button>
-                </div>
-              </div>
-            </form>
-            </div>
-          </template>
-          <template v-else>
-            <div class="page-head settings-page-head"><h2 tabindex="-1">全局配置</h2></div>
-            <nav class="settings-form" aria-label="配置分类">
-              <button v-for="(title, page) in settingsTitles" :key="page" type="button" class="settings-prompt-entry" :data-settings-page="page" @click="navigateSettings(page)">
-                <strong>{{ title }}</strong><span aria-hidden="true">›</span>
-              </button>
-            </nav>
-          </template>
-        </div>
-      </section>
-
-      <section v-else-if="state.activePanel !== 'chat'" class="content-grid single">
-        <div class="panel-page">
-          <h2>运行时能力</h2>
-          <div class="capability-grid">
-            <div v-for="item in ['流式模型循环', '工具执行', '上下文指标', '会话恢复', '后台代理', '登录配置', '图片附件', 'Markdown 输出']" :key="item" class="capability-card">{{ item }}</div>
-          </div>
-        </div>
-      </section>
     </main>
+    <!-- Session manager, users and settings open over the chat: a centred dialog on wide screens, a full sheet on phones. -->
+    <div v-if="state.activePanel !== 'chat'" class="page-modal-backdrop" @mousedown.self="returnToChat">
+      <section ref="pageModal" class="page-modal" :class="`is-${state.activePanel}`" role="dialog" aria-modal="true" :aria-label="pageModalTitle" tabindex="-1">
+        <button type="button" class="page-modal-close" :aria-label="`关闭${pageModalTitle}`" data-tooltip="关闭" @click="returnToChat"><ChromeIcon name="close" /></button>
+        <template v-if="state.activePanel === 'sessions'">
+          <div class="panel-page sessions-page">
+            <div class="page-head sessions-page-head">
+              <div>
+                <h2>会话管理</h2>
+
+              </div>
+              <button v-if="!adminViewing" class="primary page-icon-button" data-tooltip="新建会话" aria-label="新建会话" @click="newSession"><ChromeIcon name="plus" /></button>
+            </div>
+            <div class="session-toolbar">
+              <label class="session-search" aria-label="搜索会话">
+                <input v-model="sessionSearch" type="search" placeholder="搜索标题或 ID" autocomplete="off" />
+              </label>
+              <span class="session-count">{{ sessionSearch.trim() ? `${sessionTotal} / ${sessionTotalCount}` : `${sessionTotalCount} 个会话` }}</span>
+            </div>
+            <div v-if="state.sessionsLoading" class="empty-state" role="status" aria-label="正在加载会话"><LoadingRing /></div>
+            <div v-else-if="!state.sessions.length" class="empty-state">{{ sessionSearch.trim() ? '没有匹配的会话' : '暂无会话' }}</div>
+            <div v-else class="session-list">
+              <article v-for="session in state.sessions" :key="`${session.ownerUsername || ''}:${session.sessionId}`" :class="['session-card', { current: isCurrentSession(session.sessionId), running: isRunningSession(session.sessionId) }]">
+                <div class="session-card-main">
+                  <div class="session-card-title" @contextmenu.prevent.stop="openSessionContext($event, session)" @keydown.shift.f10.prevent.stop="openSessionContext($event, session)" tabindex="0">
+                    <strong>{{ displaySessionTitle(session) }}</strong>
+                    <span v-if="adminViewing" class="current-pill">{{ session.ownerUsername }}{{ session.ownerDeleted ? '（已删除）' : '' }}</span>
+                    <span v-if="isCurrentSession(session.sessionId) && (!adminViewing || authState.adminOwnerUsername === session.ownerUsername)" class="current-pill">当前</span>
+                    <span v-else-if="isRunningSession(session.sessionId)" class="live-pill">运行中</span>
+                  </div>
+                  <div class="session-card-meta">
+                    <code :data-tooltip="session.sessionId">ID {{ session.sessionId }}</code>
+                    <time :datetime="session.updatedAt || session.createdAt">更新于 {{ formatSessionTime(session.updatedAt || session.createdAt) }}</time>
+                  </div>
+                </div>
+                <div class="session-actions">
+                  <button class="page-icon-button" :disabled="sessionState.sessionResumeLoading || state.sessionsLoading" :data-tooltip="sessionState.pendingResumeSessionId === session.sessionId && sessionState.sessionResumeLoading ? '打开中' : '打开'" aria-label="打开会话" :aria-busy="sessionState.pendingResumeSessionId === session.sessionId && sessionState.sessionResumeLoading" @click="resumeSession(session)"><LoadingRing v-if="sessionState.pendingResumeSessionId === session.sessionId && sessionState.sessionResumeLoading" /><ChromeIcon v-else name="apply" /></button>
+                  <button v-if="!adminViewing" class="danger page-icon-button" data-tooltip="删除会话" aria-label="删除会话" :disabled="sessionState.sessionResumeLoading || state.sessionsLoading" @click="deleteSession(session.sessionId)"><ChromeIcon name="trash" /></button>
+                </div>
+              </article>
+            </div>
+            <nav v-if="!state.sessionsLoading && sessionTotal && sessionTotalPages > 1" class="session-pagination" aria-label="会话分页">
+              <button type="button" :disabled="sessionPage === 1" @click="loadSessionPage(sessionPage - 1)" data-tooltip="上一页" aria-label="上一页"><ChromeIcon name="back" /></button>
+              <button
+                v-for="page in sessionPageNumbers"
+                :key="page"
+                type="button"
+                :class="{ active: page === sessionPage }"
+                :aria-current="page === sessionPage ? 'page' : undefined"
+                @click="page !== sessionPage && loadSessionPage(page)"
+              >{{ page }}</button>
+              <button type="button" :disabled="sessionPage === sessionTotalPages" @click="loadSessionPage(sessionPage + 1)" data-tooltip="下一页" aria-label="下一页"><ChromeIcon name="apply" /></button>
+            </nav>
+          </div>
+        </template>
+
+        <template v-else-if="adminViewing && state.activePanel === 'users'">
+          <div class="panel-page sessions-page admin-users-page">
+            <div class="page-head sessions-page-head">
+              <div><h2>用户管理</h2></div>
+            </div>
+            <form class="admin-user-form" @submit.prevent="createManagedUser">
+              <label>用户名<input v-model="adminUsername" maxlength="100" autocomplete="off" required /></label>
+              <button class="primary page-icon-button" data-tooltip="创建普通用户" aria-label="创建普通用户" :disabled="state.adminUserBusy"><ChromeIcon name="plus" /></button>
+            </form>
+            <p v-if="state.adminUserError" class="admin-user-error" role="alert">{{ state.adminUserError }}</p>
+            <div v-if="state.adminUsersLoading" class="empty-state" role="status" aria-label="正在加载用户"><LoadingRing /></div>
+            <div v-else class="session-list admin-user-list">
+              <article v-for="user in state.adminUsers" :key="user.username" class="session-card">
+                <div class="session-card-main">
+                  <div class="session-card-title"><strong>{{ user.username }}</strong><span class="current-pill">{{ user.role === 'admin' ? '超管' : '普通用户' }}</span></div>
+                </div>
+                <div class="session-actions"><button v-if="user.role !== 'admin'" class="danger page-icon-button" data-tooltip="删除账号" aria-label="删除账号" :disabled="state.adminUserBusy" @click="deleteManagedUser(user)"><ChromeIcon name="trash" /></button></div>
+              </article>
+            </div>
+          </div>
+        </template>
+
+        <template v-else-if="state.activePanel === 'settings'">
+          <div class="panel-page settings-page">
+            <AppearanceSettings v-if="state.settingsPage === 'appearance'" ref="appearanceEditor" :controller="appearance" :confirm="requestConfirmation" @back="state.settingsPage = ''" />
+            <template v-else-if="canConfigureModel && state.settingsPage === 'prompt'">
+              <div class="page-head settings-page-head">
+                <div class="settings-subpage-title">
+                  <button type="button" class="settings-icon-button" data-tooltip="返回全局配置" aria-label="返回全局配置" @click="navigateSettings('')"><ChromeIcon name="back" /></button>
+                  <h2>提示词</h2>
+                </div>
+              </div>
+              <PromptConfigEditor :endpoint="appUrl('/api/prompt-config')" @saved="onPromptConfigSaved" />
+            </template>
+            <template v-else-if="state.settingsPage === 'feedback'">
+              <div class="page-head settings-page-head">
+                <div class="settings-subpage-title">
+                  <button type="button" class="settings-icon-button" data-tooltip="返回全局配置" aria-label="返回全局配置" @click="navigateSettings('')"><ChromeIcon name="back" /></button>
+                  <h2>框架改进建议</h2>
+                </div>
+              </div>
+              <FrameworkFeedbackList :endpoint="runtimeUrl('/api/framework-feedback')" :confirm-delete="requestConfirmation" />
+            </template>
+            <template v-else-if="['model', 'cpa', 'tools', 'plugins'].includes(state.settingsPage)">
+              <div class="page-head settings-page-head">
+                <div class="settings-subpage-title">
+                  <button type="button" class="settings-icon-button" data-tooltip="返回全局配置" aria-label="返回全局配置" @click="navigateSettings('')"><ChromeIcon name="back" /></button>
+                  <h2 tabindex="-1">{{ settingsTitles[state.settingsPage] }}</h2>
+                </div>
+              </div>
+
+              <div class="settings-form">
+              <ModelSettings v-if="state.settingsPage === 'model'" :endpoint="runtimeUrl('/api/model-settings')" @applied="fetchState()" @metadata-saved="fetchState()" />
+
+              <form v-if="state.settingsPage === 'cpa'" class="settings-card settings-cpa-card" aria-label="CPA 配置" @submit.prevent="saveCpaConfig">
+                <header class="settings-card-head"><strong>CPA</strong><SettingsSaveButton label="保存 CPA 配置" :busy="state.cpaSaving" :disabled="!state.cpaConfig.loaded" /></header>
+                <div class="settings-field-grid">
+                  <label class="settings-field">
+                    <span>URL</span>
+                    <input v-model="state.cpaConfig.url" :disabled="state.cpaSaving || !state.cpaConfig.loaded" type="text" placeholder="http://127.0.0.1:8317" autocomplete="off" />
+                  </label>
+                  <label class="settings-field">
+                    <span>管理密码</span>
+                    <input v-model="state.cpaConfig.password" :disabled="state.cpaSaving || !state.cpaConfig.loaded" type="password" placeholder="请输入管理密码" autocomplete="new-password" />
+                  </label>
+                </div>
+              </form>
+
+              <form v-if="state.settingsPage === 'tools'" class="settings-card settings-tools-card" aria-label="全局工具" @submit.prevent="saveGlobalTools">
+                <header class="settings-card-head">
+                  <strong>工具</strong>
+                  <SettingsSaveButton label="保存全局工具" :busy="state.globalTools.loading" :disabled="sessionState.busy" />
+                </header>
+                <div class="plugin-settings-list">
+                  <label v-for="tool in state.globalTools.items" :key="tool.name" class="plugin-settings-row">
+                    <span><strong><code>{{ tool.name }}</code></strong><small>{{ tool.source === 'plugin' ? `${tool.pluginName || tool.pluginId}` : tool.source === 'external' ? '外部工具' : '内置工具' }}</small></span>
+                    <span class="plugin-toggle">
+                      <input v-model="tool.configuredEnabled" :disabled="sessionState.busy || state.globalTools.loading" type="checkbox" :aria-label="tool.name" />
+                      <span aria-hidden="true"></span>
+                    </span>
+                  </label>
+                </div>
+              </form>
+
+              <form v-if="state.settingsPage === 'plugins'" class="settings-card settings-plugins-card" aria-label="全局插件" @submit.prevent="saveGlobalPlugins">
+                <header class="settings-card-head">
+                  <strong>插件</strong>
+                  <!-- <button v-if="state.globalPlugins.installationSupported" type="button" class="mini-button" :disabled="state.globalPlugins.locked || state.globalPlugins.loading" @click="installPlugin">安装可信插件</button> -->
+                  <SettingsSaveButton label="保存全局插件" :busy="state.globalPlugins.loading" :disabled="state.globalPlugins.locked" />
+                </header>
+                <div class="plugin-settings-list">
+                  <div v-for="plugin in state.globalPlugins.items" :key="plugin.id" class="plugin-settings-row">
+                    <span><strong>{{ plugin.name }}</strong><small>{{ plugin.tools.length }} 个工具</small></span>
+                    <span class="plugin-toggle">
+                      <input v-model="plugin.configuredEnabled" type="checkbox" :disabled="state.globalPlugins.locked || state.globalPlugins.loading" :aria-label="plugin.name" />
+                      <span aria-hidden="true"></span>
+                    </span>
+                  <button v-if="state.globalPlugins.installationSupported" type="button" class="settings-icon-button plugin-uninstall" :data-tooltip="'卸载 ' + plugin.name" :aria-label="'卸载 ' + plugin.name" :disabled="state.globalPlugins.locked || state.globalPlugins.loading" @click="uninstallPlugin(plugin)"><ChromeIcon name="trash" /></button>
+                  </div>
+                </div>
+              </form>
+              </div>
+            </template>
+            <template v-else>
+              <div class="page-head settings-page-head"><h2 tabindex="-1">全局配置</h2></div>
+              <nav class="settings-form" aria-label="配置分类">
+                <button v-for="(title, page) in settingsTitles" :key="page" type="button" class="settings-prompt-entry" :data-settings-page="page" @click="navigateSettings(page)">
+                  <strong>{{ title }}</strong><span aria-hidden="true">›</span>
+                </button>
+              </nav>
+            </template>
+          </div>
+        </template>
+
+        <template v-else>
+          <div class="panel-page">
+            <h2>运行时能力</h2>
+            <div class="capability-grid">
+              <div v-for="item in ['流式模型循环', '工具执行', '上下文指标', '会话恢复', '后台代理', '登录配置', '图片附件', 'Markdown 输出']" :key="item" class="capability-card">{{ item }}</div>
+            </div>
+          </div>
+        </template>
+      </section>
+    </div>
 
     <div v-if="state.toast" class="toast">{{ state.toast }}</div>
   </div>

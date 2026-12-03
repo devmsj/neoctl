@@ -130,7 +130,8 @@ test('model library edits IDs and deletes with fresh occupancy confirmation agai
     assert.ok(await p.getByText(warning, { exact: true }).isVisible())
     assert.equal(apiCleared, 0)
     await p.getByRole('button', { name: '删除并中断', exact: true }).click()
-    await p.getByRole('dialog').waitFor({ state: 'detached' })
+    await p.getByRole('dialog', { name: '删除 API', exact: true }).waitFor({ state: 'detached' })
+    await p.getByRole('dialog', { name: '编辑 API', exact: true }).waitFor({ state: 'detached' })
     assert.equal(apiCleared, 1); apiBusy = false
     assert.equal(store.read().applied.composition.main.api, apiId2, 'the next qualifying API takes over')
     assert.deepEqual(await rows.locator('.conn-main strong').allTextContents(), ['ui-api-2'])

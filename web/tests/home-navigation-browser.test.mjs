@@ -33,7 +33,16 @@ test('settings and session manager entries return home without reopening or repl
   const home=quick.getByRole('button',{name:'返回对话',exact:true});await home.waitFor()
   assert.match(await home.locator('path').getAttribute('d'),/m2 9/)
   const before=f.requests.length
-  await home.click();await p.locator('.composer textarea').waitFor()
+  // The manager is a dialog over the chat: its close button and a click outside it both return home.
+  await p.getByRole('button',{name:'关闭会话管理',exact:true}).click();await p.locator('.page-modal').waitFor({state:'detached'})
+  assert.equal(await p.locator('.composer textarea').inputValue(),'未发送草稿')
+  await quick.getByRole('button',{name:'会话管理',exact:true}).click();await p.locator('.sessions-page').waitFor()
+  await p.mouse.click(1430,500);await p.locator('.page-modal').waitFor({state:'detached'})
+  // Centred in the window like the background task dialog, over the session list too.
+  await quick.getByRole('button',{name:'会话管理',exact:true}).click();await p.locator('.sessions-page').waitFor()
+  const box=await p.locator('.page-modal').boundingBox(),view=p.viewportSize()
+  assert.ok(Math.abs(box.x+box.width/2-view.width/2)<=1,'centred horizontally')
+  await p.mouse.click(8,300);await p.locator('.page-modal').waitFor({state:'detached'})
   assert.equal(await p.locator('.composer textarea').inputValue(),'未发送草稿')
   assert.equal(f.requests.slice(before).filter(x=>x.url.includes('/api/state')).length,0)
   assert.ok(await quick.getByRole('button',{name:'会话管理',exact:true}).isVisible())

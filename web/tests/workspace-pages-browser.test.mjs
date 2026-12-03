@@ -45,6 +45,7 @@ test('scope manager keeps absolute paths, icon actions and minimal session/promp
     await page.locator('.mobile-nav-menu nav').getByRole('button',{name:'回到对话',exact:true}).click();
    } else {
     assert.equal(await page.locator('.prompt-stack').count(),0);
+    await page.getByRole('button',{name:'关闭会话管理',exact:true}).click();
     await page.locator('.quick-session[aria-current="true"]').click();
    }
   }

@@ -54,7 +54,6 @@ const paths = {
   splitLeft: 'M5 4h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM10 4v12M5.5 6.5h2v7h-2Z',
   splitRight: 'M5 4h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM10 4v12M12.5 6.5h2v7h-2Z',
   swap: 'M4 7h11l-3-3M16 13H5l3 3',
-  single: 'M5 4h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z',
   blocked: 'M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0ZM5.8 14.2l8.4-8.4',
 }
 </script>

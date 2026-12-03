@@ -106,7 +106,7 @@ test('without room for readable panels they stack as tabs; width coming back put
     await page.getByRole('tab').nth(1).getByRole('button', { name: '关闭面板' }).click()
     await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 1)
     assert.equal(await page.getByRole('tab').count(), 0)
-    // Exiting split view from the tabs keeps the shown panel and closes the rest.
+    // A right click on a tab closes that panel too; there is no separate exit button.
     await page.setViewportSize({ width: 1600, height: 900 })
     for (const title of ['Beta', 'Gamma']) {
       const row = page.locator('.quick-session').filter({ hasText: title })
@@ -115,11 +115,13 @@ test('without room for readable panels they stack as tabs; width coming back put
     await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 3)
     await page.setViewportSize({ width: 900, height: 860 })
     await page.locator('.split-workspace.is-stacked').waitFor()
+    assert.equal(await page.getByRole('button', { name: '退出分屏' }).count(), 0)
     await page.getByRole('tab').filter({ hasText: 'Beta' }).click()
-    const exit = await page.getByRole('button', { name: '退出分屏' }).boundingBox()
-    const tabsBox = await page.locator('.split-tabs').boundingBox()
-    assert.ok(exit.x + exit.width <= tabsBox.x + tabsBox.width + 1 && exit.x + exit.width > tabsBox.x + tabsBox.width - 4, 'exit sits at the end of the tabs')
-    await page.getByRole('button', { name: '退出分屏' }).click()
+    await page.getByRole('tab').filter({ hasText: 'Gamma' }).click({ button: 'right' })
+    await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 2)
+    assert.equal(await page.locator('.session-context-menu').count(), 0, 'no menu, the tab just closes')
+    assert.equal(await page.getByRole('tab', { selected: true }).innerText().then(text => text.includes('Beta')), true, 'the shown panel stays')
+    await page.getByRole('tab').filter({ hasNotText: 'Beta' }).click({ button: 'right' })
     await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 1 && document.querySelector('.split-panel')?.dataset.sessionId === 'beta')
     assert.equal(await page.getByRole('tab').count(), 0)
     assert.equal(await page.locator('.split-workspace.is-split').count(), 0)

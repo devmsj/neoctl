@@ -31,7 +31,7 @@ for (const quota of [false, true]) test(`mobile menu opens registered sidebar ca
       assert.equal(await page.locator('.mobile-nav-menu').getAttribute('open'), null)
       await page.locator('.mobile-nav-menu > summary').click()
       const titles = await page.locator('.mobile-nav-menu nav button').allTextContents()
-      assert.deepEqual(titles, ['回到对话', '新建会话', '会话管理', '全局配置', '显示控件', '切到夜间', '后台任务', ...(quota ? ['周额度'] : []), '服务端内存', '模型速度'])
+      assert.deepEqual(titles, ['回到对话', '新建会话', '会话管理', '全局配置', '显示控件', '当前：日间', '后台任务', ...(quota ? ['周额度'] : []), '服务端内存', '模型速度'])
       const menuBox = await page.locator('.mobile-nav-menu > summary').boundingBox()
       const dropdownBox = await page.locator('.mobile-nav-menu nav').boundingBox()
       assert.equal(await page.locator('.mobile-theme-toggle').count(), 0)

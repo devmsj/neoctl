@@ -133,8 +133,8 @@ function close(key) {
   if (result.removed) dropView(result.removed)
   if (result.resume) views[PRIMARY_KEY]?.resumeSession({ sessionId: result.resume }, { quick: true })
 }
-// Leaving split view keeps the focused panel and closes the others (their sessions keep running). Phones show
-// one session at a time, so narrowing a split window to phone size does this; widening again does not undo it.
+// Phones show one session at a time: narrowing a split window to phone size keeps the focused panel and closes
+// the others (their sessions keep running); widening again does not undo it.
 function keepFocusedOnly() {
   const focused = layout.panels.find(panel => panel.key === layout.focusedKey)
   const keep = focused?.sessionId ? focused.key : PRIMARY_KEY
@@ -300,6 +300,7 @@ defineExpose({ layout, views, focusedView, panelNumbers, split, stacked, open, o
         :aria-selected="panel.key === layout.focusedKey"
         :data-tooltip="panelLabel(panel).text || '新会话'"
         @click="focusPanel(layout, panel.key)"
+        @contextmenu.prevent.stop="close(panel.key)"
         @keydown.enter.prevent="focusPanel(layout, panel.key)"
         @keydown.space.prevent="focusPanel(layout, panel.key)"
       >
@@ -309,7 +310,6 @@ defineExpose({ layout, views, focusedView, panelNumbers, split, stacked, open, o
         <span v-if="panelSession(panel).running" class="split-running" role="img" aria-label="运行中"><i/><i/></span>
         <button type="button" class="split-tab-close" aria-label="关闭面板" data-tooltip="关闭面板" @click.stop="close(panel.key)"><ChromeIcon name="close" /></button>
       </div>
-      <button type="button" class="split-tabs-exit" aria-label="退出分屏" data-tooltip="退出分屏" @click="keepFocusedOnly"><ChromeIcon name="single" /></button>
     </nav>
     <nav v-else-if="layout.maximizedKey && visible" class="split-strip" aria-label="其他面板">
       <template v-for="panel in layout.panels" :key="panel.key">
