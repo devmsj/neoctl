@@ -20,13 +20,11 @@ export function installRuntimeRouterIdleCleanup(options = {}) {
     const key = sessionId ? `session:${sessionId}` : tabId ? `tab:${tabId}` : '__default__';
     let result = this.repls?.get(key);
 
-    if (!result && sessionId && tabId) {
-      const tabKey = `tab:${tabId}`;
-      const bootstrap = this.repls?.get(tabKey);
-      if (bootstrap) {
-        result = promoteBootstrapRuntime(this, originalGet, bootstrap, tabKey, key, sessionId);
-        this.repls.set(key, result);
-      }
+    if (!result && sessionId && this.repls?.size) {
+      // One writer per session: a bootstrap runtime (any tab, not only the caller's) that already
+      // holds this session becomes its hub instead of a second engine being restored from disk.
+      result = adoptSessionHolder(this, originalGet, key, sessionId, tabId);
+      this.repls.set(key, result);
     }
 
     if (!result) {
@@ -40,20 +38,31 @@ export function installRuntimeRouterIdleCleanup(options = {}) {
   };
 }
 
-function promoteBootstrapRuntime(router, originalGet, bootstrap, tabKey, sessionKey, sessionId) {
-  let promoted;
-  promoted = bootstrap.then(async (repl) => {
-    if (runtimeSessionId(repl) === sessionId) {
-      if (router.repls?.get(tabKey) === bootstrap) router.repls.delete(tabKey);
-      clearRuntimeTimer(router, tabKey);
-      clearRuntimeAccessTime(router, tabKey);
+const PENDING = Symbol('pending');
+function adoptSessionHolder(router, originalGet, sessionKey, sessionId, tabId) {
+  // Session hubs stay bound to their own session; only bootstrap runtimes can hold another one.
+  const candidates = [...router.repls.entries()].filter(([key]) => key !== sessionKey && !key.startsWith('session:'));
+  // The caller's own bootstrap first: the usual promotion never waits on other runtimes.
+  const ownKey = tabId ? `tab:${tabId}` : undefined;
+  candidates.sort(([left], [right]) => Number(right === ownKey) - Number(left === ownKey));
+  let adopted;
+  adopted = (async () => {
+    for (const [key, promise] of candidates) {
+      let repl;
+      // Only the caller's own bootstrap is awaited. Another tab's runtime that is still starting cannot
+      // hold the session yet, and waiting on it would stall this request behind an unrelated cold start.
+      try { repl = key === ownKey ? await promise : await Promise.race([promise, Promise.resolve(PENDING)]); } catch { continue; }
+      if (repl === PENDING) continue;
+      if (runtimeSessionId(repl) !== sessionId || router.repls?.get(key) !== promise) continue;
+      router.repls.delete(key);
+      clearRuntimeTimer(router, key);
+      clearRuntimeAccessTime(router, key);
       return repl;
     }
-
-    if (router.repls?.get(sessionKey) === promoted) router.repls.delete(sessionKey);
+    if (router.repls?.get(sessionKey) === adopted) router.repls.delete(sessionKey);
     return originalGet.call(router, { sessionId });
-  });
-  return promoted;
+  })();
+  return adopted;
 }
 
 function scheduleCleanup(router, key, replPromise, idleMs) {

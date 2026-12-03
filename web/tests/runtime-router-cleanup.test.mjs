@@ -58,6 +58,49 @@ test('different tabs observing one session share the same repl', async () => {
   assert.equal(router.activeScopes().filter((key) => key === 'session:shared-session').length, 1);
 });
 
+test('a session just created in one tab is adopted when another view opens it first', async () => {
+  const { router, created } = createTestRouter();
+  const bootstrap = await router.get({ tabId: 'creator-tab' });
+  const sessionId = bootstrap.runtime.engine.snapshot().session.sessionId;
+  // A workbench panel (session scope, no tab) and another tab reach the new session before its creator does.
+  const panel = await router.get({ sessionId });
+  const otherTab = await router.get({ tabId: 'other-tab', sessionId });
+  const creator = await router.get({ tabId: 'creator-tab', sessionId });
+
+  assert.equal(panel, bootstrap);
+  assert.equal(otherTab, bootstrap);
+  assert.equal(creator, bootstrap);
+  assert.deepEqual(created, [sessionId]);
+  assert.equal(router.repls.has('tab:creator-tab'), false);
+  assert.deepEqual(router.activeScopes(), [`session:${sessionId}`]);
+});
+
+test('concurrent first requests for one session restore a single runtime', async () => {
+  const { router, created } = createTestRouter();
+  await router.get({ tabId: 'unrelated-tab' });
+  const [first, second, third] = await Promise.all([
+    router.get({ sessionId: 'cold-session' }),
+    router.get({ tabId: 'tab-x', sessionId: 'cold-session' }),
+    router.get({ tabId: 'tab-y', sessionId: 'cold-session' }),
+  ]);
+  assert.equal(second, first);
+  assert.equal(third, first);
+  assert.equal(created.filter((id) => id === 'cold-session').length, 1);
+  assert.equal((await router.repls.get('tab:unrelated-tab')).runtime.engine.snapshot().session.sessionId, created[0]);
+});
+
+test('another tab still starting never stalls opening a session', async () => {
+  const { router, created } = createTestRouter();
+  router.repls.set('tab:slow-tab', new Promise(() => {}));
+  const opened = await Promise.race([
+    router.get({ sessionId: 'warm-session' }).then(() => 'opened'),
+    new Promise((resolve) => setTimeout(() => resolve('stalled'), 500)),
+  ]);
+  assert.equal(opened, 'opened');
+  assert.deepEqual(created, ['warm-session']);
+  router.repls.delete('tab:slow-tab');
+});
+
 test('navigating away from a bootstrap tab creates a separate session hub', async () => {
   const { router, created } = createTestRouter();
   const bootstrap = await router.get({ tabId: 'tab-b' });
