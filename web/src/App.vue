@@ -5328,7 +5328,7 @@ function createMobileSession() {
               >
               <template v-for="line in [visibleLines[virtualRow.index]]" :key="line.id">
 
-              <ProcessFoldRow v-if="line.kind==='process-fold'" :fold="line" :expanded="foldOpen(line)" :running="showTranscriptLoading && line.foldKey===liveFoldKey" :paused="activityPaused" :timings="state.coreToolTimings" :tick="showTranscriptLoading && line.foldKey===liveFoldKey ? state.timingTick : 0" :connected="state.connected" @toggle="toggleProcessFold(line, $event)" />
+              <ProcessFoldRow v-if="line.kind==='process-fold'" :fold="line" :expanded="foldOpen(line)" :running="showTranscriptLoading && line.foldKey===liveFoldKey" :paused="activityPaused" @toggle="toggleProcessFold(line, $event)" />
               <SystemNotice v-else-if="isSystemNotice(line)" :text="lineText(line)" />
               <div v-else-if="historyView==='rows' && isActivityLine(line)" class="tool-history-entry" :class="{'is-tool-group-start':!isActivityLine(visibleLines[virtualRow.index-1]) && visibleLines[virtualRow.index-1]?.kind!=='thinking' && visibleLines[virtualRow.index-1]?.kind!=='process-fold'}">
                 <ToolActivityRow :line="line" :entering="activityEntranceIds.has(line.id)" @entered="activityEntranceIds.delete(line.id)" :terminal-task="activityTerminalTask(line)" :pinned="activityPinned===line.id" :paused="activityPaused" :images="lineImagePreviews(line)" :download-name="imageDownloadName" :resource-url="pluginResourceUrl" :resource-height="pluginResourceHeight" @observe="toggleActivityPin" @details="openToolDetail" />

@@ -7,8 +7,8 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import ToolActivityIcon from './ToolActivityIcon.vue'
 import { activityPhase, activityPurpose } from '../tool-activity.mjs'
-import { formatDuration, timingElapsedMs } from '../core-timing.mjs'
-const props = defineProps({ fold: Object, expanded: Boolean, running: Boolean, paused: Boolean, timings: { type: Array, default: () => [] }, tick: Number, connected: Boolean })
+// Icons and the step count only: elapsed time and failure counts live in the expanded steps.
+const props = defineProps({ fold: Object, expanded: Boolean, running: Boolean, paused: Boolean })
 const emit = defineEmits(['toggle'])
 const iconName = line => line.kind === 'thinking' ? 'thinking' : line.toolName || 'subagent_report'
 const steps = computed(() => props.fold.lines.filter(line => line.kind !== 'thinking'))
@@ -33,21 +33,7 @@ const leadPhase = computed(() => {
   if (props.running) return waiting.value ? 'completed' : 'running'
   return lead.value?.kind === 'thinking' ? 'completed' : activityPhase(lead.value)
 })
-const failed = computed(() => steps.value.filter(line => activityPhase(line) === 'failed').length)
 const digits = computed(() => [...String(steps.value.length)])
-// Concurrent calls overlap: count each concurrent group once, at its longest member.
-const duration = computed(() => {
-  void props.tick
-  let total = 0, group = 0, any = false
-  for (const line of steps.value) {
-    const record = props.timings.find(item => item.id === line.timing?.id) ?? line.timing
-    const ms = timingElapsedMs(record, props.tick, props.connected)
-    if (!line.connectPreviousTool) { total += group; group = 0 }
-    if (ms !== undefined) { any = true; group = Math.max(group, ms) }
-  }
-  total += group
-  return any ? formatDuration(total) : ''
-})
 const purposeOf = line => !line ? '' : line.kind === 'thinking' ? '思考' : activityPurpose(line)
 // Each label stays at least 900ms, so bursts of quick steps read as a steady ticker, not a flicker.
 const shown = ref(props.running ? purposeOf(last.value) : '')
@@ -75,8 +61,6 @@ born.set(props.fold.foldKey, true)
       <span v-if="steps.length" class="process-fold-count" :aria-label="String(steps.length)">
         <span v-for="(digit, index) in digits" :key="digits.length - index" class="process-fold-digit" aria-hidden="true"><Transition name="fold-digit" type="transition"><span :key="digit">{{ digit }}</span></Transition></span>
       </span>
-      <span v-if="failed" class="process-fold-failed">×{{ failed }}</span>
-      <span v-if="duration" class="process-fold-duration">{{ duration }}</span>
       <span v-if="steps.length || shown" class="process-fold-ticker"><Transition name="fold-tick" type="transition"><span v-if="shown" :key="shown" class="process-fold-purpose">{{ shown }}</span></Transition></span>
       <span v-else class="process-fold-purpose is-static">思考</span>
       <svg class="process-fold-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg>
@@ -95,9 +79,6 @@ born.set(props.fold.foldKey, true)
 .process-fold-count { display: inline-flex; font-variant-numeric: tabular-nums; color: var(--history-text); }
 .process-fold-digit { display: inline-grid; height: 20px; overflow: hidden; }
 .process-fold-digit > span { grid-area: 1 / 1; }
-.process-fold-failed { color: #cf3f3f; font-variant-numeric: tabular-nums; }
-:root[data-theme='dark'] .process-fold-failed { color: #f07878; }
-.process-fold-duration { flex: none; font-variant-numeric: tabular-nums; opacity: .7; }
 .process-fold-ticker { display: inline-grid; min-width: 0; flex: 0 1 auto; height: 20px; overflow: hidden; }
 .process-fold-ticker > .process-fold-purpose { grid-area: 1 / 1; }
 .process-fold-purpose { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: opacity .3s ease; }

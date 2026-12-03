@@ -111,8 +111,9 @@ const groupNumber = value => Number(value).toLocaleString('en-US')
 .tv-cmd-text{display:block}
 .tv-cmd-text.is-scrolling{transition:transform .32s cubic-bezier(.2,.8,.2,1)}
 @media(prefers-reduced-motion:reduce){.tv-cmd-text.is-scrolling{transition:none}}
-/* An expanded view never moves by itself: its command window is scrolled by the reader. */
-.tv.is-manual .tv-cmd{overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain}
+/* An expanded view never moves by itself: its command window is scrolled by the reader (wheel/touch, no bar). */
+.tv.is-manual .tv-cmd{overflow-y:auto;scrollbar-width:none;overscroll-behavior:contain}
+.tv.is-manual .tv-cmd::-webkit-scrollbar{display:none}
 .tv-prompt.is-ghost>*{opacity:.5}
 .tv-prompt.is-ghost .tv-cmd{font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tv-prompt.is-ghost .tv-cmd-text{display:inline}
