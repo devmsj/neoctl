@@ -75,6 +75,8 @@ const props = defineProps({
   sessionId: { type: String, default: '' },
   /** Where dialogs mount (a selector inside a panel keeps them with their view). */
   teleportTo: { type: String, default: 'body' },
+  /** Rendered inside a host panel: no page grid of its own; the host places the information column. */
+  embedded: Boolean,
 })
 // What this view asks of the page that hosts it: messages, confirmation, theme, focus.
 const host = inject(SESSION_HOST, null) ?? createSessionHost()
@@ -2030,7 +2032,10 @@ function toolDetailKeydown(event) {
   if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
 }
+/** The primary view listens on the document; clicks inside another panel's view belong to that view. */
+const foreignClick = event => props.primary && event.target instanceof Element && Boolean(event.target.closest('[data-secondary-session]'))
 function handleDocumentImageClick(event) {
+  if (foreignClick(event)) return
   const image = event.target instanceof HTMLImageElement ? event.target : null
   if (!image || image.closest('.image-preview-modal')) return
   const previewSource = image.closest('[data-preview-src]')?.dataset.previewSrc || image.currentSrc || image.src
@@ -2041,6 +2046,7 @@ function handleDocumentImageClick(event) {
 }
 
 async function handleDocumentResourceClick(event) {
+  if (foreignClick(event)) return
   const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null
   if (!(anchor instanceof HTMLAnchorElement) || event.defaultPrevented) return
   if (anchor.dataset.resourceDownload !== 'true') {
@@ -3982,8 +3988,14 @@ function scopedImageUrl(value) {
   return url.startsWith('/api/images/') ? runtimeUrl(url) : url
 }
 
+// What the session list shows for a session that has no title yet: the unsent draft, then the first request.
+const draftText = computed(() => input.value)
+const firstUserText = computed(() => {
+  for (const line of state.lines) if (line.kind === 'user') return lineText(line).replace(/\s+/g, ' ').trim()
+  return ''
+})
 const api = {
-  state, runtimeUrl, composerRunning, quickPendingKey, rightPanelTasks, openRightPanelTask,
+  state, runtimeUrl, composerRunning, quickPendingKey, rightPanelTasks, openRightPanelTask, draftText, firstUserText,
   fetchState, fetchRuntimeContext, fetchSessionTools, resumeSession, newSession, sessionDeleted,
   disconnect: disconnectRuntimeEvents, reconnect: connectEvents, remeasure,
   handleGlobalKeydown, handleDocumentImageClick, handleDocumentResourceClick,
@@ -3994,7 +4006,7 @@ defineExpose(api)
 </script>
 
 <template>
-  <section v-if="visible" class="content-grid chat-grid">
+  <section v-if="visible" :class="embedded ? 'session-embed' : 'content-grid chat-grid'">
         <div class="chat-panel">
           <button v-if="showModeToggle" type="button" :class="['transcript-mode-button', { brief: transcriptMode === 'brief' }]" :aria-pressed="transcriptMode === 'brief'" aria-label="简略显示" :data-tooltip="transcriptMode === 'brief' ? '简略' : '详尽'" @click="toggleTranscriptMode">
             <svg viewBox="0 0 20 20" aria-hidden="true"><g class="tm-a"><circle cx="4.5" cy="5" r="1.3" /><path d="M8 5h8" /></g><g class="tm-b"><circle cx="4.5" cy="10" r="1.3" /><path d="M8 10h8" /></g><g class="tm-c"><circle cx="4.5" cy="15" r="1.3" /><path d="M8 15h8" /></g></svg>
@@ -4435,7 +4447,7 @@ defineExpose(api)
             </Transition>
           </Teleport>
         </div>
-    <slot name="aside" :session="sessionApi" />
+    <slot v-if="!embedded" name="aside" :session="sessionApi" />
   </section>
   <Teleport :to="teleportTo" :defer="teleportTo !== 'body'">
     <div v-if="state.workspaceScope.open && !state.cwdPicker.open" class="cwd-picker-backdrop" @click.self="closeWorkspaceScope">

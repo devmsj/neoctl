@@ -8,6 +8,7 @@ import { ModelSettingsStore, routeModel, type SettingsState } from "../model/set
 import { registerCompositionTools, createCompositionGateway } from "../model/composition-runtime.js";
 import { handleModelSettingsRequest } from "./model-settings-api.js";
 import { paginateSessions, sessionPageOptions, type SessionPageOptions } from "../session/session-pagination.js";
+import { isSessionFlag, type SessionFlag } from "../session/session-flags.js";
 import {applyToolInputChanges, type ToolInputChange} from "../model/tool-input-stream.js";
 import { toolActivity, type ToolActivity } from "./tool-activity.js";
 import { toolObservationResult } from "./tool-observation-result.js";
@@ -1925,9 +1926,22 @@ export class WebRepl {
   }
 
   async listSessions(options?: SessionPageOptions) {
-    const sessions = await this.runtime.engine.listSessions(Number.POSITIVE_INFINITY);
+    const [listed, flags] = await Promise.all([this.runtime.engine.listSessions(Number.POSITIVE_INFINITY), this.runtime.engine.sessionFlags()]);
+    const sessions = listed.map(session => flags[session.sessionId] ? { ...session, flag: flags[session.sessionId] } : session);
     const runningSessionIds = this.runningSessionIds();
     return { ...(options ? paginateSessions(sessions, options) : { sessions }), runningSessionIds };
+  }
+
+  async setSessionFlag(sessionId: string, flag: unknown): Promise<WebActionResult<{ sessionId: string; flag: SessionFlag | null }>> {
+    if (!sessionId) return actionFailure("INVALID_REQUEST", "sessionId is required");
+    if (flag !== null && !isSessionFlag(flag)) return actionFailure("INVALID_REQUEST", "invalid session flag");
+    try {
+      await this.runtime.engine.setSessionFlag(sessionId, flag);
+    } catch (error) {
+      if ((error as { code?: string })?.code === "SESSION_NOT_FOUND") return actionFailure("SESSION_NOT_FOUND", `session not found: ${sessionId}`);
+      return actionFailure("INVALID_REQUEST", error instanceof Error ? error.message : String(error));
+    }
+    return { ok: true, sessionId, flag };
   }
 
   async resumeSession(sessionId: string): Promise<WebActionResult> {
@@ -3787,6 +3801,10 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
       return sendJson(res, await repl.resumeSession(String(body.sessionId ?? "")));
     }
     if (req.method === "POST" && url.pathname === "/api/sessions/new") return sendJson(res, await repl.newSession());
+    if (req.method === "POST" && url.pathname === "/api/sessions/flag") {
+      const body = await readJsonBody<{ sessionId?: string; flag?: unknown }>(req);
+      return sendJson(res, await repl.setSessionFlag(String(body.sessionId ?? ""), body.flag ?? null));
+    }
     if (await handleModelSettingsRequest(req, res, url)) return;
     if (req.method === "GET" && url.pathname === "/api/login") return sendJson(res, repl.loginForm(url.searchParams.get("provider") ?? undefined));
     if (req.method === "POST" && url.pathname === "/api/login") {

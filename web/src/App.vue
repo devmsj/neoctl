@@ -1,5 +1,6 @@
 <script setup>
 import "./appearance.css"
+import "./split.css"
 import AppearanceSettings from "./components/AppearanceSettings.vue"
 import { createAppearanceController } from "./appearance-controller.mjs"
 import { authState, isIsolationAdmin } from './auth-state.mjs'
@@ -23,21 +24,28 @@ import PromptConfigEditor from './components/PromptConfigEditor.vue'
 // 撒粉暂时停用，组件源码保留以便恢复。
 // import DustStatusText from './components/DustStatusText.vue'
 
-import SessionView from './SessionView.vue'
+import SplitWorkspace from './SplitWorkspace.vue'
 import { SESSION_HOST, createSessionHost, sessionStateView } from './session-host.mjs'
 import { createSessionState } from './session-state.mjs'
 import { ADMIN_OWNER_STORAGE_KEY, actionErrorMessage, formatSessionTime, requestError } from './app-actions.mjs'
-import { provide, shallowRef } from 'vue'
+import { provide } from 'vue'
 import { applyTheme, resolveInitialTheme } from './theme.mjs'
+import { cleanSessionTitle } from './session-title.mjs'
+import { isSessionFlag } from './session-flags.mjs'
+import { createSessionFlagSync } from './session-flag-sync.mjs'
 
-// The main session view. Its state is read through sessionState (a default state until it mounts);
-// its operations are called once it is mounted.
-const mainView = shallowRef(null)
+// The chat area holds one session view, or several side by side. The page follows the focused one: its
+// state is read through sessionState (a default state until it mounts); its operations are called once mounted.
+const workspace = ref(null)
+const quickList = ref(null)
+const mainView = computed(() => workspace.value?.focusedView || null)
+const EMPTY_TASKS = Object.freeze({ count: 0, primary: null, history: [] })
 const sessionState = sessionStateView(() => mainView.value?.state, reactive(createSessionState()))
 const composerRunning = computed(() => Boolean(mainView.value?.composerRunning))
 const quickPendingKey = computed(() => mainView.value?.quickPendingKey || '')
 function runtimeUrl(url) { return mainView.value ? mainView.value.runtimeUrl(url) : url }
-function resumeSession(session, options) { return mainView.value?.resumeSession(session, options) }
+// A session already shown in a panel is focused there; otherwise it opens in the focused panel.
+function resumeSession(session, options) { return workspace.value?.open(session, options) }
 function newSession() { return mainView.value?.newSession() }
 function fetchState(options) { return mainView.value?.fetchState(options) }
 
@@ -111,13 +119,18 @@ const quickListRevision = ref(0)
 // The sidebar renders independently of the transcript: every state sync replaces
 // sessionState.session, so hand the list only the fields it shows and keep the same
 // object while they are unchanged (no sidebar re-render per streaming sync).
-const QUICK_SESSION_FIELDS = ['sessionId', 'title', 'updatedAt', 'createdAt', 'ownerUsername']
+const QUICK_SESSION_FIELDS = ['sessionId', 'title', 'updatedAt', 'createdAt', 'ownerUsername', 'blank', 'draft', 'firstRequest']
 const quickCurrentSession = computed((previous) => {
   if (!sessionState.session?.sessionId) return null
+  const title = realSessionTitle.value
+  // Untitled stages for the list: the first request while a title is generated, else blank with its draft.
+  const firstRequest = title ? '' : String(mainView.value?.firstUserText || '').slice(0, 120)
+  const blank = !title && !firstRequest
   const next = {
-    sessionId: sessionState.session.sessionId, title: currentTitle.value,
+    sessionId: sessionState.session.sessionId, title,
     updatedAt: sessionState.session.updatedAt, createdAt: sessionState.session.createdAt,
     ownerUsername: adminViewing.value ? authState.adminOwnerUsername : sessionState.session.ownerUsername,
+    blank, draft: blank ? String(mainView.value?.draftText || '').replace(/\s+/g, ' ').trim().slice(0, 120) : '', firstRequest,
   }
   return previous && QUICK_SESSION_FIELDS.every(field => previous[field] === next[field]) ? previous : next
 })
@@ -128,9 +141,46 @@ async function loadQuickPage({ page, pageSize, q, signal }) {
   const response = await appFetch(url.pathname + url.search, { signal })
   const body = await response.json()
   if (!response.ok || body.error) throw requestError(body, response.status)
+  if (!adminViewing.value) for (const item of body.sessions || []) flagSync.receive(item.sessionId, isSessionFlag(item.flag) ? item.flag : null)
   return body
 }
-function openQuickSession(session) { return resumeSession(session, { quick: true }) }
+function openQuickSession(session) {
+  if (workspace.value?.consumeClick()) return
+  return resumeSession(session, { quick: true })
+}
+
+// Session flags: known from list pages; changes show at once and are written in order (session-flag-sync.mjs).
+const sessionFlags = reactive({})
+const flagSync = createSessionFlagSync({
+  flags: sessionFlags,
+  write: (sessionId, flag) => postJson('/api/sessions/flag', { sessionId, flag }),
+  onError: error => notifyActionError(error, '标记失败'),
+})
+const currentFlag = session => flagSync.current(session.sessionId, isSessionFlag(session.flag) ? session.flag : null)
+function setSessionFlag(session, flag) {
+  if (!session?.sessionId || adminViewing.value) return
+  void flagSync.set(session.sessionId, flag, isSessionFlag(session.flag) ? session.flag : null)
+}
+function openFlagMenu(event, session) {
+  const bounds = event.currentTarget?.getBoundingClientRect?.() || event.target.getBoundingClientRect()
+  sessionContextTarget.value = { session: { ...session, flag: currentFlag(session) }, origin: event.target.closest('button') || event.currentTarget, x: bounds.left - 6, y: bounds.bottom + 4, variant: 'flag' }
+}
+
+// Opening beside the focused panel, from a row's split button or the context menu.
+const panelNumbers = computed(() => workspace.value?.panelNumbers || {})
+function openSessionBeside(session) {
+  if (adminViewing.value) return
+  state.activePanel = 'chat'
+  workspace.value?.openBeside(session, { isRunning: id => quickRunningIds.value.includes(id) })
+}
+function splitReason(session) {
+  if (adminViewing.value || !session) return null
+  return panelNumbers.value[session.sessionId] || isCurrentSession(session.sessionId) ? '已在显示' : ''
+}
+function pressSessionRow(event, session) {
+  if (adminViewing.value || state.activePanel !== 'chat') return
+  workspace.value?.beginPress(event, { sessionId: session.sessionId, title: cleanSessionTitle(session.title), flag: currentFlag(session), session })
+}
 
 const sessionTotal = ref(0)
 const sessionTotalCount = ref(0)
@@ -144,7 +194,6 @@ const mobileCard = ref('')
 const { controls, reset: resetControls } = useControlVisibility(notify)
 const controlsOpen = ref(false)
 function toggleControls() { closeMobileMenu(); controlsOpen.value = !controlsOpen.value }
-function openWorkbench() { location.assign(`${location.pathname}?view=workbench`) }
 function changeControl(key, value) { controls[key] = value }
 const rightPanelCards = computed(() => [
   { id: 'tasks', title: '后台任务' },
@@ -178,12 +227,8 @@ let confirmDialogResolver
 let clientReloading = false
 let coreEasterEggTimer
 removeClientReloadQuery()
-const cleanSessionTitle = (value) => String(value || '').replace(/设计/g, '').trim()
 const displaySessionTitle = (session) => cleanSessionTitle(session?.title) || '未命名会话'
-const realSessionTitle = computed(() => {
-  const title = cleanSessionTitle(sessionState.session?.title)
-  return title && title !== 'neo' ? title : ''
-})
+const realSessionTitle = computed(() => cleanSessionTitle(sessionState.session?.title))
 const currentTitle = computed(() => realSessionTitle.value || '未命名会话')
 const sessionTitleViewport = ref(null)
 const sessionTitleText = ref(null)
@@ -253,8 +298,9 @@ const appearance = createAppearanceController({
 })
 async function leaveAppearance() { return !appearanceEditor.value || await appearanceEditor.value.beforeLeave() }
 function remeasureAppearance() {
-  return mainView.value?.remeasure()
+  return Promise.all(Object.values(workspace.value?.views || {}).map(view => view.remeasure()))
 }
+const allViews = () => Object.values(workspace.value?.views || {})
 
 watch([composerRunning, isDarkTheme], ([running, dark]) => {
   const fill = running ? (dark ? '#bef264' : '#a3e635') : (dark ? '#38bdf8' : '#7dd3fc')
@@ -358,7 +404,7 @@ async function saveGlobalTools() {
   try {
     const result = await postJson('/api/tools/global', { overrides })
     state.globalTools = { ...result.state, loading: false }
-    await Promise.all([mainView.value?.fetchSessionTools(), mainView.value?.fetchRuntimeContext()])
+    await Promise.all(allViews().flatMap(view => [view.fetchSessionTools(), view.fetchRuntimeContext()]))
     notify('全局工具配置已保存，各会话在下一轮或刷新时生效')
   } catch (error) {
     state.globalTools.loading = false
@@ -656,7 +702,7 @@ function openSessionContext(event, session) {
   const bounds = event.currentTarget?.getBoundingClientRect()
   const keyboard = event.type === 'keydown' || (!event.clientX && !event.clientY)
   sessionContextTarget.value = {
-    session, origin: event.currentTarget,
+    session: { ...session, flag: currentFlag(session) }, origin: event.currentTarget,
     x: keyboard ? bounds?.left || 8 : event.clientX,
     y: keyboard ? bounds?.bottom || 8 : event.clientY,
   }
@@ -680,8 +726,12 @@ async function deleteSession(sessionOrId) {
     sessionDeleting.value = true
     const current = isCurrentSession(sessionId)
     if (current) mainView.value?.disconnect()
+    // The row leaves at once; a failure brings it back with the list refresh below.
+    quickList.value?.forget(sessionId)
+    if (state.activePanel === 'sessions') state.sessions = state.sessions.filter(item => item.sessionId !== sessionId)
     const result = await postJson('/api/sessions/delete', { sessionId })
     await mainView.value?.sessionDeleted(sessionId, { current, replacementSessionId: result.replacementSessionId })
+    if (!current) workspace.value?.sessionDeleted(sessionId)
     if (state.activePanel === 'sessions') await loadSessionPage(sessionPage.value)
     quickListRevision.value++
     notify('会话已删除')
@@ -732,7 +782,7 @@ async function openLogin(provider, providerOnly = false, page = '') {
 
 async function onPromptConfigSaved(result) {
   notify(result?.deferred ? '已保存，下一轮生效' : '提示词已保存')
-  await mainView.value?.fetchRuntimeContext()
+  await Promise.all(allViews().map(view => view.fetchRuntimeContext()))
 }
 
 async function switchLoginProvider() {
@@ -882,10 +932,10 @@ provide(SESSION_HOST, createSessionHost({
         </button>
       </nav>
 
-      <SessionQuickList :load-page="loadQuickPage" :current="quickCurrentSession" :running-ids="quickRunningIds" :pending-key="quickPendingKey" :revision="quickListRevision" :hold="!!sessionContextTarget" :admin="adminViewing" :managing="state.activePanel === 'sessions'" @new="newSession" @manage="toggleSessionManager" @open="openQuickSession" @context="openSessionContext" />
+      <SessionQuickList ref="quickList" :load-page="loadQuickPage" :current="quickCurrentSession" :running-ids="quickRunningIds" :pending-key="quickPendingKey" :revision="quickListRevision" :hold="!!sessionContextTarget" :admin="adminViewing" :managing="state.activePanel === 'sessions'" :panel-numbers="panelNumbers" :flags="sessionFlags" :actions="!adminViewing" @new="newSession" @manage="toggleSessionManager" @open="openQuickSession" @context="openSessionContext" @split="openSessionBeside" @flag="openFlagMenu" @press="pressSessionRow" />
 
       <div class="sidebar-footer">
-        <SidebarActions :mode="appearance.state.config.mode" :can-create="!adminViewing" @theme="cycleTheme" @settings="openLogin()" @navigate="openMobilePanel" @create="createMobileSession" @controls="toggleControls" @workbench="openWorkbench" />
+        <SidebarActions :mode="appearance.state.config.mode" :can-create="!adminViewing" @theme="cycleTheme" @settings="openLogin()" @navigate="openMobilePanel" @create="createMobileSession" @controls="toggleControls" />
         <button
           v-if="authState.isolation"
           class="logout-icon-button"
@@ -903,7 +953,7 @@ provide(SESSION_HOST, createSessionHost({
     </aside>
 
     <div v-if="!controls.sessions && !isDesktop()" class="controls-recovery">
-      <SidebarActions :mode="appearance.state.config.mode" :can-create="!adminViewing" @theme="cycleTheme" @settings="openLogin()" @navigate="openMobilePanel" @create="createMobileSession" @controls="toggleControls" @workbench="openWorkbench" />
+      <SidebarActions :mode="appearance.state.config.mode" :can-create="!adminViewing" @theme="cycleTheme" @settings="openLogin()" @navigate="openMobilePanel" @create="createMobileSession" @controls="toggleControls" />
     </div>
     <ControlVisibility v-if="controlsOpen" :controls="controls" @change="changeControl" @reset="resetControls" @close="controlsOpen = false" />
     <main class="workspace">
@@ -940,11 +990,11 @@ provide(SESSION_HOST, createSessionHost({
         </div>
       </header>
 
-      <SessionView ref="mainView" primary persist-binding :visible="state.activePanel === 'chat'">
-        <template #aside="{ session }">
-          <RightPanel :mobile-card="mobileCard" :show-tasks="controls.tasks" :show-memory="controls.memory" :show-speed="controls.speed" :tasks-title="rightPanelTitle('tasks')" :memory-title="rightPanelTitle('memory')" :speed-title="rightPanelTitle('speed')" :tasks="session.rightPanelTasks" :quota="rightPanelQuota" :memory="state.memory" :speed="session.state.modelSpeed" :speed-live="session.state.modelSpeedLive" @close-card="closeMobileCard" @open-task="session.openRightPanelTask" @rotate-quota="rotateCpaQuota" />
-        </template>
-      </SessionView>
+      <!-- The information column follows the focused panel; panels appear only once a session opens beside another. -->
+      <section v-show="state.activePanel === 'chat'" class="content-grid chat-grid split-grid">
+        <SplitWorkspace ref="workspace" :visible="state.activePanel === 'chat'" :flags="sessionFlags" :splittable="!adminViewing" />
+        <RightPanel :mobile-card="mobileCard" :show-tasks="controls.tasks" :show-memory="controls.memory" :show-speed="controls.speed" :tasks-title="rightPanelTitle('tasks')" :memory-title="rightPanelTitle('memory')" :speed-title="rightPanelTitle('speed')" :tasks="mainView?.rightPanelTasks || EMPTY_TASKS" :quota="rightPanelQuota" :memory="state.memory" :speed="mainView?.state.modelSpeed || []" :speed-live="mainView?.state.modelSpeedLive || []" @close-card="closeMobileCard" @open-task="task => mainView?.openRightPanelTask(task)" @rotate-quota="rotateCpaQuota" />
+      </section>
 
       <section v-if="state.activePanel === 'sessions'" class="content-grid single">
         <div class="panel-page sessions-page">
@@ -1162,5 +1212,5 @@ provide(SESSION_HOST, createSessionHost({
 
 
   <TextContextMenu @notify="notify" />
-  <SessionContextMenu v-if="sessionContextTarget" :target="sessionContextTarget" :disabled-reason="sessionContextReason" @close="sessionContextTarget = null" @delete="deleteSession" />
+  <SessionContextMenu v-if="sessionContextTarget" :target="sessionContextTarget" :variant="sessionContextTarget.variant || 'menu'" :disabled-reason="sessionContextReason" :flaggable="!adminViewing" :split-reason="splitReason(sessionContextTarget.session)" @close="sessionContextTarget = null" @delete="deleteSession" @split="openSessionBeside" @flag="setSessionFlag" />
 </template>

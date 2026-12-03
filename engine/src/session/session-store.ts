@@ -1174,7 +1174,7 @@ function createEmptyLoadedTranscript(): LoadedTranscript {
   };
 }
 
-function resolveSessionRoot(options: Pick<SessionStoreOptions, "cwd" | "rootDir">): string {
+export function resolveSessionRoot(options: Pick<SessionStoreOptions, "cwd" | "rootDir">): string {
   if (options.rootDir) return path.resolve(options.rootDir);
   return path.join(getNeoctlHome(), "sessions");
 }
@@ -1212,7 +1212,7 @@ function normalizeTitle(title: string | undefined): string | undefined {
   return normalized ? normalized.slice(0, 120) : undefined;
 }
 
-function normalizeRequestedSessionId(sessionId: string | undefined): string | undefined {
+export function normalizeRequestedSessionId(sessionId: string | undefined): string | undefined {
   const normalized = sessionId?.trim();
   if (!normalized) return undefined;
   if (normalized === "." || normalized === ".." || /[\\/:*?"<>|\x00-\x1f]/u.test(normalized)

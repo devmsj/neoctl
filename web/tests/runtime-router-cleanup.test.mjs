@@ -62,7 +62,7 @@ test('a session just created in one tab is adopted when another view opens it fi
   const { router, created } = createTestRouter();
   const bootstrap = await router.get({ tabId: 'creator-tab' });
   const sessionId = bootstrap.runtime.engine.snapshot().session.sessionId;
-  // A workbench panel (session scope, no tab) and another tab reach the new session before its creator does.
+  // A split panel (session scope, no tab) and another tab reach the new session before its creator does.
   const panel = await router.get({ sessionId });
   const otherTab = await router.get({ tabId: 'other-tab', sessionId });
   const creator = await router.get({ tabId: 'creator-tab', sessionId });

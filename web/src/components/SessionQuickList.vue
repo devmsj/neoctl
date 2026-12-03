@@ -2,8 +2,19 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import LoadingRing from './LoadingRing.vue'
 import { sessionKey as key, sessionDateGroup, mergeSessionActivity } from '../session-recency.mjs'
-const props = defineProps({ loadPage: Function, current: Object, runningIds: { type: Array, default: () => [] }, pendingKey: String, revision: Number, hold: Boolean, admin: Boolean, managing: Boolean, manageable: { type: Boolean, default: true } })
-const emit = defineEmits(['open', 'context', 'new', 'manage'])
+import { flagColor, flagName } from '../session-flags.mjs'
+import { formatSessionTime } from '../app-actions.mjs'
+const props = defineProps({
+  loadPage: Function, current: Object, runningIds: { type: Array, default: () => [] }, pendingKey: String, revision: Number,
+  hold: Boolean, admin: Boolean, managing: Boolean,
+  /** sessionId -> panel number while the chat area is split. */
+  panelNumbers: { type: Object, default: () => ({}) },
+  /** Session actions on hover (open beside, flag); off for read-only administrator viewing. */
+  actions: { type: Boolean, default: true },
+  /** sessionId -> flag set in this window before the next list refresh. */
+  flags: { type: Object, default: () => ({}) },
+})
+const emit = defineEmits(['open', 'context', 'new', 'manage', 'split', 'flag', 'press'])
 const rows = ref([]), query = ref(''), searchOpen = ref(false), searchInput = ref(null), searchArea = ref(null), searchToggle = ref(null)
 const viewport = ref(null), sentinel = ref(null), loading = ref(false), error = ref(''), finished = ref(false)
 let page = 0, version = 0, controller, observer, resizeObserver, debounce, disposed = false
@@ -27,6 +38,53 @@ function group(item) {
   calendarDay.value // Midnight invalidates grouping even without incoming activity.
   return sessionDateGroup(item)
 }
+
+/**
+ * A session without a title is shown by stage, never as a placeholder name:
+ * blank (a caret waiting for input) -> draft (the unsent text) -> naming (the first request while the
+ * title is generated) -> titled. Other untitled rows show when they were last active.
+ */
+function titleState(item) {
+  const current = key(item) === currentKey.value ? props.current : null
+  if (item.title || current?.title) return { kind: 'title', text: current?.title || item.title }
+  if (current?.blank) return current.draft ? { kind: 'draft', text: current.draft } : { kind: 'blank', text: '' }
+  if (current?.firstRequest) return { kind: 'naming', text: current.firstRequest }
+  return { kind: 'time', text: formatSessionTime(item.updatedAt || item.createdAt) }
+}
+// The current session's title arriving is the one moment worth a small reveal.
+const revealKey = ref('')
+let revealTimer
+watch(() => [currentKey.value, props.current?.title || ''], ([nextKey, title], [previousKey, previousTitle] = []) => {
+  if (nextKey !== previousKey || !title || previousTitle) return
+  revealKey.value = nextKey
+  clearTimeout(revealTimer)
+  revealTimer = setTimeout(() => { revealKey.value = '' }, 900)
+})
+const flagOf = item => props.flags[item.sessionId] !== undefined ? props.flags[item.sessionId] : item.flag
+
+// One selection indicator for the whole list: it moves between rows instead of being redrawn per row, so an
+// interrupted move turns smoothly. Opening a session selects its row at once; a session that is still not
+// open after SLOW_OPEN_MS (a cold, long transcript) shows the quieter loading look until it is.
+const SLOW_OPEN_MS = 260
+const selection = ref({ visible: false, top: 0, height: 0, instant: true })
+const slowOpen = ref(false)
+let slowTimer
+const selectedKey = computed(() => props.pendingKey || currentKey.value)
+watch(() => props.pendingKey, pending => {
+  clearTimeout(slowTimer)
+  slowOpen.value = false
+  if (pending) slowTimer = setTimeout(() => { slowOpen.value = true }, SLOW_OPEN_MS)
+})
+function placeSelection() {
+  const row = selectedKey.value && viewport.value?.querySelector(`.quick-session[data-key="${CSS.escape(selectedKey.value)}"]`)
+  if (!row) { selection.value = { ...selection.value, visible: false, instant: true }; return }
+  const next = { visible: true, top: row.offsetTop, height: row.offsetHeight, instant: !selection.value.visible }
+  const now = selection.value
+  if (now.visible === next.visible && now.top === next.top && now.height === next.height) return
+  selection.value = next
+}
+watch([selectedKey, visibleRows], () => nextTick(placeSelection), { flush: 'post' })
+
 function nearEnd() {
   const el = viewport.value
   return el && el.clientHeight > 0 && el.scrollHeight - el.clientHeight - el.scrollTop <= 4
@@ -53,27 +111,51 @@ async function more() {
 }
 // Refresh loaded pages in place: background titles/new sessions must not require
 // reopening the app, and refreshing must not reset the scroll or pagination.
-async function refresh() {
-  if (disposed || document.hidden || loading.value || refreshing || !page) return
+// Everything loaded comes back in one request when it fits the server's page size limit.
+const MAX_PAGE_SIZE = 100
+let refreshQueued = false
+async function refresh({ force = false } = {}) {
+  if (disposed || !page || (!force && document.hidden)) return
+  // Asked while busy (a deletion, a new session): run once more afterwards instead of dropping the request.
+  if (loading.value || refreshing) { refreshQueued = refreshQueued || force; return }
   refreshing = true
   const request = version, loadedPages = page
   controller = new AbortController()
   try {
     const batches = []
     let last
-    for (let n = 1; n <= loadedPages; n++) {
-      last = await props.loadPage({ page: n, pageSize: 10, q: query.value.trim(), signal: controller.signal })
+    if (loadedPages * 10 <= MAX_PAGE_SIZE) {
+      last = await props.loadPage({ page: 1, pageSize: loadedPages * 10, q: query.value.trim(), signal: controller.signal })
       if (disposed || request !== version) return
       batches.push(...(last.sessions || []))
-      if (last.totalPages && n >= last.totalPages) break
+    } else {
+      for (let n = 1; n <= loadedPages; n++) {
+        last = await props.loadPage({ page: n, pageSize: 10, q: query.value.trim(), signal: controller.signal })
+        if (disposed || request !== version) return
+        batches.push(...(last.sessions || []))
+        if (last.totalPages && n >= last.totalPages) break
+      }
     }
     const unique = [...new Map(batches.map(item => [key(item), item])).values()]
     rows.value = mergeCurrent(unique)
-    page = Math.min(loadedPages, last?.totalPages || loadedPages)
-    finished.value = Number.isFinite(last?.totalPages) ? page >= last.totalPages : unique.length >= (last?.total ?? unique.length)
+    const total = Number.isFinite(last?.total) ? last.total : undefined
+    page = Math.max(1, Math.min(loadedPages, Math.ceil(unique.length / 10)))
+    finished.value = total !== undefined ? unique.length >= total : unique.length < loadedPages * 10
   } catch { /* Keep the last usable list on transient refresh failures. */ }
-  finally { if (request === version) { refreshing = false; await nextTick(); checkEnd() } }
+  finally {
+    if (request === version) {
+      refreshing = false
+      if (refreshQueued) { refreshQueued = false; void refresh({ force: true }) }
+      await nextTick(); checkEnd()
+    }
+  }
 }
+/** A session is gone (deleted here): drop its row now; the next refresh confirms or restores it. */
+function forget(sessionId) {
+  rows.value = rows.value.filter(item => item.sessionId !== sessionId)
+  if (heldRows.value) heldRows.value = heldRows.value.filter(item => item.sessionId !== sessionId)
+}
+defineExpose({ refresh: () => refresh({ force: true }), forget })
 function reset() {
   version++; controller?.abort(); clearTimeout(debounce)
   rows.value = []; page = 0; finished.value = false; error.value = ''; loading.value = false; refreshing = false
@@ -85,7 +167,10 @@ watch(query, () => {
   loading.value = true; error.value = ''
   debounce = setTimeout(reset, 250)
 })
-watch(() => [props.revision, props.admin], reset)
+// Another view of the data changed (new session, deletion, replacement): update in place, keep the scroll.
+// A different owner list (administrator) is a different list and starts over.
+watch(() => props.revision, () => { if (page) void refresh({ force: true }); else reset() })
+watch(() => props.admin, reset)
 async function toggleSearch() {
   searchOpen.value = !searchOpen.value
   if (searchOpen.value) { await nextTick(); searchInput.value?.focus() }
@@ -96,6 +181,9 @@ function closeSearch(event) {
   searchOpen.value = false
 }
 function clearSearch() { if (!searchOpen.value && query.value) query.value = '' }
+function press(event, item) {
+  if (event.button === 0 && !event.target.closest('.quick-acts')) emit('press', event, item)
+}
 onMounted(() => {
   calendarTimer = setInterval(() => { calendarDay.value = new Date().toDateString() }, 30000)
   refreshTimer = setInterval(refresh, 15000)
@@ -104,10 +192,10 @@ onMounted(() => {
   document.addEventListener('click', closeSearch)
   observer = new IntersectionObserver(checkEnd, { root: viewport.value, rootMargin: '0px 0px 36px 0px' })
   observer.observe(sentinel.value)
-  resizeObserver = new ResizeObserver(checkEnd); resizeObserver.observe(viewport.value)
+  resizeObserver = new ResizeObserver(() => { checkEnd(); placeSelection() }); resizeObserver.observe(viewport.value)
   void more()
 })
-onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); document.removeEventListener('click', closeSearch); disposed = true; version++; controller?.abort(); clearTimeout(debounce); observer?.disconnect(); resizeObserver?.disconnect() })
+onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer); clearTimeout(slowTimer); clearTimeout(revealTimer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); document.removeEventListener('click', closeSearch); disposed = true; version++; controller?.abort(); clearTimeout(debounce); observer?.disconnect(); resizeObserver?.disconnect() })
 </script>
 
 <template>
@@ -115,7 +203,7 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
     <div class="quick-head">
       <div class="quick-actions">
         <button ref="searchToggle" class="quick-action quick-search-toggle" type="button" aria-label="搜索最近会话" data-tooltip="搜索会话" :aria-expanded="searchOpen" @click="toggleSearch"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5"/><path d="m12.5 12.5 4 4"/></svg></button>
-        <button v-if="manageable" class="quick-action" type="button" :aria-label="managing ? '返回对话' : '会话管理'" :data-tooltip="managing ? '返回对话' : '会话管理'" :aria-current="managing ? 'page' : undefined" @click="emit('manage')"><svg viewBox="0 0 20 20" aria-hidden="true"><path :d="managing ? 'm2 9 8-7 8 7M4 7v11h12V7M8 18v-6h4v6' : 'M7 5h9M7 10h9M7 15h9M3 5h.5M3 10h.5M3 15h.5'"/></svg></button>
+        <button class="quick-action" type="button" :aria-label="managing ? '返回对话' : '会话管理'" :data-tooltip="managing ? '返回对话' : '会话管理'" :aria-current="managing ? 'page' : undefined" @click="emit('manage')"><svg viewBox="0 0 20 20" aria-hidden="true"><path :d="managing ? 'm2 9 8-7 8 7M4 7v11h12V7M8 18v-6h4v6' : 'M7 5h9M7 10h9M7 15h9M3 5h.5M3 10h.5M3 15h.5'"/></svg></button>
         <button v-if="!admin" class="quick-action" type="button" aria-label="新建会话" data-tooltip="新建会话" @click="emit('new')"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
       </div>
     </div>
@@ -123,14 +211,15 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
     <div ref="viewport" class="quick-scroll" tabindex="0" aria-label="最近会话列表" :aria-busy="loading" @scroll.passive="checkEnd">
       <template v-for="(item, index) in visibleRows" :key="key(item)">
         <div v-if="index === 0 || group(item) !== group(visibleRows[index - 1])" class="quick-group">{{ group(item) }}</div>
-        <button type="button" class="quick-session" :aria-current="key(item) === currentKey ? 'true' : undefined" :aria-busy="pendingKey === key(item)" :data-tooltip="`${item.title || '未命名会话'}${admin ? ' / ' + item.ownerUsername : ''}`" @click="emit('open', item)" @contextmenu.prevent.stop="emit('context', $event, item)" @keydown.shift.f10.prevent.stop="emit('context', $event, item)">
-          <span class="quick-title">{{ item.title || '未命名会话' }}</span>
+        <button type="button" class="quick-session" :data-key="key(item)" :aria-current="key(item) === currentKey ? 'true' : undefined" :aria-busy="pendingKey === key(item)" :data-tooltip="`${titleState(item).text || '新会话'}${admin ? ' / ' + item.ownerUsername : ''}`" @pointerdown="press($event, item)" @click="emit('open', item, $event)" @contextmenu.prevent.stop="emit('context', $event, item)" @keydown.shift.f10.prevent.stop="emit('context', $event, item)">
+          <span v-if="flagOf(item)" class="quick-flag" :style="{ '--flag': flagColor(flagOf(item)) }" :aria-label="`标记：${flagName(flagOf(item))}`" role="img"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 17V3.5"/><path d="M5.5 4h9l-2.2 3.5 2.2 3.5h-9z"/></svg></span>
+          <span class="quick-title" :data-state="titleState(item).kind"><span :class="{ 'quick-title-reveal': revealKey === key(item) }">{{ titleState(item).text }}</span></span>
           <span v-if="admin" class="quick-owner">{{ item.ownerUsername }}</span>
-          <LoadingRing v-if="pendingKey === key(item)" class="quick-loading" />
-          <span v-else-if="runningIds.includes(item.sessionId)" class="quick-running" role="img" aria-label="运行中" data-tooltip="运行中"><i/><i/></span>
-          <span v-if="key(item) === currentKey" class="quick-selection-frame" aria-hidden="true">
-            <span class="frame-top-right" />
-            <span class="frame-bottom-left" />
+          <span v-if="panelNumbers[item.sessionId]" class="quick-panel-number" :aria-label="`显示在面板 ${panelNumbers[item.sessionId]}`">{{ panelNumbers[item.sessionId] }}</span>
+          <span v-if="runningIds.includes(item.sessionId)" class="quick-running" role="img" aria-label="运行中" data-tooltip="运行中"><i/><i/></span>
+          <span v-if="actions && !admin" class="quick-acts">
+            <span role="button" tabindex="-1" class="quick-act" aria-label="标记" data-tooltip="标记" @click.stop="emit('flag', $event, item)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 17V3.5M5.5 4h9l-2.2 3.5 2.2 3.5h-9"/></svg></span>
+            <span v-if="!panelNumbers[item.sessionId] && key(item) !== currentKey" role="button" tabindex="-1" class="quick-act" aria-label="分屏打开" data-tooltip="分屏打开" @click.stop="emit('split', item)"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M9 4v12M13 8.3v3.4M11.3 10h3.4"/></svg></span>
           </span>
         </button>
       </template>
@@ -140,6 +229,7 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
         <button v-else-if="error" class="quick-retry" type="button" @click="more">{{ error }}</button>
         <span v-else-if="finished && visibleRows.length > 10">已显示全部</span>
       </div>
+      <span class="quick-selection" :class="{ 'is-loading': slowOpen && pendingKey, 'is-instant': selection.instant, 'is-hidden': !selection.visible }" :style="{ transform: `translateY(${selection.top}px)`, height: `${selection.height}px` }" aria-hidden="true"></span>
     </div>
   </section>
 </template>
@@ -158,21 +248,52 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
 .quick-search-reveal-enter-from,.quick-search-reveal-leave-to{clip-path:inset(0 100% 0 0);opacity:0;height:0;margin-bottom:0;}
 .quick-search-reveal-enter-to,.quick-search-reveal-leave-from{clip-path:inset(0);opacity:1;height:33px;}
 @media(prefers-reduced-motion:reduce){.quick-search-reveal-enter-active,.quick-search-reveal-leave-active{transition:none}}
-.quick-scroll{min-height:0;overflow:auto;overscroll-behavior:contain;flex:1;padding:0 0 14px;scrollbar-width:none;mask-image:linear-gradient(to bottom,#000 calc(100% - 14px),transparent)}
+.quick-scroll{position:relative;min-height:0;overflow:auto;overscroll-behavior:contain;flex:1;padding:0 0 14px;scrollbar-width:none;mask-image:linear-gradient(to bottom,#000 calc(100% - 14px),transparent)}
 .quick-scroll::-webkit-scrollbar{display:none}.quick-scroll:focus-visible{outline:1px solid var(--pink);outline-offset:2px}
 .quick-group{color:var(--chrome-muted,var(--muted));opacity:.7;font-size:calc(10px * var(--appearance-ui-scale, 1));line-height:18px;margin:10px 10px 6px;letter-spacing:.06em}.quick-group:first-child{margin-top:1px}
-.quick-sessions .quick-session{position:relative;display:flex;align-items:center;width:100%;height:42px;min-height:42px;text-align:left;border:0!important;border-radius:var(--appearance-radius, 5px)!important;padding:0 11px!important;gap:9px;box-shadow:none!important;background:transparent!important;color:var(--chrome-muted,var(--muted))!important;transition:background .16s,color .16s;transform:none!important}
+.quick-sessions .quick-session{position:relative;z-index:1;display:flex;align-items:center;width:100%;height:42px;min-height:42px;text-align:left;border:0!important;border-radius:var(--appearance-radius, 5px)!important;padding:0 11px!important;gap:9px;box-shadow:none!important;background:transparent!important;color:var(--chrome-muted,var(--muted))!important;transition:background .16s,color .16s;transform:none!important;touch-action:pan-y}
 .quick-sessions .quick-session:hover{color:var(--chrome-text,var(--text))!important;background:color-mix(in srgb,var(--pink) 5%,transparent)!important}
-.quick-sessions .quick-session[aria-current='true']{color:var(--chrome-text,var(--text))!important;background:transparent!important;border-radius:0!important}
-.quick-sessions .quick-selection-frame{position:absolute;inset:0;pointer-events:none;opacity:.75}
-.quick-selection-frame>span{position:absolute;inset:0;box-sizing:border-box;border:0 solid var(--pink);clip-path:inset(0);animation-duration:.5s;animation-timing-function:linear;animation-fill-mode:both}
-.quick-selection-frame .frame-top-right{border-top-width:1px;border-right-width:1px;animation-name:quick-frame-top-right}
-.quick-selection-frame .frame-bottom-left{border-bottom-width:1px;border-left-width:1px;animation-name:quick-frame-bottom-left}
-@keyframes quick-frame-top-right{0%{clip-path:inset(0 100% calc(100% - 1px) 0)}85%{clip-path:inset(0 0 calc(100% - 1px) 0)}100%{clip-path:inset(0)}}
-@keyframes quick-frame-bottom-left{0%{clip-path:inset(calc(100% - 1px) 0 0 100%)}85%{clip-path:inset(calc(100% - 1px) 0 0 0)}100%{clip-path:inset(0)}}
-@media(prefers-reduced-motion:reduce){.quick-selection-frame>span{animation:none}}
-.quick-sessions .quick-session[aria-busy='true']{color:var(--pink)!important}.quick-title{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0;flex:1;font-size:calc(12px * var(--appearance-ui-scale, 1));line-height:18px;font-weight:400}.quick-owner{max-width:48px;overflow:hidden;text-overflow:ellipsis;font-size:calc(10px * var(--appearance-ui-scale, 1));opacity:.6}
+.quick-sessions .quick-session[aria-current='true']{color:var(--chrome-text,var(--text))!important;background:transparent!important}
+.quick-sessions .quick-session[aria-busy='true']{color:var(--chrome-text,var(--text))!important}
+.quick-title{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0;flex:1;font-size:calc(12px * var(--appearance-ui-scale, 1));line-height:18px;font-weight:400}
+.quick-title>span{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:top}
+.quick-owner{max-width:48px;overflow:hidden;text-overflow:ellipsis;font-size:calc(10px * var(--appearance-ui-scale, 1));opacity:.6}
+
+/* Untitled stages: every color derives from the accent and text roles. */
+.quick-title[data-state='blank']>span{width:1px;height:13px;margin-top:2px;background:var(--chrome-accent);animation:quick-caret 1.1s steps(1) infinite}
+.quick-title[data-state='draft']>span{color:var(--chrome-faint,var(--muted))}
+.quick-title[data-state='draft']>span::after{content:'';display:inline-block;width:1px;height:12px;margin-left:2px;vertical-align:-2px;background:var(--chrome-accent);animation:quick-caret 1.1s steps(1) infinite}
+.quick-title[data-state='naming']>span{color:transparent;background:linear-gradient(90deg,var(--chrome-faint,var(--muted)) 0 35%,var(--chrome-accent) 50%,var(--chrome-faint,var(--muted)) 65% 100%);background-size:300% 100%;-webkit-background-clip:text;background-clip:text;animation:quick-shimmer 1.8s linear infinite}
+.quick-title[data-state='time']>span{color:var(--chrome-faint,var(--muted));font-variant-numeric:tabular-nums}
+.quick-title-reveal{animation:quick-reveal .6s cubic-bezier(.3,.7,.3,1)}
+@keyframes quick-caret{50%{opacity:.2}}
+@keyframes quick-shimmer{from{background-position:100% 0}to{background-position:0 0}}
+@keyframes quick-reveal{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}
+
+.quick-flag{display:grid;place-items:center;flex:0 0 12px;width:12px;height:12px;margin-right:-3px;color:var(--flag)}
+.quick-flag svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.quick-flag svg path+path{fill:currentColor}
+.quick-panel-number{flex:0 0 auto;min-width:10px;font:600 calc(10px * var(--appearance-ui-scale, 1))/1 var(--chrome-sans);font-variant-numeric:tabular-nums;color:var(--chrome-faint,var(--muted));text-align:center}
+.quick-session[aria-current='true'] .quick-panel-number{color:var(--chrome-accent)}
+.quick-acts{display:none;align-items:center;gap:0;margin-right:-6px}
+.quick-session:is(:hover,:focus-visible) .quick-acts{display:flex}
+.quick-session:is(:hover,:focus-visible) .quick-panel-number{display:none}
+.quick-act{display:grid;place-items:center;width:24px;height:24px;border-radius:var(--appearance-radius,5px);color:var(--chrome-muted,var(--muted))}
+.quick-act:hover{color:var(--chrome-accent);background:var(--chrome-accent-soft)}
+.quick-act svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+
+/* The selection: one block that glides between rows. Opening a cold session for longer than a moment turns it
+   quieter (a lighter wash with a soft sweep); the accent roles keep it in the user's palette. */
+.quick-selection{position:absolute;left:0;right:0;top:0;z-index:0;border-radius:var(--appearance-radius,5px);overflow:hidden;pointer-events:none;background:color-mix(in srgb,var(--chrome-accent-soft) 80%,transparent);transition:transform .32s cubic-bezier(.25,.8,.25,1),height .32s cubic-bezier(.25,.8,.25,1),background-color .45s ease}
+.quick-selection.is-hidden{opacity:0}
+.quick-selection.is-instant{transition:none}
+.quick-selection.is-loading{background:color-mix(in srgb,var(--chrome-accent-soft) 38%,transparent)}
+.quick-selection.is-loading::after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--appearance-accent-faint,var(--chrome-accent)) 24%,transparent),transparent);transform:translateX(-100%);animation:quick-sweep 1.5s ease-in-out infinite}
+@keyframes quick-sweep{to{transform:translateX(100%)}}
+.quick-session[aria-busy='true'] .quick-title{color:var(--chrome-muted,var(--muted))}
+
 .quick-sessions .quick-loading{width:12px!important;height:12px!important;flex:0 0 12px;color:var(--pink)!important}.quick-running{display:flex;align-items:center;justify-content:center;gap:3px;width:12px;height:12px;flex:0 0 12px}.quick-running i{width:1px;height:6px;background:var(--pink);animation:quick-pulse 1.5s ease-in-out infinite}.quick-running i+i{animation-delay:.4s}
 .quick-load{min-height:34px;display:flex;align-items:center;justify-content:center;font-size:calc(10px * var(--appearance-ui-scale, 1));color:var(--chrome-muted,var(--muted))}.quick-load .loading-ring{width:15px;height:15px}.quick-sessions .quick-retry{border:0!important;background:none!important;font-size:calc(11px * var(--appearance-ui-scale, 1));color:var(--pink)!important;padding:6px!important}.quick-empty{padding:18px 10px;font-size:calc(12px * var(--appearance-ui-scale, 1))}
-@keyframes quick-pulse{50%{opacity:.25;transform:scaleY(.5)}}@media(prefers-reduced-motion:reduce){.quick-running i{animation:none}.quick-session{transition:none}}
+@keyframes quick-pulse{50%{opacity:.25;transform:scaleY(.5)}}
+@media(prefers-reduced-motion:reduce){.quick-running i,.quick-selection::after,.quick-title>span,.quick-title>span::after{animation:none!important}.quick-session,.quick-selection{transition:none}.quick-title[data-state='naming']>span{color:var(--chrome-faint,var(--muted));background:none}}
 </style>

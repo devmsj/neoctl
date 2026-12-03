@@ -1,5 +1,5 @@
-// What a session view needs from the page that hosts it. The app shell provides one; a workbench provides
-// its own. Every member is optional: missing ones fall back to the defaults below.
+// What a session view needs from the page that hosts it. The app shell provides one shared by all its
+// panels. Every member is optional: missing ones fall back to the defaults below.
 import { ref } from 'vue'
 
 export const SESSION_HOST = Symbol('neo-session-host')

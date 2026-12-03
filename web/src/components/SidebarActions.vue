@@ -3,7 +3,7 @@ import ChromeIcon from './ChromeIcon.vue'
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 const props = defineProps({ mode: { type: String, default: 'system' }, canCreate: Boolean })
 const label = computed(() => ({ light: '切到夜间', dark: '日夜跟随系统', system: '切到白天' }[props.mode]))
-const emit = defineEmits(['theme', 'settings', 'navigate', 'create', 'controls', 'workbench'])
+const emit = defineEmits(['theme', 'settings', 'navigate', 'create', 'controls'])
 const root = ref(null), trigger = ref(null), action = ref(null), open = ref(false)
 function closeOutside(event) { if (!event.composedPath().includes(root.value)) open.value = false }
 function keydown(event) {
@@ -32,7 +32,6 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', closeOutside))
       <button ref="action" type="button" role="menuitem" class="sidebar-menu-action" @click="navigate('chat')"><ChromeIcon name="home" /><span>回到对话</span></button>
       <button v-if="canCreate" type="button" role="menuitem" class="sidebar-menu-action" @click="create"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg><span>新建会话</span></button>
       <button type="button" role="menuitem" class="sidebar-menu-action" @click="navigate('sessions')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" /></svg><span>会话管理</span></button>
-      <button type="button" role="menuitem" class="sidebar-menu-action" @click="open = false; emit('workbench')"><ChromeIcon name="workbench" /><span>工作台</span></button>
       <hr class="app-menu-divider" />
       <button type="button" role="menuitem" class="sidebar-menu-action" @click="openSettings">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 3-.6 2.2-1.8 1L5.4 6l-2 3.5L5 11v2l-1.6 1.5 2 3.5 2.2-.2 1.8 1L10 21h4l.6-2.2 1.8-1 2.2.2 2-3.5L19 13v-2l1.6-1.5-2-3.5-2.2.2-1.8-1L14 3Z"/><circle cx="12" cy="12" r="3"/></svg><span>全局配置</span>

@@ -71,7 +71,7 @@ for (const desktop of [false, true]) test(`sidebar footer reserves its own track
     const menu = page.locator(desktop ? 'neo-window-chrome .menu' : '.sidebar-actions-menu')
     assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), desktop
       ? ['回到对话', '会话管理', '全局配置', '切到夜间', '返回启动页', '检查核心与 Web 更新', '卸载 Neo Desktop']
-      : ['回到对话', '新建会话', '会话管理', '工作台', '全局配置', '显示控件', '切到夜间'])
+      : ['回到对话', '新建会话', '会话管理', '全局配置', '显示控件', '切到夜间'])
     await menu.getByRole('menuitem', { name: '会话管理', exact: true }).click()
     await page.locator('.session-search').waitFor()
     await page.getByRole('button', { name: '应用菜单', exact: true }).click()

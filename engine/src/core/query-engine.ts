@@ -30,7 +30,8 @@ import { SessionImageStore } from "./session-images.js";
 import { applyImageRetention, query } from "./query.js";
 import { finalizeAgentTool } from "./run-agent.js";
 import type { TerminalReason } from "./state.js";
-import { SessionStore, type SessionDisplayEntry, type SessionStoreSnapshot, type SessionSummary, type SessionTitleKind } from "../session/session-store.js";
+import { SessionStore, resolveSessionRoot, type SessionDisplayEntry, type SessionStoreSnapshot, type SessionSummary, type SessionTitleKind } from "../session/session-store.js";
+import { readSessionFlags, setSessionFlag, type SessionFlag } from "../session/session-flags.js";
 import type { SessionPromptExportSnapshot } from "../session/session-export.js";
 import { buildPromptCacheDiagnosticsAsync } from "./prompt-cache-telemetry.js";
 import { computeStaticTokensAsync } from "./context-metrics.js";
@@ -310,6 +311,16 @@ export class QueryEngine {
       rootDir: this.options.session.rootDir,
       limit,
     });
+  }
+
+  async sessionFlags(): Promise<Record<string, SessionFlag>> {
+    if (this.options.session?.enabled === false || !this.options.session) return {};
+    return readSessionFlags(resolveSessionRoot({ cwd: this.options.cwd ?? process.cwd(), rootDir: this.options.session.rootDir }));
+  }
+
+  async setSessionFlag(sessionId: string, flag: SessionFlag | null): Promise<void> {
+    if (this.options.session?.enabled === false || !this.options.session) throw new Error("session transcripts are disabled");
+    await setSessionFlag(resolveSessionRoot({ cwd: this.options.cwd ?? process.cwd(), rootDir: this.options.session.rootDir }), sessionId, flag);
   }
 
   async settleSessionWrites(): Promise<void> {

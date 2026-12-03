@@ -45,6 +45,7 @@ const files = [
   'session-quick-list-browser.test.mjs',
   'session-live-list-browser.test.mjs',
   'sidebar-actions-browser.test.mjs',
+  'split-view-browser.test.mjs',
   'home-navigation-browser.test.mjs',
   'scrollbar-theme-browser.test.mjs',
   'session-context-menu-browser.test.mjs',
@@ -55,7 +56,6 @@ const files = [
   'task-chrome-browser.test.mjs',
   'right-panel-browser.test.mjs',
   'runtime-tool-list-browser.test.mjs',
-  'workbench-browser.test.mjs',
 ].map(file => `tests/${file}`)
 const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...files], {
   cwd: fileURLToPath(new URL('../', import.meta.url)),

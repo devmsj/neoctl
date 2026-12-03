@@ -1,4 +1,4 @@
-// Color theme of the page: shared by the app shell and the workbench.
+// Color theme of the page: shared by every panel of the app shell.
 import { authStorageSuffix } from './auth-state.mjs'
 
 export function themeStorageKey() {

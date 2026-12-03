@@ -7,7 +7,7 @@ import { createIsolationAuth, createIsolationAccounts, publicUser, loadIsolation
 
 const SESSION_ID = /^(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,220}$/;
 const GET_ROUTES = new Set(['/api/client-info', '/api/state', '/api/history', '/api/runtime-context', '/api/sessions', '/api/sessions/running', '/api/cwd', '/api/cwd/scope', '/api/tools', '/api/session-tools', '/api/session-plugins', '/api/tool-call-detail', '/api/terminal-output', '/events']);
-const POST_ROUTES = new Set(['/api/submit', '/api/submit-now', '/api/interrupt', '/api/run/pause', '/api/run/continue', '/api/queue/cancel', '/api/queue/send-now', '/api/sessions/resume', '/api/sessions/new', '/api/sessions/delete', '/api/cwd/change', '/api/cwd/add', '/api/cwd/remove', '/api/cwd/create', '/api/cwd/delete', '/api/session-model', '/api/session-tools', '/api/session-plugins', '/api/compact', '/api/fast-mode', '/api/context-window']);
+const POST_ROUTES = new Set(['/api/submit', '/api/submit-now', '/api/interrupt', '/api/run/pause', '/api/run/continue', '/api/queue/cancel', '/api/queue/send-now', '/api/sessions/resume', '/api/sessions/new', '/api/sessions/delete', '/api/sessions/flag', '/api/cwd/change', '/api/cwd/add', '/api/cwd/remove', '/api/cwd/create', '/api/cwd/delete', '/api/session-model', '/api/session-tools', '/api/session-plugins', '/api/compact', '/api/fast-mode', '/api/context-window']);
 const inside = (root, target) => { const relative = path.relative(root, target); return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative)); };
 
 export async function assertOwnedSession(root, sessionId) {
@@ -377,7 +377,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
         if (req.method === 'POST') {
           body = await readBoundedJson(req, 32 * 1024 * 1024);
           if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, '请求无效');
-          if (['/api/sessions/resume', '/api/sessions/delete'].includes(url.pathname)) await assertOwnedSession(user.sessionsRoot, body.sessionId);
+          if (['/api/sessions/resume', '/api/sessions/delete', '/api/sessions/flag'].includes(url.pathname)) await assertOwnedSession(user.sessionsRoot, body.sessionId);
           if (url.pathname === '/api/submit' || url.pathname === '/api/submit-now') {
             for (const attachment of body.attachments || []) if (attachment?.kind === 'file') {
               const filename = path.resolve(String(attachment.absolutePath || ''));

@@ -55,19 +55,20 @@ test('sidebar paginates independently, preserves manager navigation and switches
     assert.deepEqual(requests,[{page:1,size:10,q:''}])
     assert.equal(await page.locator('.quick-session').count(),10)
     assert.equal(await page.locator('.quick-check').count(),0)
-    const frame = page.locator('.quick-session[aria-current="true"] .quick-selection-frame')
-    assert.equal(await frame.locator('span').count(),2)
-    const animation = await frame.evaluate(el => [...el.children].map(edge => {
-      const a = edge.getAnimations()[0]; a.pause(); a.currentTime = 250
-      return { duration:a.effect.getTiming().duration, clip:getComputedStyle(edge).clipPath }
-    }))
-    assert.ok(animation.every(a => a.duration === 500 && a.clip !== 'inset(0px)'))
-    await frame.evaluate(el => [...el.children].forEach(edge => { edge.getAnimations()[0].currentTime = 500 }))
-    const borders = await frame.evaluate(el => [...el.children].map(edge => {
-      const s=getComputedStyle(edge);return [s.borderTopWidth,s.borderRightWidth,s.borderBottomWidth,s.borderLeftWidth,s.clipPath]
-    }))
-    assert.deepEqual(borders.map(edge=>edge.slice(0,4)),[['1px','1px','0px','0px'],['0px','0px','1px','1px']])
-    assert.ok(borders.every(edge=>edge[4].match(/-?\d+(?:\.\d+)?/g).every(value=>Number(value)===0)))
+    // One selection block for the whole list sits under the current row (no per-row frame).
+    const selection = page.locator('.quick-selection')
+    const placed = () => page.evaluate(() => {
+      const sel = document.querySelector('.quick-selection'), row = document.querySelector('.quick-session[aria-current="true"]')
+      return { hidden: sel.classList.contains('is-hidden'), top: new DOMMatrix(getComputedStyle(sel).transform).m42, height: sel.getBoundingClientRect().height, rowTop: row.offsetTop, rowHeight: row.offsetHeight }
+    })
+    await page.waitForFunction(() => {
+      const sel = document.querySelector('.quick-selection'), row = document.querySelector('.quick-session[aria-current="true"]')
+      return !sel.classList.contains('is-hidden') && Math.abs(new DOMMatrix(getComputedStyle(sel).transform).m42 - row.offsetTop) < 1
+    })
+    const first = await placed()
+    assert.equal(first.hidden, false); assert.equal(first.height, first.rowHeight)
+    assert.equal(await page.locator('.quick-selection-frame').count(), 0)
+    assert.equal(await selection.count(), 1)
     assert.equal(await page.locator('.quick-scroll').evaluate(el=>getComputedStyle(el).scrollbarWidth),'none')
     await page.locator('.quick-scroll').evaluate(el=>el.scrollTop=el.scrollHeight)
     await page.locator('.quick-session').nth(19).waitFor()
@@ -79,7 +80,15 @@ test('sidebar paginates independently, preserves manager navigation and switches
     assert.ok(Math.abs(await page.locator('.quick-scroll').evaluate(el=>el.scrollTop)-position)<3)
     await page.locator('.quick-scroll').evaluate(el=>el.scrollTop=0)
     await page.locator('.quick-session').filter({hasText:/^Session s1$/}).click()
-    await page.locator('.quick-session[aria-busy="true"] .loading-ring').waitFor()
+    await page.locator('.quick-session[aria-busy="true"]').waitFor()
+    // The selection moves to the row being opened at once; only a slow open turns it into the loading look.
+    await page.waitForFunction(() => {
+      const sel = document.querySelector('.quick-selection'), row = document.querySelector('.quick-session[aria-busy="true"]')
+      return row && Math.abs(new DOMMatrix(getComputedStyle(sel).transform).m42 - row.offsetTop) < 1
+    })
+    await page.locator('.quick-selection.is-loading').waitFor()
+    await page.locator('.split-panel.is-loading .split-load-line').waitFor()
+    assert.equal(await page.locator('.quick-session[aria-busy="true"] .loading-ring').count(), 0)
     assert.ok(delay)
     assert.ok((await page.locator('.virtual-message-list').textContent()).includes('Content s12'))
     // New selection cancels the slow fetch; stale data must never replace it.
@@ -123,6 +132,52 @@ test('sidebar paginates independently, preserves manager navigation and switches
     }
     assert.deepEqual(f.errors,errors)
   } finally {release();await f.close()}
+})
+
+test('deleting a session removes its row at once and keeps the list, its pages and scroll position', async () => {
+  let items = Array.from({ length: 30 }, (_, i) => ({ sessionId: i ? 'd' + i : 'obs-session', title: i ? 'Row ' + i : 'Current', updatedAt: new Date(Date.now() - i * 60000).toISOString() }))
+  const requests = []
+  let release
+  const f = await createObservabilityBrowser(observabilitySnapshot(), async route => {
+    const url = new URL(route.request().url())
+    if (url.pathname === '/api/sessions') {
+      const page = Number(url.searchParams.get('page')), size = Number(url.searchParams.get('pageSize'))
+      requests.push(`${page}x${size}`)
+      await route.fulfill({ json: { sessions: items.slice((page - 1) * size, page * size), total: items.length, totalPages: Math.ceil(items.length / size), page } }); return true
+    }
+    if (url.pathname === '/api/sessions/delete') {
+      const id = route.request().postDataJSON().sessionId
+      await new Promise(resolve => { release = resolve })
+      items = items.filter(item => item.sessionId !== id)
+      await route.fulfill({ json: { ok: true } }); return true
+    }
+    return false
+  }, { viewport: { width: 1180, height: 560 } })
+  try {
+    const { page } = f
+    await page.locator('.quick-session').nth(9).waitFor()
+    for (let n = 19; n <= 29; n += 10) {
+      await page.locator('.quick-scroll').evaluate(el => { el.scrollTop = el.scrollHeight })
+      await page.locator('.quick-session').nth(n).waitFor({ state: 'attached' })
+    }
+    const target = page.locator('.quick-session').filter({ hasText: /^Row 27$/ })
+    await target.scrollIntoViewIfNeeded()
+    const scroll = await page.locator('.quick-scroll').evaluate(el => el.scrollTop)
+    requests.length = 0
+    await target.click({ button: 'right' })
+    await page.getByRole('menuitem', { name: '删除', exact: true }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: '确认删除', exact: true }).click()
+    // Gone before the server answers; nothing else moves.
+    await page.waitForFunction(() => ![...document.querySelectorAll('.quick-session')].some(el => el.textContent.trim() === 'Row 27'))
+    assert.equal(await page.locator('.quick-session').count(), 29)
+    release()
+    await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('会话已删除'))
+    await page.waitForTimeout(300)
+    assert.equal(await page.locator('.quick-session').count(), 29, 'loaded pages stay loaded')
+    assert.ok(Math.abs(await page.locator('.quick-scroll').evaluate(el => el.scrollTop) - scroll) < 60, 'scroll position is kept')
+    assert.deepEqual(requests, ['1x30'], 'one in-place refresh, no reload from page 1')
+    assert.deepEqual(f.errors, [])
+  } finally { release?.(); await f.close() }
 })
 
 test('live activity moves yesterday conversation to today without list reload or visual changes', async () => {
