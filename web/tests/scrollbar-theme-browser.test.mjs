@@ -24,7 +24,8 @@ test('scrollbars follow persisted day/night accent, preview and cancel without c
       native:getComputedStyle(transcript).scrollbarColor, width:getComputedStyle(transcript,'::-webkit-scrollbar').width }
   }) }
   try {
-    await p.waitForFunction(() => document.documentElement.style.getPropertyValue('--appearance-accent'))
+    // The cached default appearance paints an accent first; wait for the served one (radius 8).
+    await p.waitForFunction(() => document.documentElement.style.getPropertyValue('--appearance-radius').trim() === '8px')
     const light = await colors()
     assert.ok([light.expected,light.hover].includes(light.root)); assert.ok([light.expected,light.hover].includes(light.transcript))
     assert.equal(light.radius,'8px');assert.equal(light.width,'10px');assert.equal(light.hidden,'none');assert.equal(light.native,'auto')
@@ -38,7 +39,7 @@ test('scrollbars follow persisted day/night accent, preview and cancel without c
     await p.waitForFunction(() => !document.documentElement.style.getPropertyValue('--appearance-accent').includes('b84591'))
     assert.equal((await colors()).expected,light.expected)
     config.mode='dark';await p.reload()
-    await p.waitForFunction(() => document.documentElement.dataset.theme === 'dark' && document.documentElement.style.getPropertyValue('--appearance-accent'))
+    await p.waitForFunction(() => document.documentElement.dataset.theme === 'dark' && document.documentElement.style.getPropertyValue('--appearance-radius').trim() === '4px')
     const dark=await colors();assert.notEqual(dark.root,light.root);assert.ok([dark.expected,dark.hover].includes(dark.root));assert.equal(dark.radius,'4px');assert.equal(dark.hidden,'none')
     await p.emulateMedia({forcedColors:'active'})
     assert.equal((await colors()).native,'auto')
