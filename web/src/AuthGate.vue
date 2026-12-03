@@ -3,7 +3,12 @@ import { defineAsyncComponent, onMounted, onBeforeUnmount, ref } from 'vue';
 import { appFetch } from './app-url.mjs';
 import { authState } from './auth-state.mjs';
 
-const App = defineAsyncComponent(() => import('./App.vue'));
+// ?view=workbench opens several sessions side by side; everything else is the single-session app.
+const workbench = new URLSearchParams(location.search).get('view') === 'workbench';
+// One async component per page: Vite attaches each chunk's CSS to its own import() call.
+const Page = workbench
+  ? defineAsyncComponent(() => import('./Workbench.vue'))
+  : defineAsyncComponent(() => import('./App.vue'));
 const username = ref('');
 const password = ref('');
 const error = ref('');
@@ -58,7 +63,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <App v-if="authState.ready && (!authState.isolation || authState.user)" :key="authState.user?.username || 'local'" />
+  <Page v-if="authState.ready && (!authState.isolation || authState.user)" :key="authState.user?.username || 'local'" />
   <main v-else class="auth-screen" aria-label="用户登录">
     <div class="motion-field" aria-hidden="true">
       <i class="flow flow-a"></i><i class="flow flow-b"></i>

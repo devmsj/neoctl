@@ -57,6 +57,7 @@ const files = [
   'runtime-router-cleanup.test.mjs',
   'runtime-workspaces.test.mjs',
   'workspace-scope.test.mjs',
+  'workbench-layout.test.mjs',
   'server-startup.test.mjs',
   'proxy-failure.test.mjs',
   'tool-settings.test.mjs',

@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import LoadingRing from './LoadingRing.vue'
 import { sessionKey as key, sessionDateGroup, mergeSessionActivity } from '../session-recency.mjs'
-const props = defineProps({ loadPage: Function, current: Object, runningIds: { type: Array, default: () => [] }, pendingKey: String, revision: Number, hold: Boolean, admin: Boolean, managing: Boolean })
+const props = defineProps({ loadPage: Function, current: Object, runningIds: { type: Array, default: () => [] }, pendingKey: String, revision: Number, hold: Boolean, admin: Boolean, managing: Boolean, manageable: { type: Boolean, default: true } })
 const emit = defineEmits(['open', 'context', 'new', 'manage'])
 const rows = ref([]), query = ref(''), searchOpen = ref(false), searchInput = ref(null), searchArea = ref(null), searchToggle = ref(null)
 const viewport = ref(null), sentinel = ref(null), loading = ref(false), error = ref(''), finished = ref(false)
@@ -115,7 +115,7 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
     <div class="quick-head">
       <div class="quick-actions">
         <button ref="searchToggle" class="quick-action quick-search-toggle" type="button" aria-label="搜索最近会话" data-tooltip="搜索会话" :aria-expanded="searchOpen" @click="toggleSearch"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5"/><path d="m12.5 12.5 4 4"/></svg></button>
-        <button class="quick-action" type="button" :aria-label="managing ? '返回对话' : '会话管理'" :data-tooltip="managing ? '返回对话' : '会话管理'" :aria-current="managing ? 'page' : undefined" @click="emit('manage')"><svg viewBox="0 0 20 20" aria-hidden="true"><path :d="managing ? 'm2 9 8-7 8 7M4 7v11h12V7M8 18v-6h4v6' : 'M7 5h9M7 10h9M7 15h9M3 5h.5M3 10h.5M3 15h.5'"/></svg></button>
+        <button v-if="manageable" class="quick-action" type="button" :aria-label="managing ? '返回对话' : '会话管理'" :data-tooltip="managing ? '返回对话' : '会话管理'" :aria-current="managing ? 'page' : undefined" @click="emit('manage')"><svg viewBox="0 0 20 20" aria-hidden="true"><path :d="managing ? 'm2 9 8-7 8 7M4 7v11h12V7M8 18v-6h4v6' : 'M7 5h9M7 10h9M7 15h9M3 5h.5M3 10h.5M3 15h.5'"/></svg></button>
         <button v-if="!admin" class="quick-action" type="button" aria-label="新建会话" data-tooltip="新建会话" @click="emit('new')"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
       </div>
     </div>

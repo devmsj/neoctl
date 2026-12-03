@@ -144,6 +144,7 @@ const mobileCard = ref('')
 const { controls, reset: resetControls } = useControlVisibility(notify)
 const controlsOpen = ref(false)
 function toggleControls() { closeMobileMenu(); controlsOpen.value = !controlsOpen.value }
+function openWorkbench() { location.assign(`${location.pathname}?view=workbench`) }
 function changeControl(key, value) { controls[key] = value }
 const rightPanelCards = computed(() => [
   { id: 'tasks', title: '后台任务' },
@@ -884,7 +885,7 @@ provide(SESSION_HOST, createSessionHost({
       <SessionQuickList :load-page="loadQuickPage" :current="quickCurrentSession" :running-ids="quickRunningIds" :pending-key="quickPendingKey" :revision="quickListRevision" :hold="!!sessionContextTarget" :admin="adminViewing" :managing="state.activePanel === 'sessions'" @new="newSession" @manage="toggleSessionManager" @open="openQuickSession" @context="openSessionContext" />
 
       <div class="sidebar-footer">
-        <SidebarActions :mode="appearance.state.config.mode" :can-create="!adminViewing" @theme="cycleTheme" @settings="openLogin()" @navigate="openMobilePanel" @create="createMobileSession" @controls="toggleControls" />
+        <SidebarActions :mode="appearance.state.config.mode" :can-create="!adminViewing" @theme="cycleTheme" @settings="openLogin()" @navigate="openMobilePanel" @create="createMobileSession" @controls="toggleControls" @workbench="openWorkbench" />
         <button
           v-if="authState.isolation"
           class="logout-icon-button"
@@ -902,7 +903,7 @@ provide(SESSION_HOST, createSessionHost({
     </aside>
 
     <div v-if="!controls.sessions && !isDesktop()" class="controls-recovery">
-      <SidebarActions :mode="appearance.state.config.mode" :can-create="!adminViewing" @theme="cycleTheme" @settings="openLogin()" @navigate="openMobilePanel" @create="createMobileSession" @controls="toggleControls" />
+      <SidebarActions :mode="appearance.state.config.mode" :can-create="!adminViewing" @theme="cycleTheme" @settings="openLogin()" @navigate="openMobilePanel" @create="createMobileSession" @controls="toggleControls" @workbench="openWorkbench" />
     </div>
     <ControlVisibility v-if="controlsOpen" :controls="controls" @change="changeControl" @reset="resetControls" @close="controlsOpen = false" />
     <main class="workspace">

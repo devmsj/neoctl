@@ -47,6 +47,10 @@ const paths = {
   left: 'm13 4-6 6 6 6',
   rightAll: 'm4 4 6 6-6 6m5-12 6 6-6 6',
   leftAll: 'm16 4-6 6 6 6m-5-12-6 6 6 6',
+  pin: 'M7.5 3h5l-.8 5 3.3 3.5H5l3.3-3.5L7.5 3ZM10 11.5V17',
+  maximize: 'M3.5 8V3.5H8M16.5 12v4.5H12M3.5 3.5 8.5 8.5M16.5 16.5 11.5 11.5',
+  restore: 'M8.5 3.5v5h-5M11.5 16.5v-5h5M3.5 3.5l5 5M16.5 16.5l-5-5',
+  workbench: 'M3 4h6v12H3ZM11 4h6v5h-6ZM11 11h6v5h-6Z',
 }
 </script>
 
