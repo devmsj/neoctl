@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
 // Exercise the actual normalizers without starting servers or mounting Vue.
-for (const file of ['scripts/dev.mjs', 'server.mjs', 'src/App.vue']) {
+// The web client no longer edits the library: only the servers normalize items.
+for (const file of ['scripts/dev.mjs', 'server.mjs']) {
   test(`${file}: usage survives normalization, JSON storage, read and update`, async () => {
     const source = await readFile(new URL(file, new URL('../', import.meta.url)), 'utf8');
     const fn = source.match(/function normalizePromptItem\(item\) \{[\s\S]*?\n\}/)?.[0];
