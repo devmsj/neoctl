@@ -1743,6 +1743,24 @@ async function openReplacementSession(sessionId) {
   finally { state.sessionResumeLoading = false }
 }
 
+// A panel closing hands its unsent drafts (live and stashed) to the view that stays, so they come back when that
+// session is opened there — including at once, when the primary panel takes over its neighbour's session.
+function takeDrafts() {
+  const live = composerDrafts.owner
+  const entries = composerDrafts.entries()
+  if (live !== null && (input.value || state.attachments.length)) entries.push([live, { text: input.value, attachments: [...state.attachments] }])
+  return entries
+}
+function receiveDrafts(entries) {
+  for (const [key, draft] of entries || []) {
+    if (!(draft?.text || draft?.attachments?.length)) continue
+    if (!composerDrafts.isLive(key)) { composerDrafts.put(key, draft); continue }
+    input.value = draft.text
+    state.attachments = [...draft.attachments]
+    void nextTick(() => { if (draft.text) autosize(); else resetComposerHeight() })
+  }
+}
+
 /** A session was deleted: its unsent draft goes with it; the current one is replaced. */
 async function sessionDeleted(sessionId, { current = false, replacementSessionId } = {}) {
   if (composerDrafts.release(composerDraftKey(sessionId))) { input.value = ''; state.attachments = []; resetComposerHeight() }
@@ -3996,7 +4014,7 @@ const firstUserText = computed(() => {
 })
 const api = {
   state, runtimeUrl, composerRunning, quickPendingKey, rightPanelTasks, openRightPanelTask, draftText, firstUserText,
-  fetchState, fetchRuntimeContext, fetchSessionTools, resumeSession, newSession, sessionDeleted,
+  fetchState, fetchRuntimeContext, fetchSessionTools, resumeSession, newSession, sessionDeleted, takeDrafts, receiveDrafts,
   disconnect: disconnectRuntimeEvents, reconnect: connectEvents, remeasure,
   handleGlobalKeydown, handleDocumentImageClick, handleDocumentResourceClick,
   binding: () => ({ tabId: sessionClient.tabId, sessionId: sessionClient.sessionId }),

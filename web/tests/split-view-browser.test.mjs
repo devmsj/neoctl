@@ -88,9 +88,11 @@ test('without room for readable panels they stack as tabs; width coming back put
     // A phone does not split: the focused panel stays, the other closes, and a wide window keeps the one.
     await page.locator('.split-panel').nth(1).click({ position: { x: 40, y: 200 } })
     await page.waitForFunction(() => document.querySelector('.split-panel.is-focused')?.dataset.sessionId === 'alpha')
+    await page.locator('.split-panel[data-session-id="alpha"] .composer textarea').fill('unsent on a phone')
     await page.setViewportSize({ width: 390, height: 844 })
     await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 1)
     await page.waitForFunction(() => document.querySelector('.mobile-session-title')?.textContent === 'Alpha')
+    await page.waitForFunction(() => document.querySelector('.composer textarea')?.value === 'unsent on a phone')
     assert.equal(await page.getByRole('tab').count(), 0)
     assert.equal(await page.locator('.quick-act[aria-label="分屏打开"]').count(), 0)
     await page.setViewportSize({ width: 1600, height: 900 })
@@ -160,17 +162,30 @@ test('panels resize, maximize, swap by head and close; closing the primary takes
     assert.equal(await page.locator('.split-drop').getAttribute('data-zone'), 'center')
     await page.mouse.up()
     assert.deepEqual(await panelSessions(page), ['beta', 'alpha', 'obs-session'])
-    // Closing the primary panel keeps the page's main view: it takes over its neighbour's session.
+    // Unsent drafts in each panel.
+    const composerOf = id => page.locator(`.split-panel[data-session-id="${id}"] .composer textarea`)
+    await composerOf('obs-session').fill('draft in Current'); await composerOf('alpha').fill('draft in Alpha'); await composerOf('beta').fill('draft in Beta')
+    // Closing the primary panel keeps the page's main view: it takes over its neighbour's session, and its draft.
     const primary = page.locator('.split-panel[data-panel-key="main"]')
     await primary.hover(); await primary.getByRole('button', { name: '关闭面板' }).click()
     await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 2)
     assert.deepEqual(await panelSessions(page), ['beta', 'alpha'])
     assert.equal(await page.locator('.split-panel[data-panel-key="main"]').getAttribute('data-session-id'), 'alpha')
     assert.ok(f.requests.some(r => r.url.includes('/api/state') && r.url.includes('sessionId=alpha')))
+    await page.waitForFunction(() => document.querySelector('.split-panel[data-panel-key="main"] .composer textarea')?.value === 'draft in Alpha')
     const other = page.locator('.split-panel').first()
     await other.hover(); await other.getByRole('button', { name: '关闭面板' }).click()
     await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 1)
     assert.equal(await page.locator('.split-workspace.is-split').count(), 0)
+    assert.equal(await page.locator('.composer textarea').inputValue(), 'draft in Alpha')
+    // Drafts of the closed panels come back when their sessions open again.
+    await page.waitForTimeout(450) // a row click right after the head drag above is ignored on purpose
+    await page.locator('.quick-session').filter({ hasText: 'Beta' }).click()
+    await page.waitForFunction(() => document.querySelector('.composer textarea')?.value === 'draft in Beta')
+    await page.locator('.quick-session').filter({ hasText: 'Current' }).click()
+    await page.waitForFunction(() => document.querySelector('.composer textarea')?.value === 'draft in Current')
+    await page.locator('.quick-session').filter({ hasText: 'Alpha' }).click()
+    await page.waitForFunction(() => document.querySelector('.composer textarea')?.value === 'draft in Alpha')
     assert.deepEqual(f.errors, [])
   } finally { await f.close() }
 })

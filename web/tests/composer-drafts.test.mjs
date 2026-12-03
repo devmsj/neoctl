@@ -90,3 +90,18 @@ test('admin views are keyed by owner', () => {
   assert.notEqual(composerDraftKey('s', 'alice'), composerDraftKey('s', 'bob'))
   assert.equal(composerDraftKey('s'), ':s')
 })
+
+test('a closing panel hands its drafts over; the newer draft wins and empty ones change nothing', () => {
+  const leaving = createComposerDrafts(), staying = createComposerDrafts()
+  leaving.adopt(A); leaving.switchTo(B, draft('stashed for A', [{ label: '[img#1]' }]))
+  staying.adopt(composerDraftKey('c'))
+  staying.switchTo(A, draft('c text')); staying.switchTo(composerDraftKey('c'), draft('old A'))
+  const handed = leaving.entries()
+  assert.deepEqual(handed, [[A, draft('stashed for A', [{ label: '[img#1]' }])]])
+  handed[0][1].attachments.push({ label: 'x' })
+  assert.equal(leaving.entries()[0][1].attachments.length, 1, 'entries are copies')
+  for (const [key, value] of leaving.entries()) staying.put(key, value)
+  assert.equal(staying.put(B, draft('')), false, 'empty drafts change nothing')
+  assert.equal(staying.put(composerDraftKey('c'), draft('live')), false, 'the live composer is not a stash')
+  assert.deepEqual(staying.switchTo(A, draft('c again')), draft('stashed for A', [{ label: '[img#1]' }]), 'the handed draft replaces the older stash')
+})

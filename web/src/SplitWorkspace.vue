@@ -128,9 +128,17 @@ function openBesideSession(session, { isRunning } = {}) {
   if (result.action !== 'focus' && before.length !== layout.panels.length) emit('changed')
   return result
 }
-function close(key) {
+// The view that goes away hands its unsent drafts to the primary view. When the primary takes over its
+// neighbour's session the draft shows at once; otherwise it waits until that session is opened there again.
+// A deleted session's draft goes with it.
+function close(key, { deletedSessionId = '' } = {}) {
+  const index = layout.panels.findIndex(panel => panel.key === key)
+  const leaving = key === PRIMARY_KEY ? (layout.panels[index + 1] || layout.panels[index - 1])?.key : key
+  const drafts = (leaving && views[leaving]?.takeDrafts?.()) || []
   const result = closePanel(layout, key)
-  if (result.removed) dropView(result.removed)
+  if (!result.removed) return
+  dropView(result.removed)
+  views[PRIMARY_KEY]?.receiveDrafts?.(deletedSessionId ? drafts.filter(([draftKey]) => !draftKey.endsWith(`:${deletedSessionId}`)) : drafts)
   if (result.resume) views[PRIMARY_KEY]?.resumeSession({ sessionId: result.resume }, { quick: true })
 }
 // Phones show one session at a time: narrowing a split window to phone size keeps the focused panel and closes
@@ -145,7 +153,7 @@ watch(() => props.splittable, splittable => { if (!splittable && split.value) ke
 /** A deleted session leaves the screen: a secondary panel showing it closes. */
 function sessionDeleted(sessionId) {
   const panel = panelOf(layout, sessionId)
-  if (panel && panel.key !== PRIMARY_KEY && split.value) close(panel.key)
+  if (panel && panel.key !== PRIMARY_KEY && split.value) close(panel.key, { deletedSessionId: sessionId })
 }
 
 // ---------- Dragging: list rows and panel heads onto panels ----------

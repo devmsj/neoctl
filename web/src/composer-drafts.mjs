@@ -86,6 +86,15 @@ export function createComposerDrafts() {
       aliases.delete(PENDING_NEW_SESSION)
       return true
     },
+    /** Stashed drafts (not the live composer), for handing them to another view. */
+    entries() { return [...drafts].map(([key, draft]) => [key, { text: draft.text, attachments: [...draft.attachments] }]) },
+    /** Take a draft handed over from another view: it is newer than any stash here; empty ones change nothing. */
+    put(key, draft) {
+      key = resolve(key)
+      if (key === null || key === owner || !(draft?.text || draft?.attachments?.length)) return false
+      store(key, draft)
+      return true
+    },
     has(key) { return drafts.has(key) },
     get size() { return drafts.size },
   }
