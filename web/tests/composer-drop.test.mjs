@@ -8,16 +8,16 @@ const start = source.indexOf('function handleComposerDragOver(');
 const end = source.indexOf('\n}', source.indexOf('function filesFromDataTransfer(')) + 2;
 assert.ok(start >= 0 && end > start);
 function fixture(desktop = false) {
-  const uploaded = [], applied = [];
+  const uploaded = [];
   let focused = 0;
   const context = vm.createContext({
-    state: { composerDropActive: false, composerDropMode: 'prompt', promptLibrary: [{ id: 'prompt-one' }] },
-    draggingPromptId: { value: '' }, composer: { value: { focus() { focused++; } } },
+    state: { composerDropActive: false },
+    composer: { value: { focus() { focused++; } } },
     isDesktop: () => desktop,
-    uploadFiles: async files => uploaded.push(...files), applyPromptItem: async item => applied.push(item.id), notify: () => {},
+    uploadFiles: async files => uploaded.push(...files), notify: () => {},
   });
   vm.runInContext(source.slice(start, end), context);
-  return { context, uploaded, applied, focused: () => focused };
+  return { context, uploaded, focused: () => focused };
 }
 function event(dataTransfer) {
   return { dataTransfer, prevented: false, preventDefault() { this.prevented = true; } };
@@ -31,7 +31,6 @@ test('file drag shows copy feedback and drop uploads the same files once', async
   assert.equal(e.prevented, true);
   assert.equal(e.dataTransfer.dropEffect, 'copy');
   assert.equal(f.context.state.composerDropActive, true);
-  assert.equal(f.context.state.composerDropMode, 'files');
   await f.context.handleComposerDrop(e);
   assert.deepEqual(f.uploaded, files);
   assert.equal(f.context.state.composerDropActive, false);
@@ -59,15 +58,14 @@ test('desktop HTML5 file drops never fall back to uploading, including images', 
   assert.equal(f.context.state.composerDropActive, false);
 });
 
-test('internal prompt drag still works and unrelated text is not swallowed', async () => {
+test('non-file drags (text, legacy prompt ids) are neither accepted nor swallowed', async () => {
   const f = fixture();
-  const text = event({ types: ['text/plain'], getData: () => '' });
-  f.context.handleComposerDragOver(text);
-  await f.context.handleComposerDrop(text);
-  assert.equal(text.prevented, false);
-  const prompt = event({ types: ['application/x-neoctl-prompt-id'], getData: () => 'prompt-one' });
-  f.context.handleComposerDragOver(prompt);
-  await f.context.handleComposerDrop(prompt);
-  assert.deepEqual(f.applied, ['prompt-one']);
+  for (const types of [['text/plain'], ['application/x-neoctl-prompt-id']]) {
+    const e = event({ types, getData: () => 'value' });
+    f.context.handleComposerDragOver(e);
+    await f.context.handleComposerDrop(e);
+    assert.equal(e.prevented, false);
+    assert.equal(f.context.state.composerDropActive, false);
+  }
   assert.deepEqual(f.uploaded, []);
 });

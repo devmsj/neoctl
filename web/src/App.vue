@@ -185,37 +185,6 @@ const sessionClient = createSessionClient({
 })
 let runtimeSessionRepairing = false
 
-const DEFAULT_APP_PROMPT_LIBRARY = []
-
-function createEmptyPromptDraft() {
-  return {
-    id: '',
-    title: '',
-    content: '',
-    usage: '',
-  }
-}
-
-function clonePromptItem(item) {
-  return { ...item }
-}
-
-function normalizePromptItem(item) {
-  if (!item || typeof item !== 'object') return null
-  const title = String(item.title || '').trim()
-  const content = String(item.content || '').trim()
-  if (!title || !content) return null
-  return {
-    id: String(item.id || createPromptId()).trim(),
-    title,
-    content,
-    usage: String(item.usage || '').trim(),
-  }
-}
-
-function createPromptId() {
-  return `prompt-${Math.random().toString(36).slice(2, 10)}`
-}
 
 function getOrCreateRuntimeTabId() {
   let id = sessionStorage.getItem(RUNTIME_TAB_ID_KEY)
@@ -356,12 +325,7 @@ const state = reactive({
     cancelLabel: '取消',
     tone: 'warning',
   },
-  promptLibrary: [],
-  promptLibraryLoading: true,
-  promptManagerOpen: false,
-  selectedPromptId: '',
   composerDropActive: false,
-  composerDropMode: 'prompt',
   attachments: [],
   uploadingFiles: false,
   uploadProgress: 0,
@@ -465,11 +429,6 @@ function closeMobileCard() {
 }
 const loginProvider = ref('')
 const loginValues = reactive({})
-const promptDraft = reactive(createEmptyPromptDraft())
-const draggingPromptId = ref('')
-const sortingPromptId = ref('')
-const promptSortTargetId = ref('')
-const promptSortPosition = ref('before')
 let toastTimer
 const transcriptFollow = createTranscriptFollow({ getElement: () => transcript.value })
 const historyStatus = ref({ hasMore: false, loading: false, error: '' })
@@ -1012,7 +971,6 @@ const toolDetailLine = computed(() => state.lines.find((line) => String(line.id)
 const compactionDetailLine = computed(() => state.lines.find((line) => String(line.id) === String(state.compactionDetailLineId)) || null)
 const activeAppPrompt = computed(() => state.appPrompt?.activePrompt || undefined)
 const activeAppPromptTitle = computed(() => activeAppPrompt.value?.title || activeAppPrompt.value?.id || '')
-const selectedPrompt = computed(() => state.promptLibrary.find((item) => item.id === state.selectedPromptId) || state.promptLibrary[0] || null)
 const isDarkTheme = computed(() => theme.value === 'dark')
 const themeModeLabel = computed(() => ({ light: '切到夜间', dark: '日夜跟随系统', system: '切到白天' }[appearance.state.config.mode]))
 const currentCpaQuota = computed(() => {
@@ -1129,7 +1087,7 @@ onMounted(async () => {
   void appearance.load()
   disconnectDesktopFileDrops = connectDesktopFileDrops({
     getTarget: () => composerForm.value,
-    onHover: (active) => { state.composerDropActive = active; state.composerDropMode = active ? 'files' : 'prompt' },
+    onHover: (active) => { state.composerDropActive = active },
     onFiles: async (files) => {
       const isImage = file => file.kind !== 'directory' && (file.mimeType?.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(file.name))
       // Synchronous items first, so a session switch during image reads cannot move them to another session.
@@ -1160,7 +1118,7 @@ onMounted(async () => {
     observeVirtualLayout()
   }
   updateVirtualScrollMargin()
-  await Promise.all([fetchState(), fetchClientInfo(), fetchRuntimeContext(), fetchSessionPlugins(), fetchSessionTools(), fetchPromptLibrary(), fetchCpaState(), fetchMemoryState()])
+  await Promise.all([fetchState(), fetchClientInfo(), fetchRuntimeContext(), fetchSessionPlugins(), fetchSessionTools(), fetchCpaState(), fetchMemoryState()])
   connectEvents()
   clockTimer = setInterval(() => { state.clockTick = Date.now(); state.timingTick = performance.now() }, 1000)
   runningStatusTimer = setInterval(refreshRunningSessions, 3000)
@@ -1390,21 +1348,6 @@ async function updateSessionPlugin(item, mode) {
   }
 }
 
-async function fetchPromptLibrary() {
-  if (authState.isolation) { state.promptLibraryLoading = false; return }
-  state.promptLibraryLoading = true
-  try {
-    const res = await appFetch(runtimeUrl('/api/prompt-library'))
-    const body = await res.json().catch(() => ({}))
-    if (!res.ok) throw new Error(body.error || `prompt-library ${res.status}`)
-    syncPromptLibrary(Array.isArray(body.items) ? body.items : DEFAULT_APP_PROMPT_LIBRARY)
-  } catch (error) {
-    syncPromptLibrary([])
-    notify(error.message || String(error))
-  } finally {
-    state.promptLibraryLoading = false
-  }
-}
 
 function connectEvents() {
   sessionClient.connect()
@@ -1814,137 +1757,6 @@ function applySync(payload) {
   if (shouldFollow) scheduleTranscriptScrollBottom()
 }
 
-function syncPromptLibrary(items, preferredId = state.selectedPromptId) {
-  const nextItems = (items || []).map(normalizePromptItem).filter(Boolean)
-  state.promptLibrary = nextItems
-  const current = nextItems.find((item) => item.id === preferredId) || nextItems[0] || null
-  state.selectedPromptId = current?.id || ''
-  syncPromptDraft(current || createEmptyPromptDraft())
-}
-
-function syncPromptDraft(item) {
-  promptDraft.id = item?.id || ''
-  promptDraft.title = item?.title || ''
-  promptDraft.content = item?.content || ''
-  promptDraft.usage = item?.usage || ''
-}
-
-function togglePromptManager() {
-  openPromptManager()
-}
-
-async function openPromptManager(promptId) {
-  if (authState.isolation || !await leaveAppearance()) return
-  state.activePanel = 'prompts'
-  state.promptManagerOpen = true
-  if (promptId) state.selectedPromptId = promptId
-  const current = state.promptLibrary.find((item) => item.id === state.selectedPromptId) || state.promptLibrary[0] || createEmptyPromptDraft()
-  state.selectedPromptId = current.id || ''
-  syncPromptDraft(current)
-}
-
-function editPromptItem(item) {
-  state.selectedPromptId = item.id
-  openPromptManager(item.id)
-}
-
-function newPromptItem() {
-  state.selectedPromptId = ''
-  syncPromptDraft(createEmptyPromptDraft())
-  state.activePanel = 'prompts'
-  state.promptManagerOpen = true
-}
-
-function selectPromptItem(item) {
-  state.selectedPromptId = item.id
-  syncPromptDraft(item)
-}
-
-async function savePromptItem() {
-  const normalized = normalizePromptItem({
-    id: promptDraft.id || createPromptId(),
-    title: promptDraft.title,
-    content: promptDraft.content,
-    usage: promptDraft.usage,
-  })
-  if (!normalized) {
-    notify('标题和内容不能为空')
-    return
-  }
-  try {
-    const result = await postJson('/api/prompt-library', { item: normalized })
-    syncPromptLibrary(result.items, normalized.id)
-  } catch (error) {
-    notify(error.message || String(error))
-    return
-  }
-  notify('已保存提示词')
-}
-
-async function deletePromptItem() {
-  const id = String(promptDraft.id || '').trim()
-  if (!id) {
-    syncPromptDraft(createEmptyPromptDraft())
-    return
-  }
-  const removed = state.promptLibrary.find((item) => item.id === id)
-  if (!removed) return
-  const confirmed = await requestConfirmation({
-    title: '删除提示词？',
-    message: `“${removed.title}”删除后无法恢复。`,
-    confirmLabel: '确认删除',
-    tone: 'danger',
-  })
-  if (!confirmed) return
-  try {
-    const result = await postJson('/api/prompt-library/delete', { id })
-    syncPromptLibrary(result.items)
-  } catch (error) {
-    notify(error.message || String(error))
-    return
-  }
-  if (activeAppPrompt.value?.id === removed.id) void clearAppPrompt({ confirm: false })
-  notify('已删除提示词')
-}
-
-async function applyPromptItem(item) {
-  const normalized = normalizePromptItem(item)
-  if (!normalized) {
-    notify('提示词无效')
-    return
-  }
-  const current = activeAppPrompt.value
-  const isDifferentPrompt = current && (
-    current.id !== normalized.id
-    || String(current.content || '').trim() !== normalized.content
-  )
-  if (isDifferentPrompt) {
-    const samePromptUpdated = current.id === normalized.id
-    const confirmed = await requestConfirmation({
-      title: samePromptUpdated ? '更新当前提示词？' : '切换当前提示词？',
-      message: samePromptUpdated
-        ? `“${normalized.title}”的内容已经变化。重新应用会影响模型对后续问题的理解和回答方式。`
-        : `将从“${current.title || current.id || '当前提示词'}”切换为“${normalized.title}”。提示词变化会影响模型对后续问题的理解和回答方式。`,
-      confirmLabel: samePromptUpdated ? '确认更新' : '确认切换',
-    })
-    if (!confirmed) return
-  }
-  try {
-    const result = await postJson('/api/app-prompt', {
-      id: normalized.id,
-      title: normalized.title,
-      usage: normalized.usage,
-      source: 'sidebar-library',
-      content: normalized.content,
-    })
-    if (result?.ok !== false) {
-      state.appPrompt = result.appPrompt || { hasActivePrompt: true, activePrompt: normalized }
-      notify(`已应用：${normalized.title}`)
-    }
-  } catch (error) {
-    notifyActionError(error, '应用提示词失败')
-  }
-}
 
 async function clearAppPrompt(options = {}) {
   if (!activeAppPrompt.value) return
@@ -1990,58 +1802,30 @@ function resolveConfirmation(confirmed) {
   resolve?.(confirmed === true)
 }
 
-function handlePromptDragStart(event, item) {
-  draggingPromptId.value = item.id
-  if (!event?.dataTransfer) return
-  event.dataTransfer.effectAllowed = 'copy'
-  event.dataTransfer.setData('application/x-neoctl-prompt-id', item.id)
-  event.dataTransfer.setData('text/plain', item.title)
-}
 
 function handleComposerDragOver(event) {
-  const types = Array.from(event?.dataTransfer?.types || [])
-  const draggingFiles = hasDraggedFiles(event)
-  if (!types.includes('application/x-neoctl-prompt-id') && !draggingFiles) return
+  if (!hasDraggedFiles(event)) return
   event.preventDefault()
   state.composerDropActive = true
-  state.composerDropMode = draggingFiles ? 'files' : 'prompt'
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
 }
 
 function handleComposerDragLeave(event) {
   if (event?.currentTarget && event?.relatedTarget && event.currentTarget.contains(event.relatedTarget)) return
   state.composerDropActive = false
-  state.composerDropMode = 'prompt'
 }
 
 async function handleComposerDrop(event) {
-  const files = filesFromDataTransfer(event?.dataTransfer)
-  if (files.length) {
-    event.preventDefault()
-    state.composerDropActive = false
-    state.composerDropMode = 'prompt'
-    draggingPromptId.value = ''
-    if (isDesktop()) {
-      notify('请更新桌面端后重试')
-      return
-    }
-    await uploadFiles(files)
-    composer.value?.focus()
-    return
-  }
-
-  const promptId = event?.dataTransfer?.getData('application/x-neoctl-prompt-id') || draggingPromptId.value
   state.composerDropActive = false
-  state.composerDropMode = 'prompt'
-  if (!promptId) return
+  const files = filesFromDataTransfer(event?.dataTransfer)
+  if (!files.length) return
   event.preventDefault()
-  const item = state.promptLibrary.find((entry) => entry.id === promptId)
-  draggingPromptId.value = ''
-  if (!item) {
-    notify('未找到提示词')
+  if (isDesktop()) {
+    notify('请更新桌面端后重试')
     return
   }
-  await applyPromptItem(item)
+  await uploadFiles(files)
+  composer.value?.focus()
 }
 
 function hasDraggedFiles(event) {
@@ -2059,60 +1843,6 @@ function filesFromDataTransfer(dataTransfer) {
     .filter(Boolean)
 }
 
-function handlePromptDragEnd() {
-  draggingPromptId.value = ''
-  state.composerDropActive = false
-  state.composerDropMode = 'prompt'
-}
-
-function handlePromptSortDragStart(event, item) {
-  sortingPromptId.value = item.id
-  promptSortTargetId.value = ''
-  if (!event?.dataTransfer) return
-  event.dataTransfer.effectAllowed = 'move'
-  event.dataTransfer.setData('application/x-neoctl-prompt-sort-id', item.id)
-  event.dataTransfer.setData('text/plain', item.title)
-}
-
-function handlePromptSortDragOver(event, item) {
-  const sourceId = sortingPromptId.value || event?.dataTransfer?.getData('application/x-neoctl-prompt-sort-id')
-  if (!sourceId || sourceId === item.id) return
-  event.preventDefault()
-  const rect = event.currentTarget?.getBoundingClientRect?.()
-  promptSortTargetId.value = item.id
-  promptSortPosition.value = rect && event.clientY > rect.top + rect.height / 2 ? 'after' : 'before'
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-}
-
-async function handlePromptSortDrop(event, targetItem) {
-  event.preventDefault()
-  const sourceId = event?.dataTransfer?.getData('application/x-neoctl-prompt-sort-id') || sortingPromptId.value
-  const position = promptSortPosition.value
-  resetPromptSortState()
-  if (!sourceId || sourceId === targetItem.id) return
-  const current = [...state.promptLibrary]
-  const sourceIndex = current.findIndex((item) => item.id === sourceId)
-  if (sourceIndex < 0) return
-  const [source] = current.splice(sourceIndex, 1)
-  const targetIndex = current.findIndex((item) => item.id === targetItem.id)
-  if (targetIndex < 0) return
-  current.splice(targetIndex + (position === 'after' ? 1 : 0), 0, source)
-  state.promptLibrary = current
-  try {
-    const result = await postJson('/api/prompt-library/reorder', { ids: current.map((item) => item.id) })
-    syncPromptLibrary(result.items, state.selectedPromptId)
-    notify('提示词顺序已更新')
-  } catch (error) {
-    await fetchPromptLibrary()
-    notify(error.message || String(error))
-  }
-}
-
-function resetPromptSortState() {
-  sortingPromptId.value = ''
-  promptSortTargetId.value = ''
-  promptSortPosition.value = 'before'
-}
 
 const demoTrigger = createDemoTrigger()
 const demoStarting = ref(false)
@@ -5179,7 +4909,6 @@ async function openMobilePanel(panel) {
   closeMobileMenu()
   if (panel === 'sessions') return openSessions()
   if (panel === 'users') return openUserManagement()
-  if (panel === 'prompts') return openPromptManager()
   if (panel === 'settings') return openLogin()
   state.activePanel = 'chat'
 }
@@ -5201,37 +4930,6 @@ function createMobileSession() {
       </nav>
 
       <SessionQuickList :load-page="loadQuickPage" :current="quickCurrentSession" :running-ids="quickRunningIds" :pending-key="quickPendingKey" :revision="quickListRevision" :hold="!!sessionContextTarget" :admin="adminViewing" :managing="state.activePanel === 'sessions'" @new="newSession" @manage="toggleSessionManager" @open="openQuickSession" @context="openSessionContext" />
-
-      <!-- 提示词管理侧栏入口暂时隐藏，保留模板及功能以便恢复。
-      <section v-if="!authState.isolation" class="sidebar-card prompt-stack">
-        <div class="prompt-stack-head">
-          <button type="button" class="mini-button chrome-label" @click="openPromptManager()"><ChromeIcon name="prompts" /><span>提示词管理</span></button>
-        </div>
-
-        <div class="prompt-list">
-          <div v-if="state.promptLibraryLoading" class="prompt-list-empty" role="status" aria-label="正在加载"><LoadingRing /></div>
-          <div v-else-if="!state.promptLibrary.length" class="prompt-list-empty">暂无提示词</div>
-          <article
-            v-else
-            v-for="item in state.promptLibrary"
-            :key="item.id"
-            :class="['prompt-card', { active: activeAppPrompt?.id === item.id }]"
-            draggable="true"
-            @dragstart="handlePromptDragStart($event, item)"
-            @dragend="handlePromptDragEnd"
-            @dblclick="applyPromptItem(item)"
-          >
-            <div class="prompt-card-body">
-              <strong>{{ item.title }}</strong>
-            </div>
-            <div class="prompt-card-actions">
-              <button type="button" class="mini-button chrome-icon-button" aria-label="应用" :data-tooltip="`应用：${item.title}`" @click="applyPromptItem(item)"><ChromeIcon name="apply" /></button>
-              <button type="button" class="mini-button chrome-icon-button" aria-label="编辑" :data-tooltip="`编辑：${item.title}`" @click="editPromptItem(item)"><ChromeIcon name="edit" /></button>
-            </div>
-          </article>
-        </div>
-      </section>
-      -->
 
       <div class="sidebar-footer">
         <SidebarActions :mode="appearance.state.config.mode" :can-create="!adminViewing" @theme="cycleTheme" @settings="openLogin()" @navigate="openMobilePanel" @create="createMobileSession" @controls="toggleControls" />
@@ -5804,78 +5502,6 @@ function createMobileSession() {
               </div>
               <div class="session-actions"><button v-if="user.role !== 'admin'" class="danger page-icon-button" data-tooltip="删除账号" aria-label="删除账号" :disabled="state.adminUserBusy" @click="deleteManagedUser(user)"><ChromeIcon name="trash" /></button></div>
             </article>
-          </div>
-        </div>
-      </section>
-
-      <section v-else-if="!authState.isolation && state.activePanel === 'prompts'" class="content-grid single">
-        <div class="panel-page prompt-page">
-          <div class="page-head">
-            <h2>提示词</h2>
-            <div class="page-head-actions">
-              <button class="ghost page-icon-button" data-tooltip="回到对话" aria-label="回到对话" @click="state.activePanel = 'chat'"><ChromeIcon name="back" /></button>
-              <button class="primary page-icon-button" data-tooltip="新建提示词" aria-label="新建提示词" @click="newPromptItem"><ChromeIcon name="plus" /></button>
-            </div>
-          </div>
-          <div class="prompt-workbench">
-            <aside class="prompt-library-panel">
-              <div class="prompt-library-head">
-                <strong>{{ state.promptLibrary.length }} 个提示词</strong>
-              </div>
-              <div class="prompt-library-list">
-                <div v-if="state.promptLibraryLoading" class="prompt-list-empty" role="status" aria-label="正在加载"><LoadingRing /></div>
-                <div v-else-if="!state.promptLibrary.length" class="prompt-list-empty">暂无提示词</div>
-                <button
-                  v-else
-                  v-for="item in state.promptLibrary"
-                  :key="item.id"
-                  :class="['prompt-library-item', {
-                    active: selectedPrompt?.id === item.id,
-                    applied: activeAppPrompt?.id === item.id,
-                    dragging: sortingPromptId === item.id,
-                    'drop-before': promptSortTargetId === item.id && promptSortPosition === 'before',
-                    'drop-after': promptSortTargetId === item.id && promptSortPosition === 'after',
-                  }]"
-                  type="button"
-                  draggable="true"
-                  @click="selectPromptItem(item)"
-                  @dblclick="applyPromptItem(item)"
-                  @dragstart="handlePromptSortDragStart($event, item)"
-                  @dragover="handlePromptSortDragOver($event, item)"
-                  @drop="handlePromptSortDrop($event, item)"
-                  @dragend="resetPromptSortState"
-                >
-                  <strong>{{ item.title }}</strong>
-                  <span v-if="item.usage">用法：{{ item.usage }}</span>
-                </button>
-              </div>
-            </aside>
-
-            <section class="prompt-editor-panel">
-              <div class="prompt-editor-toolbar">
-                <strong class="prompt-editor-current">{{ promptDraft.title || '新提示词' }}</strong>
-                <div class="prompt-editor-toolbar-actions">
-                  <button class="mini-button page-icon-button" type="button" data-tooltip="应用提示词" aria-label="应用提示词" :disabled="!selectedPrompt" @click="selectedPrompt && applyPromptItem(selectedPrompt)"><ChromeIcon name="apply" /></button>
-                  <button class="mini-button page-icon-button" type="button" data-tooltip="保存提示词" aria-label="保存提示词" @click="savePromptItem"><ChromeIcon name="save" /></button>
-                  <button class="mini-button danger page-icon-button" type="button" data-tooltip="删除提示词" aria-label="删除提示词" :disabled="!promptDraft.id" @click="deletePromptItem"><ChromeIcon name="trash" /></button>
-                </div>
-              </div>
-
-              <div class="prompt-editor-grid">
-                <label class="prompt-editor-field">
-                  <span>名称</span>
-                  <input v-model="promptDraft.title" type="text" placeholder="名称" />
-                </label>
-                <label class="prompt-editor-field prompt-editor-field-full">
-                  <span>提示词内容</span>
-                  <textarea v-model="promptDraft.content" rows="14" placeholder="输入提示词内容"></textarea>
-                </label>
-                <label class="prompt-editor-field prompt-editor-field-full">
-                  <span>用法（选填）</span>
-                  <textarea v-model="promptDraft.usage" rows="4" placeholder="输入适用场景"></textarea>
-                </label>
-              </div>
-            </section>
           </div>
         </div>
       </section>
