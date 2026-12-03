@@ -10,7 +10,7 @@ test('pending operations use the shared ring; clocks remain time metadata only',
     assert.ok(source.includes('<LoadingRing'))
     assert.doesNotMatch(source, /name="clock"|\? 'clock'|\['clock'/)
   }
-  const source = await readFile(new URL('../src/App.vue', import.meta.url), 'utf8')
+  const source = (await readFile(new URL('../src/App.vue', import.meta.url), 'utf8')) + await readFile(new URL('../src/SessionView.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /\? 'clock'/)
   const rightPanel = await readFile(new URL('../src/components/RightPanel.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(rightPanel, /\? 'clock'/)

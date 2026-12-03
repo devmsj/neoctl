@@ -21,7 +21,7 @@ test('UI chrome does not introduce middle-dot separators; historical parsers rem
 })
 
 test('image summary reads both historical separators and whitespace without altering payloads', async () => {
-  const app = await readFile(new URL('../src/App.vue', import.meta.url), 'utf8')
+  const app = await readFile(new URL('../src/SessionView.vue', import.meta.url), 'utf8')
   const functions = ['parseImageCreateResult','matchImageCreateField','numberField','escapeRegExp'].map(name => {
     const fn = app.match(new RegExp(`^function ${name}\\([^]*?^}`, 'm'))?.[0]
     assert.ok(fn, name)

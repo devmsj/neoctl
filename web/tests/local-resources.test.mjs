@@ -91,7 +91,7 @@ test('native failures propagate without a second network request or download fal
 });
 
 test('static, streaming and tool-result links share desktop titles; click branches before download', () => {
-  const app = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../src/SessionView.vue', import.meta.url), 'utf8');
   const streaming = readFileSync(new URL('../src/components/StreamingMarkdown.vue', import.meta.url), 'utf8');
   assert.match(streaming, /resourceActionTitle\(resource.label \|\| resource.downloadName\)/);
   assert.match(app, /data-tooltip="\$\{escapeHtml\(resourceActionTitle/);

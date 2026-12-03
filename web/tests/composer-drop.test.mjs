@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
-const source = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../src/SessionView.vue', import.meta.url), 'utf8');
 const start = source.indexOf('function handleComposerDragOver(');
 const end = source.indexOf('\n}', source.indexOf('function filesFromDataTransfer(')) + 2;
 assert.ok(start >= 0 && end > start);

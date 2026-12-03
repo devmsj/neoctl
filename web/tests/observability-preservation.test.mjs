@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const baseline = execFileSync('git', ['show', 'd40cb8b67525b8646587480c43bce3854c153dca:web/src/App.vue'], { cwd: root, encoding: 'utf8' }).replace(/\r\n/g, '\n')
-const current = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+// Transcript rendering moved from App.vue into the session view.
+const current = readFileSync(new URL('../src/SessionView.vue', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 function section(text, start, end) {
   const from = text.indexOf(start)
   assert.ok(from >= 0, `missing start ${start}`)
