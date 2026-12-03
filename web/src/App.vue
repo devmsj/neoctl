@@ -25,6 +25,7 @@ import { retrySecondsRemaining } from './retry-countdown.mjs'
 import './retry-countdown.css'
 import { authState, authStorageSuffix, isIsolationAdmin } from './auth-state.mjs'
 import { appFetch, appUrl } from './app-url.mjs'
+import { createBrowserAdapter, createSessionClient } from './session-client.mjs'
 import { createDemoTrigger } from './demo-trigger.js'
 import { isDesktop, resourceActionTitle, openResource, openExternalLink } from './local-resources.mjs'
 import { imageFileType } from './attachment-input.mjs'
@@ -173,9 +174,15 @@ const CLIENT_REVISION_STORAGE_KEY = 'neoctl-web.clientRevision'
 const CLIENT_RELOAD_STORAGE_KEY = 'neoctl-web.clientReloadRequest'
 const CLIENT_RELOAD_QUERY_KEY = '__neo_reload'
 const MESSAGE_VIRTUAL_ESTIMATED_HEIGHT = 112
-let runtimeTabId = getOrCreateRuntimeTabId()
-let runtimeSessionId = sessionStorage.getItem(RUNTIME_SESSION_ID_KEY) || ''
-let allowRuntimeSessionChange = !runtimeSessionId
+const sessionClient = createSessionClient({
+  adapter: createBrowserAdapter({ resolve: appUrl, request: appFetch }),
+  tabId: getOrCreateRuntimeTabId(),
+  sessionId: sessionStorage.getItem(RUNTIME_SESSION_ID_KEY) || '',
+  createTabId: randomRuntimeId,
+  persist: persistRuntimeBinding,
+  observedTaskId: () => agentView.taskId,
+  on: runtimeStreamHandlers(),
+})
 let runtimeSessionRepairing = false
 
 const DEFAULT_APP_PROMPT_LIBRARY = []
@@ -231,26 +238,16 @@ function randomRuntimeId() {
 }
 
 function runtimeUrl(url) {
-  const target = new URL(url, window.location.origin)
-  target.searchParams.set('tabId', runtimeTabId)
-  if (runtimeSessionId) target.searchParams.set('sessionId', runtimeSessionId)
-  // Observing a subagent: its view is read from the same endpoints; input endpoints carry the
-  // marker too so the runtime rejects anything sent from a read-only view.
-  if (agentView.taskId && OBSERVED_VIEW_PATH.test(target.pathname)) target.searchParams.set('observe', agentView.taskId)
-  return appUrl(`${target.pathname}${target.search}${target.hash}`)
+  return sessionClient.url(url)
 }
-const OBSERVED_VIEW_PATH = /^\/(?:events|api\/(?:state|history|submit|submit-now|queue\/[a-z-]+|run\/[a-z-]+))$/
+
+function persistRuntimeBinding({ tabId, sessionId }) {
+  sessionStorage.setItem(RUNTIME_TAB_ID_KEY, tabId)
+  if (sessionId) sessionStorage.setItem(RUNTIME_SESSION_ID_KEY, sessionId)
+  else sessionStorage.removeItem(RUNTIME_SESSION_ID_KEY)
+}
 /** Which agent the transcript shows: '' is the main agent; otherwise a subagent task (read-only). */
 const agentView = reactive({ taskId: '', switching: false, entering: false, menuOpen: false, menuX: 0, menuY: 0 })
-
-function rememberRuntimeSession(session, force = false) {
-  const sessionId = session?.sessionId || ''
-  if (!sessionId || sessionId === runtimeSessionId) return
-  if (!force && !allowRuntimeSessionChange && runtimeSessionId) return
-  runtimeSessionId = sessionId
-  allowRuntimeSessionChange = false
-  sessionStorage.setItem(RUNTIME_SESSION_ID_KEY, sessionId)
-}
 
 const runtimeLines = createRuntimeLines()
 const state = reactive({
@@ -473,7 +470,6 @@ const draggingPromptId = ref('')
 const sortingPromptId = ref('')
 const promptSortTargetId = ref('')
 const promptSortPosition = ref('before')
-let es
 let toastTimer
 const transcriptFollow = createTranscriptFollow({ getElement: () => transcript.value })
 const historyStatus = ref({ hasMore: false, loading: false, error: '' })
@@ -548,10 +544,7 @@ function onTranscriptHistoryScroll() {
   if (el.scrollTop < el.clientHeight * 5) void transcriptHistory.prefetch()
   if (el.scrollTop < el.clientHeight * 2) void loadEarlierHistory()
 }
-let syncRaf = 0
 let lineTextRaf = 0
-let pendingSyncPayload
-let hasReceivedEventSync = false
 let acceptingObservationFallback = false
 let clockTimer
 let cpaStateTimer
@@ -1199,13 +1192,11 @@ onBeforeUnmount(() => {
   sessionOpenVersion++; sessionOpenController?.abort()
   disconnectDesktopFileDrops?.()
   clearInterval(runningStatusTimer); runningStatusVersion++; runningStatusController?.abort()
-  if (es) es.close()
+  sessionClient.dispose()
   closeAgentMenu(); clearTimeout(agentSwitchTimer); clearTimeout(agentEnterTimer)
   transcriptFollow.dispose()
   transcriptHistory.reset()
-  if (syncRaf) cancelAnimationFrame(syncRaf)
   resetLineTextScheduler()
-  pendingSyncPayload = undefined
   if (metricsRaf) cancelAnimationFrame(metricsRaf)
   if (clockTimer) clearInterval(clockTimer)
   if (cpaStateTimer) clearInterval(cpaStateTimer)
@@ -1416,105 +1407,95 @@ async function fetchPromptLibrary() {
 }
 
 function connectEvents() {
-  if (es) es.close()
-  if (syncRaf) cancelAnimationFrame(syncRaf)
-  syncRaf = 0
-  resetLineTextScheduler()
-  pendingSyncPayload = undefined
-  hasReceivedEventSync = false
-  state.connecting = true
-  es = new EventSource(runtimeUrl('/events'))
-  const source = es
-  es.addEventListener('fast-mode.fallback', (event) => {
-    if (source !== es) return
-    flushQueuedSync()
-    try {
-      const payload = JSON.parse(event.data)
-      if (payload.sessionId !== state.session?.sessionId || payload.revision < fastModeServerRevision) return
-      fastModeFallbackRevision = payload.revision
-      fastModeServerRevision = payload.revision
-      state.fastMode = false
-      delete state.pendingSessionSettings.fastMode
-      if (!state.fastModeMutating) notifyFastModeFallback()
-    } catch {}
-  })
-  es.addEventListener('open', () => {
-    hasReceivedEventSync = false
-    state.connected = true
-    state.connecting = false
-  })
-  es.addEventListener('error', () => {
-    flushQueuedSync()
-    state.connected = false
-    state.connecting = false
-  })
-  es.addEventListener('sync', (event) => {
-    // The first snapshot on every connection carries catalogs that later
-    // snapshots intentionally omit, so it must never be coalesced away.
-    if (!hasReceivedEventSync) {
-      hasReceivedEventSync = true
-      acceptingObservationFallback = source === es
-      try { applyRawSync(event.data) } finally { acceptingObservationFallback = false }
-      return
-    }
-    queueSync(event.data)
-  })
-  es.addEventListener('delta', (event) => {
-    // A queued structural snapshot must land before later line deltas, or its
-    // animation-frame callback could overwrite text that already arrived.
-    flushQueuedSync()
-    applyRawDelta(event.data)
-  })
-  es.addEventListener('model.speed', (event) => {
-    if (source !== es) return
-    try { applyModelSpeed(JSON.parse(event.data)) } catch {}
-  })
-  es.addEventListener('terminal.output', (event) => {
-    try {
-      flushQueuedSync()
-      applyTerminalOutput(JSON.parse(event.data))
-    } catch {
-      // A later sync snapshot repairs malformed or missed output events.
-    }
-  })
-  es.addEventListener('session.replaced', (event) => {
-    try {
-      const payload = JSON.parse(event.data)
-      if (payload.deletedSessionId === runtimeSessionId && payload.sessionId) void openReplacementSession(payload.sessionId)
-    } catch { /* Ignore invalid notifications. */ }
-  })
-  es.addEventListener('session.deleted', (event) => {
-    try { if (JSON.parse(event.data).sessionId === runtimeSessionId) void replaceDeletedSession() } catch { /* Ignore invalid notifications. */ }
-  })
-  es.addEventListener('client.version', (event) => {
-    try {
-      handleClientVersion(JSON.parse(event.data))
-    } catch {
-      // Ignore malformed deployment metadata; the connection remains usable.
-    }
-  })
-  es.addEventListener('client.reload', (event) => {
-    try {
-      void handleClientReload(JSON.parse(event.data))
-    } catch {
-      // Ignore malformed reload requests.
-    }
-  })
-  es.addEventListener('runtime.context', (event) => {
-    try {
-      applyRuntimeContext(JSON.parse(event.data))
-    } catch (error) {
-      state.runtimeContextError = error.message || String(error)
-    }
-  })
-  es.addEventListener('runtime.context.error', (event) => {
-    try {
-      const payload = JSON.parse(event.data)
-      state.runtimeContextError = payload.message || '运行上下文同步失败'
-    } catch {
-      state.runtimeContextError = '运行上下文同步失败'
-    }
-  })
+  sessionClient.connect()
+}
+
+// Called once while the session client is created: only builds closures, reads no state yet.
+function runtimeStreamHandlers() {
+  return {
+    connecting() {
+      resetLineTextScheduler()
+      state.connecting = true
+    },
+    disconnected() {
+      resetLineTextScheduler()
+      state.connected = false
+      state.connecting = true
+    },
+    open() {
+      state.connected = true
+      state.connecting = false
+    },
+    error() {
+      state.connected = false
+      state.connecting = false
+    },
+    sync(raw, { fallback }) {
+      // fallback: this connection's first snapshot may return an observing view to the main agent.
+      acceptingObservationFallback = fallback
+      try { applyRawSync(raw) } finally { acceptingObservationFallback = false }
+    },
+    delta: applyRawDelta,
+    'fast-mode.fallback'(raw) {
+      try {
+        const payload = JSON.parse(raw)
+        if (payload.sessionId !== state.session?.sessionId || payload.revision < fastModeServerRevision) return
+        fastModeFallbackRevision = payload.revision
+        fastModeServerRevision = payload.revision
+        state.fastMode = false
+        delete state.pendingSessionSettings.fastMode
+        if (!state.fastModeMutating) notifyFastModeFallback()
+      } catch {}
+    },
+    'model.speed'(raw) {
+      try { applyModelSpeed(JSON.parse(raw)) } catch {}
+    },
+    'terminal.output'(raw) {
+      try {
+        applyTerminalOutput(JSON.parse(raw))
+      } catch {
+        // A later sync snapshot repairs malformed or missed output events.
+      }
+    },
+    'session.replaced'(raw) {
+      try {
+        const payload = JSON.parse(raw)
+        if (payload.deletedSessionId === sessionClient.sessionId && payload.sessionId) void openReplacementSession(payload.sessionId)
+      } catch { /* Ignore invalid notifications. */ }
+    },
+    'session.deleted'(raw) {
+      try { if (JSON.parse(raw).sessionId === sessionClient.sessionId) void replaceDeletedSession() } catch { /* Ignore invalid notifications. */ }
+    },
+    'client.version'(raw) {
+      try {
+        handleClientVersion(JSON.parse(raw))
+      } catch {
+        // Ignore malformed deployment metadata; the connection remains usable.
+      }
+    },
+    'client.reload'(raw) {
+      try {
+        void handleClientReload(JSON.parse(raw))
+      } catch {
+        // Ignore malformed reload requests.
+      }
+    },
+    'runtime.context'(raw) {
+      try {
+        applyRuntimeContext(JSON.parse(raw))
+      } catch (error) {
+        state.runtimeContextError = error.message || String(error)
+      }
+    },
+    'runtime.context.error'(raw) {
+      try {
+        const payload = JSON.parse(raw)
+        state.runtimeContextError = payload.message || '运行上下文同步失败'
+      } catch {
+        state.runtimeContextError = '运行上下文同步失败'
+      }
+    },
+  }
 }
 
 function handleClientVersion(payload) {
@@ -1592,31 +1573,6 @@ function applyRuntimeContext(payload) {
   state.runtimeContextError = ''
 }
 
-// The runtime publishes complete conversation snapshots. Processing each one as
-// soon as it arrives makes a long session fall behind the stream: the browser
-// spends its time rendering obsolete intermediate states after the model has
-// already finished. Keep only the newest snapshot until the next paint.
-function queueSync(rawPayload) {
-  pendingSyncPayload = rawPayload
-  if (syncRaf) return
-  syncRaf = requestAnimationFrame(() => {
-    syncRaf = 0
-    applyPendingSync()
-  })
-}
-
-function flushQueuedSync() {
-  if (syncRaf) cancelAnimationFrame(syncRaf)
-  syncRaf = 0
-  applyPendingSync()
-}
-
-function applyPendingSync() {
-  const payload = pendingSyncPayload
-  pendingSyncPayload = undefined
-  if (payload) applyRawSync(payload)
-}
-
 function applyRawSync(rawPayload) {
   try {
     applySync(JSON.parse(rawPayload))
@@ -1679,7 +1635,7 @@ function resetLineTextScheduler() {
 
 function applyDelta(payload) {
   const incomingSessionId = String(payload.sessionId || '')
-  if (runtimeSessionId && incomingSessionId && incomingSessionId !== runtimeSessionId && !allowRuntimeSessionChange) {
+  if (!sessionClient.acceptsSession(incomingSessionId)) {
     repairRuntimeSessionBinding()
     return
   }
@@ -1754,7 +1710,7 @@ function applySync(payload) {
   const incomingSessionId = String(payload.session?.sessionId || '')
   const previousSessionId = String(state.session?.sessionId || '')
   if (incomingSessionId && incomingSessionId !== previousSessionId) closeToolDetail()
-  if (runtimeSessionId && incomingSessionId && incomingSessionId !== runtimeSessionId && !allowRuntimeSessionChange) {
+  if (!sessionClient.acceptsSession(incomingSessionId)) {
     repairRuntimeSessionBinding()
     return
   }
@@ -1838,7 +1794,7 @@ function applySync(payload) {
     fastModeServerRevision = payload.fastModeRevision ?? fastModeServerRevision
   }
   state.appPrompt = payload.appPrompt || { hasActivePrompt: false, activePrompt: undefined }
-  rememberRuntimeSession(payload.session, allowRuntimeSessionChange)
+  sessionClient.rememberSession(payload.session, sessionClient.sessionChangeAllowed)
   if (incomingSessionId && incomingSessionId !== previousSessionId) void Promise.all([fetchSessionPlugins(), fetchSessionTools()])
   if (state.sessionResumeLoading) {
     const sessionId = payload.session?.sessionId || ''
@@ -2661,9 +2617,7 @@ async function resumeSession(sessionOrId, { quick = false } = {}) {
       authState.adminOwnerUsername = owner
       sessionStorage.setItem(ADMIN_OWNER_STORAGE_KEY, owner)
     }
-    runtimeSessionId = sessionId
-    allowRuntimeSessionChange = false
-    sessionStorage.setItem(RUNTIME_SESSION_ID_KEY, sessionId)
+    sessionClient.bindSession(sessionId)
     switchComposerDraft(key)
     applySync(snapshot)
     state.activePanel = 'chat'
@@ -2718,21 +2672,15 @@ async function fetchMemoryState() {
 }
 
 async function newSession() {
-  if (sessionDeleting.value && runtimeSessionId) return
+  if (sessionDeleting.value && sessionClient.sessionId) return
   if (!await leaveAppearance()) return
   if (adminViewing.value) return
   sessionOpenVersion++; sessionOpenController?.abort(); quickPendingKey.value = ''
   resetSessionSettingsUi()
   const previousDraftKey = composerDrafts.owner
   switchComposerDraft(PENDING_NEW_SESSION)
-  const previousTabId = runtimeTabId
-  const previousSessionId = runtimeSessionId
   disconnectRuntimeEvents()
-  runtimeTabId = randomRuntimeId()
-  runtimeSessionId = ''
-  allowRuntimeSessionChange = true
-  sessionStorage.setItem(RUNTIME_TAB_ID_KEY, runtimeTabId)
-  sessionStorage.removeItem(RUNTIME_SESSION_ID_KEY)
+  const previousBinding = sessionClient.startNewScope()
   state.sessionResumeLoading = true
   state.pendingResumeSessionId = ''
   const connected = await fetchState({ silent: true })
@@ -2742,7 +2690,7 @@ async function newSession() {
     notify('已创建新会话')
     connectEvents()
   } else {
-    const restored = await restoreRuntimeBinding(previousTabId, previousSessionId)
+    const restored = await restoreRuntimeBinding(previousBinding)
     if (restored && previousDraftKey !== null) switchComposerDraft(previousDraftKey)
     notify(restored ? '新建会话失败，已恢复原会话' : '新建会话失败，运行时连接已断开')
   }
@@ -2783,7 +2731,7 @@ watch(() => state.session?.sessionId, () => composerDrafts.adopt(currentComposer
 
 async function replaceDeletedSession() {
   disconnectRuntimeEvents()
-  runtimeSessionId = ''; sessionStorage.removeItem(RUNTIME_SESSION_ID_KEY)
+  sessionClient.clearSession()
   state.session = null; runtimeLines.replace([])
   await newSession()
 }
@@ -2791,7 +2739,7 @@ async function replaceDeletedSession() {
 async function openReplacementSession(sessionId) {
   sessionOpenVersion++; sessionOpenController?.abort(); quickPendingKey.value = ''
   disconnectRuntimeEvents()
-  rememberRuntimeSession({ sessionId }, true)
+  sessionClient.rememberSession({ sessionId }, true)
   switchComposerDraft(composerDraftKey(sessionId))
   state.sessionResumeLoading = true
   state.activePanel = 'chat'
@@ -3086,7 +3034,7 @@ function openCompactionDetail(line) {
 async function fetchCompactionDetailPage(before, limit) {
   const compaction = compactionDetailLine.value?.compaction
   const url = new URL(runtimeUrl('/api/compaction-detail'), location.href)
-  url.searchParams.set('sessionId', String(state.session?.sessionId || runtimeSessionId || ''))
+  url.searchParams.set('sessionId', String(state.session?.sessionId || sessionClient.sessionId || ''))
   url.searchParams.set('offset', String(compaction?.transcriptOffset ?? -1))
   if (limit) url.searchParams.set('limit', String(limit))
   if (before !== undefined) url.searchParams.set('before', String(before))
@@ -3993,10 +3941,10 @@ function skillReadName(text) {
 }
 
 async function repairRuntimeSessionBinding() {
-  if (runtimeSessionRepairing || !runtimeSessionId) return
+  if (runtimeSessionRepairing || !sessionClient.sessionId) return
   runtimeSessionRepairing = true
   try {
-    const connected = await bindRuntimeSession(runtimeSessionId)
+    const connected = await bindRuntimeSession(sessionClient.sessionId)
     if (!connected) throw new Error('无法重新绑定目标会话')
   } catch (error) {
     notify(`会话恢复失败：${error.message || error}`)
@@ -4008,41 +3956,26 @@ async function repairRuntimeSessionBinding() {
 async function bindRuntimeSession(sessionId) {
   const targetSessionId = String(sessionId || '').trim()
   if (!targetSessionId) return false
-  if (targetSessionId !== runtimeSessionId) resetSessionSettingsUi()
+  if (targetSessionId !== sessionClient.sessionId) resetSessionSettingsUi()
   disconnectRuntimeEvents()
-  runtimeSessionId = targetSessionId
-  allowRuntimeSessionChange = false
-  sessionStorage.setItem(RUNTIME_SESSION_ID_KEY, targetSessionId)
+  sessionClient.bindSession(targetSessionId)
   const connected = await fetchState({ silent: true })
   if (!connected || String(state.session?.sessionId || '') !== targetSessionId) return false
   connectEvents()
   return true
 }
 
-async function restoreRuntimeBinding(tabId, sessionId) {
+async function restoreRuntimeBinding(binding) {
   resetSessionSettingsUi()
   disconnectRuntimeEvents()
-  runtimeTabId = tabId
-  runtimeSessionId = sessionId
-  allowRuntimeSessionChange = !sessionId
-  sessionStorage.setItem(RUNTIME_TAB_ID_KEY, tabId)
-  if (sessionId) sessionStorage.setItem(RUNTIME_SESSION_ID_KEY, sessionId)
-  else sessionStorage.removeItem(RUNTIME_SESSION_ID_KEY)
+  sessionClient.restore(binding)
   const restored = await fetchState({ silent: true })
   if (restored) connectEvents()
   return restored
 }
 
 function disconnectRuntimeEvents() {
-  if (es) es.close()
-  es = undefined
-  if (syncRaf) cancelAnimationFrame(syncRaf)
-  syncRaf = 0
-  resetLineTextScheduler()
-  pendingSyncPayload = undefined
-  hasReceivedEventSync = false
-  state.connected = false
-  state.connecting = true
+  sessionClient.disconnect()
 }
 
 function lineResources(line) {
@@ -4646,7 +4579,7 @@ function imageLabelsFromText(text) {
 }
 
 function cacheMessageImagePreviews(attachments) {
-  const sessionId = String(state.session?.sessionId || runtimeSessionId || '')
+  const sessionId = String(state.session?.sessionId || sessionClient.sessionId || '')
   const previews = attachments
     .filter((attachment) => attachment?.kind === 'image' && attachment.imageId && attachment.previewUrl)
     .map((attachment) => ({
@@ -4670,7 +4603,7 @@ function syncMessageImagePreviewsFromLines(lines) {
 }
 
 function imagePreviewIdentity(item) {
-  const sessionId = String(item?.sessionId || state.session?.sessionId || runtimeSessionId || '')
+  const sessionId = String(item?.sessionId || state.session?.sessionId || sessionClient.sessionId || '')
   if (item?.imageId) return `${sessionId}:image:${item.imageId}`
   if (item?.messageId && Number.isInteger(Number(item?.blockIndex))) return `${sessionId}:block:${item.messageId}:${Number(item.blockIndex)}`
   return ''
@@ -4678,7 +4611,7 @@ function imagePreviewIdentity(item) {
 
 function mergeMessageImagePreviews(previews) {
   if (!previews.length) return
-  const normalized = previews.map((item) => ({ ...item, sessionId: String(item.sessionId || state.session?.sessionId || runtimeSessionId || '') }))
+  const normalized = previews.map((item) => ({ ...item, sessionId: String(item.sessionId || state.session?.sessionId || sessionClient.sessionId || '') }))
   const identities = new Set(normalized.map(imagePreviewIdentity).filter(Boolean))
   state.messageImagePreviews = [
     ...state.messageImagePreviews.filter((item) => {
@@ -4724,7 +4657,7 @@ function lineImagePreviews(line) {
   for (const item of group) {
     images.push(...directLineImagePreviews(item), ...historicalFileImages(item))
     for (const label of historyView.value==='rows' && line?.toolName ? [] : imageLabelsFromText(item?.text)) {
-      const sessionId = String(state.session?.sessionId || runtimeSessionId || '')
+      const sessionId = String(state.session?.sessionId || sessionClient.sessionId || '')
       const candidates = state.messageImagePreviews.filter((image) => image.sessionId === sessionId && image.label === label)
       const cached = String(item?.messageId || '').startsWith('web-user-')
         ? [...candidates].reverse().find((image) => image.pending)
@@ -4788,7 +4721,7 @@ function collectLineImageItems(line, images) {
   const append = (item) => images.push({
     ...item,
     messageId: item.messageId || line.messageId,
-    sessionId: item.sessionId || state.session?.sessionId || runtimeSessionId || '',
+    sessionId: item.sessionId || state.session?.sessionId || sessionClient.sessionId || '',
   })
   const collections = [line.images, line.imageAttachments, line.attachments, line.thumbnails]
   for (const collection of collections) {
@@ -4814,7 +4747,7 @@ function normalizeImagePreview(item) {
   const previewUrl = rawPreviewUrl ? scopedImageUrl(rawPreviewUrl) : ''
   const originalRawUrl = originalImageResource(item, dataToImageSrc(item.data, mimeType)) || item.src || item.previewUrl || rawPreviewUrl
   return {
-    sessionId: String(item.sessionId || state.session?.sessionId || runtimeSessionId || ''),
+    sessionId: String(item.sessionId || state.session?.sessionId || sessionClient.sessionId || ''),
     messageId: item.messageId,
     blockIndex: Number.isInteger(Number(item.blockIndex ?? item.index)) ? Number(item.blockIndex ?? item.index) : undefined,
     imageId: item.imageId,
