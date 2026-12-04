@@ -83,6 +83,7 @@ test('session manager deletes a page selection and a time range, skipping runnin
     await p.getByRole('checkbox', { name: '选择 Session 2', exact: true }).uncheck()
     assert.equal(await p.getByRole('checkbox', { name: '全选本页' }).evaluate(el => el.indeterminate), true)
     await bar.getByText('已选 7').waitFor()
+    await shot(p, 'desktop-light-selected')
     await bar.getByRole('button', { name: '删除所选会话' }).click()
     await dialog.waitFor()
     assert.match(await dialog.innerText(), /删除 7 个会话/)
