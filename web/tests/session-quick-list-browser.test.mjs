@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { openSessionManager } from './session-manager-entry.mjs'
 import assert from 'node:assert/strict'
 import { createObservabilityBrowser, observabilitySnapshot } from './observability-browser-fixture.mjs'
 
@@ -99,7 +100,7 @@ test('sidebar paginates independently, preserves manager navigation and switches
     await page.locator('.quick-session').filter({hasText:/^Session s4$/}).click()
     await page.waitForFunction(()=>!document.querySelector('.quick-session[aria-busy="true"]'))
     assert.ok((await page.locator('.quick-session[aria-current="true"]').textContent()).includes('s3'))
-    await page.getByRole('button',{name:'会话管理',exact:true}).first().click()
+    await openSessionManager(page)
     await page.locator('.sessions-page .session-card').nth(9).waitFor()
     assert.equal(await page.locator('.session-card').count(),10)
     assert.equal(await page.locator('.quick-session').count(),20)

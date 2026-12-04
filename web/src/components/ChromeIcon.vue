@@ -57,6 +57,9 @@ const paths = {
   swap: 'M4 7h11l-3-3M16 13H5l3 3',
   blocked: 'M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0ZM5.8 14.2l8.4-8.4',
   select: 'M3 3.5h5v5H3ZM3 11.5h5v5H3ZM11 6h6M11 14h6M4.4 6l1 1 1.5-1.8',
+  // The pole has no area: filling the icon (an active filter, a colored flag) fills only the pennant.
+  flag: 'M5.5 17V3.5M5.5 4h9l-2.2 3.5 2.2 3.5h-9',
+  list: 'M7 5h10M7 10h10M7 15h10M3 5h.01M3 10h.01M3 15h.01',
 }
 </script>
 

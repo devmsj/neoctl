@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { openSessionManager } from './session-manager-entry.mjs'
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -47,7 +48,7 @@ function sessionServer() {
 
 async function openManager(page) {
   await page.locator('.quick-session').first().waitFor()
-  await page.getByRole('button', { name: '会话管理', exact: true }).first().click()
+  await openSessionManager(page)
   await page.locator('.session-card').nth(9).waitFor()
   await settle(page)
 }

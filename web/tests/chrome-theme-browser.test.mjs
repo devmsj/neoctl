@@ -1,4 +1,5 @@
 import { deriveSurfaces, DEFAULT_COLORS, emptyAppearance } from '../shared/appearance.mjs'
+import { openSessionManager } from './session-manager-entry.mjs'
 import { openGlobalSettings } from './settings-navigation.mjs'
 // Run after npm run build. No model calls or real configuration writes.
 import assert from 'node:assert/strict'
@@ -99,7 +100,7 @@ try {
  await page.getByRole('button',{name:'取消',exact:true}).click()
  await page.getByRole('button',{name:'返回全局配置',exact:true}).click()
  await page.getByRole('button',{name:'关闭全局配置',exact:true}).click()
- await page.locator('.sidebar').getByRole('button',{name:'会话管理',exact:true}).click()
+ await openSessionManager(page)
  await page.locator('.session-card').first().waitFor()
  assert.equal((await styleOf('.session-card')).border,'0px')
  assert.equal((await styleOf('.session-card')).shadow,'none')

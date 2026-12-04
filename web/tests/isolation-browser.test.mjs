@@ -1,5 +1,6 @@
 // Optional: uses the repository's existing Playwright cache and local Edge.
 import assert from 'node:assert/strict';
+import { openSessionManager, openSessionManagerFromAppMenu } from './session-manager-entry.mjs'
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -273,7 +274,7 @@ try {
   }
   await page.setViewportSize({ width: 1440, height: 1000 });
   assert.equal(await metrics.isVisible(), true);
-  await page.getByRole('button', { name: '会话管理', exact: true }).first().click();
+  await openSessionManager(page);
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
   await page.getByRole('button', { name: '退出登录', exact: true }).click();
   await page.getByRole('form', { name: '用户登录' }).waitFor();
@@ -301,7 +302,7 @@ try {
   assert.equal(await page.getByLabel('密码', { exact: true }).count(), 0);
   await page.getByRole('button', { name: '创建普通用户' }).click();
   await page.getByText('Charlie', { exact: true }).waitFor();
-  await page.getByRole('button', { name: '会话管理', exact: true }).click();
+  await openSessionManagerFromAppMenu(page);
   await page.getByRole('heading', { name: '会话管理' }).waitFor();
   const aliceSession = page.getByRole('article').filter({ hasText: 'Alice 历史会话' });
   await aliceSession.waitFor();

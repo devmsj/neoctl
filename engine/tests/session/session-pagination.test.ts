@@ -39,3 +39,16 @@ test('a time limit keeps sessions last updated strictly before it and combines w
   assert.equal(parseSessionBefore(''), undefined); assert.equal(parseSessionBefore('2026-01-01T00:00:00Z'), Date.parse('2026-01-01T00:00:00Z'));
   assert.equal(sessionPageOptions(new URLSearchParams('before=123'))?.before, '123');
 });
+test('a flag filter applies before slicing; any matches every flag and unknown values do not filter', () => {
+  const flagged = sessions.map((session, i) => (i % 5 === 0 ? { ...session, flag: 'red' } : i % 5 === 1 ? { ...session, flag: 'blue' } : session));
+  const red = paginateSessions(flagged, { flag: 'red', pageSize: 2, page: 2 });
+  assert.equal(red.total, 5); assert.equal(red.totalPages, 3); assert.equal(red.totalCount, 25);
+  assert.deepEqual(red.sessions.map(s => s.sessionId), ['s10', 's5']);
+  assert.equal(paginateSessions(flagged, { flag: 'any' }).total, 10);
+  assert.equal(paginateSessions(flagged, { flag: 'blue', q: 'alice' }).total, 3);
+  assert.equal(paginateSessions(flagged, { flag: 'green' }).total, 0);
+  assert.equal(paginateSessions(flagged, { flag: 'pink' }).total, 25);
+  assert.equal(paginateSessions(flagged, { flag: '' }).total, 25);
+  assert.equal(filterSessions(flagged, { flag: 'any', before: 1700000000000 + 6 * 1000 }).length, 3);
+  assert.equal(sessionPageOptions(new URLSearchParams('flag=red'))?.flag, 'red');
+});

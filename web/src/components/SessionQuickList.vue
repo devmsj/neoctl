@@ -1,12 +1,14 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import LoadingRing from './LoadingRing.vue'
-import { sessionKey as key, sessionDateGroup, mergeSessionActivity } from '../session-recency.mjs'
-import { flagColor, flagName } from '../session-flags.mjs'
+import ChromeIcon from './ChromeIcon.vue'
+import { sessionKey as key, sessionDateGroup, mergeSessionActivity, sortSessionActivity } from '../session-recency.mjs'
+import { SESSION_FLAGS, flagColor, flagName } from '../session-flags.mjs'
+import { FLAG_FILTER_ANY, flagFilterLabel, matchesFlagFilter } from '../session-flag-filter.mjs'
 import { formatSessionTime } from '../app-actions.mjs'
 const props = defineProps({
   loadPage: Function, current: Object, runningIds: { type: Array, default: () => [] }, pendingKey: String, revision: Number,
-  hold: Boolean, admin: Boolean, managing: Boolean,
+  hold: Boolean, admin: Boolean,
   /** sessionId -> panel number while the chat area is split. */
   panelNumbers: { type: Object, default: () => ({}) },
   /** Session actions on hover (open beside, flag); off for read-only administrator viewing. */
@@ -15,27 +17,45 @@ const props = defineProps({
   splittable: { type: Boolean, default: true },
   /** sessionId -> flag set in this window before the next list refresh. */
   flags: { type: Object, default: () => ({}) },
+  /** Unsent draft of a new session the user left: { text, attachments, at } or null. */
+  pendingDraft: { type: Object, default: null },
+  /** '' for every session, a flag id, or 'any' (any flag): the pages come filtered from the server. */
+  flagFilter: { type: String, default: '' },
 })
-const emit = defineEmits(['open', 'context', 'new', 'manage', 'split', 'flag', 'press'])
+const emit = defineEmits(['open', 'context', 'new', 'manage', 'split', 'flag', 'press', 'filter'])
 const rows = ref([]), query = ref(''), searchOpen = ref(false), searchInput = ref(null), searchArea = ref(null), searchToggle = ref(null)
 const viewport = ref(null), sentinel = ref(null), loading = ref(false), error = ref(''), finished = ref(false)
 let page = 0, version = 0, controller, observer, resizeObserver, debounce, disposed = false
 const calendarDay = ref(new Date().toDateString())
 let calendarTimer, refreshTimer, refreshing = false
-// Retain newly persisted sessions when switching away; do not inject unrelated search results.
+// Retain newly persisted sessions when switching away; do not inject unrelated search or filter results.
+const currentListed = () => !query.value.trim() && !!props.current && matchesFlagFilter(flagOf(props.current), props.flagFilter)
 function mergeCurrent(items) {
-  return mergeSessionActivity(items, props.current, { insert: !query.value.trim() && !!props.current?.updatedAt })
+  return mergeSessionActivity(items, props.current, { insert: currentListed() && !!props.current?.updatedAt })
 }
 watch(() => [key(props.current), props.current?.updatedAt, props.current?.title], () => {
   rows.value = mergeCurrent(rows.value)
 }, { immediate: true })
 const currentKey = computed(() => key(props.current))
-const liveRows = computed(() => mergeSessionActivity(rows.value, props.current, { insert: !query.value.trim() }))
+// Flags changed here since the page loaded apply at once: a session unflagged under a filter leaves the list.
+const liveRows = computed(() => {
+  const merged = mergeSessionActivity(rows.value, props.current, { insert: currentListed() })
+  return props.flagFilter ? merged.filter(item => matchesFlagFilter(flagOf(item), props.flagFilter)) : merged
+})
 // While a row's context menu is open, activity elsewhere (a running session
 // moving to the top, background refresh) must not shift rows under the menu.
 const heldRows = shallowRef(null)
 watch(() => props.hold, hold => { heldRows.value = hold ? liveRows.value : null }, { immediate: true })
 const visibleRows = computed(() => heldRows.value || liveRows.value)
+// A new session left with an unsent draft is not a saved session: it keeps a row of its own, which opens a new
+// session with that draft (the + button does the same).
+const PENDING_DRAFT_ID = '__pending-new__'
+const listRows = computed(() => {
+  const draft = props.pendingDraft
+  if (!draft || props.admin || query.value.trim() || props.flagFilter) return visibleRows.value
+  return sortSessionActivity([...visibleRows.value, { sessionId: PENDING_DRAFT_ID, pendingDraft: draft, updatedAt: new Date(draft.at || Date.now()).toISOString() }])
+})
+const pendingDraftText = draft => draft.text || `${draft.attachments} 个附件`
 function group(item) {
   calendarDay.value // Midnight invalidates grouping even without incoming activity.
   return sessionDateGroup(item)
@@ -85,7 +105,7 @@ function placeSelection() {
   if (now.visible === next.visible && now.top === next.top && now.height === next.height) return
   selection.value = next
 }
-watch([selectedKey, visibleRows], () => nextTick(placeSelection), { flush: 'post' })
+watch([selectedKey, listRows], () => nextTick(placeSelection), { flush: 'post' })
 
 function nearEnd() {
   const el = viewport.value
@@ -98,7 +118,7 @@ async function more() {
   const request = version, nextPage = page + 1
   controller = new AbortController()
   try {
-    const result = await props.loadPage({ page: nextPage, pageSize: 10, q: query.value.trim(), signal: controller.signal })
+    const result = await props.loadPage({ page: nextPage, pageSize: 10, q: query.value.trim(), flag: props.flagFilter, signal: controller.signal })
     if (disposed || request !== version) return
     const batch = Array.isArray(result.sessions) ? result.sessions : []
     const known = new Set(rows.value.map(key))
@@ -127,12 +147,12 @@ async function refresh({ force = false } = {}) {
     const batches = []
     let last
     if (loadedPages * 10 <= MAX_PAGE_SIZE) {
-      last = await props.loadPage({ page: 1, pageSize: loadedPages * 10, q: query.value.trim(), signal: controller.signal })
+      last = await props.loadPage({ page: 1, pageSize: loadedPages * 10, q: query.value.trim(), flag: props.flagFilter, signal: controller.signal })
       if (disposed || request !== version) return
       batches.push(...(last.sessions || []))
     } else {
       for (let n = 1; n <= loadedPages; n++) {
-        last = await props.loadPage({ page: n, pageSize: 10, q: query.value.trim(), signal: controller.signal })
+        last = await props.loadPage({ page: n, pageSize: 10, q: query.value.trim(), flag: props.flagFilter, signal: controller.signal })
         if (disposed || request !== version) return
         batches.push(...(last.sessions || []))
         if (last.totalPages && n >= last.totalPages) break
@@ -173,6 +193,46 @@ watch(query, () => {
 // A different owner list (administrator) is a different list and starts over.
 watch(() => props.revision, () => { if (page) void refresh({ force: true }); else reset() })
 watch(() => props.admin, reset)
+watch(() => props.flagFilter, reset)
+
+// Filtering by flag: a small menu under the head's flag button. The list's own '会话管理' entry moved here.
+const FILTER_OPTIONS = [{ id: '', name: '全部' }, { id: FLAG_FILTER_ANY, name: '已标记' }, ...SESSION_FLAGS]
+const filterOpen = ref(false), filterButton = ref(null), filterMenu = ref(null), filterAt = ref({ left: 0, top: 0 })
+const filterTint = computed(() => props.flagFilter && props.flagFilter !== FLAG_FILTER_ANY ? flagColor(props.flagFilter) : 'var(--chrome-accent)')
+// Any flag is the neutral filled flag, so it never reads as one of the colors.
+const optionTint = id => id === FLAG_FILTER_ANY ? 'var(--chrome-muted,var(--chrome-text))' : id ? flagColor(id) : 'currentColor'
+async function toggleFilter() {
+  if (filterOpen.value) { closeFilter(); return }
+  filterOpen.value = true
+  await nextTick()
+  const button = filterButton.value?.getBoundingClientRect(), menu = filterMenu.value?.getBoundingClientRect()
+  if (!button || !menu) return
+  // Right-aligned under the button, so the menu stays over the session column.
+  filterAt.value = { left: Math.max(8, Math.min(button.right - menu.width, innerWidth - menu.width - 8)), top: Math.min(button.bottom + 4, innerHeight - menu.height - 8) }
+  const checked = filterMenu.value?.querySelector('[aria-checked="true"]') || filterMenu.value?.querySelector('button')
+  checked?.focus({ preventScroll: true })
+}
+function closeFilter(restore = false) {
+  if (!filterOpen.value) return
+  filterOpen.value = false
+  if (restore) filterButton.value?.focus({ preventScroll: true })
+}
+function chooseFilter(id) { closeFilter(true); if (id !== props.flagFilter) emit('filter', id) }
+function openManager() { closeFilter(true); emit('manage') }
+function filterOutside(event) {
+  const path = event.composedPath()
+  if (filterOpen.value && !path.includes(filterMenu.value) && !path.includes(filterButton.value)) closeFilter()
+}
+function filterKeydown(event) {
+  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeFilter(true); return }
+  if (event.key === 'Tab') { closeFilter(); return }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  const items = [...(filterMenu.value?.querySelectorAll('button') || [])], index = items.indexOf(document.activeElement)
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length
+  items[next]?.focus()
+}
+const closeFilterQuietly = () => closeFilter()
 async function toggleSearch() {
   searchOpen.value = !searchOpen.value
   if (searchOpen.value) { await nextTick(); searchInput.value?.focus() }
@@ -192,12 +252,15 @@ onMounted(() => {
   window.addEventListener('focus', refresh)
   document.addEventListener('visibilitychange', refresh)
   document.addEventListener('click', closeSearch)
+  document.addEventListener('pointerdown', filterOutside, true)
+  window.addEventListener('resize', closeFilterQuietly)
+  window.addEventListener('blur', closeFilterQuietly)
   observer = new IntersectionObserver(checkEnd, { root: viewport.value, rootMargin: '0px 0px 36px 0px' })
   observer.observe(sentinel.value)
   resizeObserver = new ResizeObserver(() => { checkEnd(); placeSelection() }); resizeObserver.observe(viewport.value)
   void more()
 })
-onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer); clearTimeout(slowTimer); clearTimeout(revealTimer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); document.removeEventListener('click', closeSearch); disposed = true; version++; controller?.abort(); clearTimeout(debounce); observer?.disconnect(); resizeObserver?.disconnect() })
+onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer); clearTimeout(slowTimer); clearTimeout(revealTimer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); document.removeEventListener('click', closeSearch); document.removeEventListener('pointerdown', filterOutside, true); window.removeEventListener('resize', closeFilterQuietly); window.removeEventListener('blur', closeFilterQuietly); disposed = true; version++; controller?.abort(); clearTimeout(debounce); observer?.disconnect(); resizeObserver?.disconnect() })
 </script>
 
 <template>
@@ -205,15 +268,19 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
     <div class="quick-head">
       <div class="quick-actions">
         <button ref="searchToggle" class="quick-action quick-search-toggle" type="button" aria-label="搜索最近会话" data-tooltip="搜索会话" :aria-expanded="searchOpen" @click="toggleSearch"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5"/><path d="m12.5 12.5 4 4"/></svg></button>
-        <button class="quick-action" type="button" :aria-label="managing ? '返回对话' : '会话管理'" :data-tooltip="managing ? '返回对话' : '会话管理'" :aria-current="managing ? 'page' : undefined" @click="emit('manage')"><svg viewBox="0 0 20 20" aria-hidden="true"><path :d="managing ? 'm2 9 8-7 8 7M4 7v11h12V7M8 18v-6h4v6' : 'M7 5h9M7 10h9M7 15h9M3 5h.5M3 10h.5M3 15h.5'"/></svg></button>
+        <button v-if="!admin" ref="filterButton" class="quick-action quick-filter-toggle" :class="{ 'is-active': flagFilter }" type="button" aria-label="按旗帜筛选" :data-tooltip="flagFilter ? `筛选：${flagFilterLabel(flagFilter)}` : '按旗帜筛选'" aria-haspopup="menu" :aria-expanded="filterOpen" :data-filter="flagFilter || undefined" :style="{ '--filter-tint': filterTint }" @click="toggleFilter"><ChromeIcon name="flag" /></button>
         <button v-if="!admin" class="quick-action" type="button" aria-label="新建会话" data-tooltip="新建会话" @click="emit('new')"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
       </div>
     </div>
     <Transition name="quick-search-reveal" @after-leave="clearSearch"><div v-if="searchOpen" ref="searchArea" class="quick-search"><input ref="searchInput" v-model="query" type="search" placeholder="搜索会话" aria-label="搜索最近会话标题" autocomplete="off" @keydown.esc="searchOpen = false; searchToggle?.focus()" /></div></Transition>
     <div ref="viewport" class="quick-scroll" tabindex="0" aria-label="最近会话列表" :aria-busy="loading" @scroll.passive="checkEnd">
-      <template v-for="(item, index) in visibleRows" :key="key(item)">
-        <div v-if="index === 0 || group(item) !== group(visibleRows[index - 1])" class="quick-group">{{ group(item) }}</div>
-        <button type="button" class="quick-session" :data-key="key(item)" :aria-current="key(item) === currentKey ? 'true' : undefined" :aria-busy="pendingKey === key(item)" :data-tooltip="`${titleState(item).text || '新会话'}${admin ? ' / ' + item.ownerUsername : ''}`" @pointerdown="press($event, item)" @click="emit('open', item, $event)" @contextmenu.prevent.stop="emit('context', $event, item)" @keydown.shift.f10.prevent.stop="emit('context', $event, item)">
+      <template v-for="(item, index) in listRows" :key="key(item)">
+        <div v-if="index === 0 || group(item) !== group(listRows[index - 1])" class="quick-group">{{ group(item) }}</div>
+        <button v-if="item.pendingDraft" type="button" class="quick-session" data-state="pending-draft" :data-key="key(item)" :aria-label="`新会话草稿：${pendingDraftText(item.pendingDraft)}`" :data-tooltip="pendingDraftText(item.pendingDraft)" @click="emit('new')">
+          <span class="quick-draft-mark" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M4 16h3.2l8.3-8.3a2 2 0 0 0-2.9-2.9L4.3 13.1z"/><path d="m11.5 5.9 2.6 2.6"/></svg></span>
+          <span class="quick-title" data-state="pending"><span>{{ pendingDraftText(item.pendingDraft) }}</span></span>
+        </button>
+        <button v-else type="button" class="quick-session" :data-key="key(item)" :aria-current="key(item) === currentKey ? 'true' : undefined" :aria-busy="pendingKey === key(item)" :data-tooltip="`${titleState(item).text || '新会话'}${admin ? ' / ' + item.ownerUsername : ''}`" @pointerdown="press($event, item)" @click="emit('open', item, $event)" @contextmenu.prevent.stop="emit('context', $event, item)" @keydown.shift.f10.prevent.stop="emit('context', $event, item)">
           <span v-if="flagOf(item)" class="quick-flag" :style="{ '--flag': flagColor(flagOf(item)) }" :aria-label="`标记：${flagName(flagOf(item))}`" role="img"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 17V3.5"/><path d="M5.5 4h9l-2.2 3.5 2.2 3.5h-9z"/></svg></span>
           <span class="quick-title" :data-state="titleState(item).kind"><span :class="{ 'quick-title-reveal': revealKey === key(item) }">{{ titleState(item).text }}</span></span>
           <span v-if="admin" class="quick-owner">{{ item.ownerUsername }}</span>
@@ -225,14 +292,29 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
           </span>
         </button>
       </template>
-      <div v-if="!loading && !visibleRows.length && !error" class="quick-empty">{{ query.trim() ? '没有匹配的会话' : '暂无会话' }}</div>
+      <div v-if="!loading && !listRows.length && !error" class="quick-empty">
+        <span>{{ query.trim() || flagFilter ? '没有匹配的会话' : '暂无会话' }}</span>
+        <button v-if="flagFilter && !query.trim()" type="button" class="quick-empty-action" @click="emit('filter', '')">显示全部</button>
+      </div>
       <div ref="sentinel" class="quick-load" role="status" aria-live="polite">
         <LoadingRing v-if="loading" aria-label="正在加载会话" />
         <button v-else-if="error" class="quick-retry" type="button" @click="more">{{ error }}</button>
-        <span v-else-if="finished && visibleRows.length > 10">已显示全部</span>
+        <span v-else-if="finished && listRows.length > 10">已显示全部</span>
       </div>
       <span class="quick-selection" :class="{ 'is-loading': slowOpen && pendingKey, 'is-instant': selection.instant, 'is-hidden': !selection.visible }" :style="{ transform: `translateY(${selection.top}px)`, height: `${selection.height}px` }" aria-hidden="true"></span>
     </div>
+    <Teleport to="body">
+      <div v-if="filterOpen" ref="filterMenu" class="session-context-menu quick-filter-menu" role="menu" aria-label="按旗帜筛选" :style="{ left: `${filterAt.left}px`, top: `${filterAt.top}px` }" @keydown="filterKeydown" @contextmenu.prevent>
+        <template v-for="option in FILTER_OPTIONS" :key="option.id || 'all'">
+          <button type="button" role="menuitemradio" class="session-menu-item quick-filter-option" :data-filter="option.id || 'all'" :aria-checked="flagFilter === option.id" :style="{ '--option-tint': optionTint(option.id) }" @click="chooseFilter(option.id)">
+            <ChromeIcon name="flag" :class="{ 'is-filled': option.id }" /><span>{{ option.name }}</span><ChromeIcon v-if="flagFilter === option.id" name="check" class="quick-filter-check" />
+          </button>
+          <hr v-if="option.id === FLAG_FILTER_ANY" class="session-menu-divider" />
+        </template>
+        <hr class="session-menu-divider" />
+        <button type="button" role="menuitem" class="session-menu-item quick-filter-manage" @click="openManager"><ChromeIcon name="list" /><span>会话管理</span></button>
+      </div>
+    </Teleport>
   </section>
 </template>
 
@@ -243,6 +325,18 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
 .quick-sessions .quick-action{display:grid;place-items:center;width:26px;height:28px;min-height:0;padding:0;border:0!important;background:none!important;color:inherit!important;box-shadow:none!important}
 .quick-action svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round}
 .quick-sessions .quick-action:hover,.quick-sessions .quick-action[aria-current="page"]{color:var(--chrome-accent)!important;background:var(--chrome-accent-soft)!important}
+/* Flag filter: on, the button keeps the accent wash and its flag takes the chosen color (accent for any flag). */
+.quick-action .chrome-icon{width:14px;height:14px;flex:0 0 14px}
+.quick-sessions .quick-action.is-active{color:var(--chrome-accent)!important;background:var(--chrome-accent-soft)!important}
+.quick-sessions .quick-action.is-active .chrome-icon{color:var(--filter-tint);fill:currentColor;fill-opacity:.85}
+.quick-filter-menu{min-width:148px}
+.quick-filter-menu .quick-filter-option .chrome-icon{width:14px;height:14px;flex:0 0 14px;color:var(--chrome-faint,var(--chrome-muted))}
+.quick-filter-menu .quick-filter-option .chrome-icon.is-filled{color:var(--option-tint);fill:currentColor;fill-opacity:.85}
+.quick-filter-menu .quick-filter-option>span{flex:1;min-width:0;text-align:left}
+.quick-filter-menu .quick-filter-option[aria-checked='true']{color:var(--chrome-accent)}
+.quick-filter-menu .quick-filter-option .quick-filter-check{width:13px;height:13px;flex-basis:13px;margin-right:-2px;color:var(--chrome-accent);fill:none}
+.quick-filter-menu .quick-filter-manage{color:var(--chrome-muted,var(--chrome-text))}
+.quick-filter-menu .quick-filter-manage .chrome-icon{width:14px;height:14px;flex:0 0 14px}
 .quick-search{position:relative;margin:0 6px 10px;height:33px;flex-shrink:0;transform-origin:left center;}
 .quick-search::after{content:'';position:absolute;left:0;right:0;bottom:0;height:1px;background:var(--chrome-accent);transform-origin:left center;}
 :root[data-theme] .quick-sessions .quick-search input{width:100%;min-width:0;height:33px;min-height:0;padding:0 3px!important;border:0!important;border-radius:0!important;background:transparent!important;color:var(--chrome-text)!important;outline:none!important;box-shadow:none!important;font-size:calc(12px * var(--appearance-ui-scale,1))!important;}
@@ -266,6 +360,10 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
 .quick-title[data-state='draft']>span{color:var(--chrome-faint,var(--muted))}
 .quick-title[data-state='draft']>span::after{content:'';display:inline-block;width:1px;height:12px;margin-left:2px;vertical-align:-2px;background:var(--chrome-accent);animation:quick-caret 1.1s steps(1) infinite}
 .quick-title[data-state='naming']>span{color:transparent;background:linear-gradient(90deg,var(--chrome-faint,var(--muted)) 0 35%,var(--chrome-accent) 50%,var(--chrome-faint,var(--muted)) 65% 100%);background-size:300% 100%;-webkit-background-clip:text;background-clip:text;animation:quick-shimmer 1.8s linear infinite}
+/* A new session's unsent draft waiting in the list: the draft look, without the live caret. */
+.quick-title[data-state='pending']>span{color:var(--chrome-faint,var(--muted))}
+.quick-draft-mark{display:grid;place-items:center;flex:0 0 12px;width:12px;height:12px;margin-right:-3px;color:var(--chrome-accent)}
+.quick-draft-mark svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
 .quick-title[data-state='time']>span{color:var(--chrome-faint,var(--muted));font-variant-numeric:tabular-nums}
 .quick-title-reveal{animation:quick-reveal .6s cubic-bezier(.3,.7,.3,1)}
 @keyframes quick-caret{50%{opacity:.2}}
@@ -295,7 +393,7 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
 .quick-session[aria-busy='true'] .quick-title{color:var(--chrome-muted,var(--muted))}
 
 .quick-sessions .quick-loading{width:12px!important;height:12px!important;flex:0 0 12px;color:var(--pink)!important}.quick-running{display:flex;align-items:center;justify-content:center;gap:3px;width:12px;height:12px;flex:0 0 12px}.quick-running i{width:1px;height:6px;background:var(--pink);animation:quick-pulse 1.5s ease-in-out infinite}.quick-running i+i{animation-delay:.4s}
-.quick-load{min-height:34px;display:flex;align-items:center;justify-content:center;font-size:calc(10px * var(--appearance-ui-scale, 1));color:var(--chrome-muted,var(--muted))}.quick-load .loading-ring{width:15px;height:15px}.quick-sessions .quick-retry{border:0!important;background:none!important;font-size:calc(11px * var(--appearance-ui-scale, 1));color:var(--pink)!important;padding:6px!important}.quick-empty{padding:18px 10px;font-size:calc(12px * var(--appearance-ui-scale, 1))}
+.quick-load{min-height:34px;display:flex;align-items:center;justify-content:center;font-size:calc(10px * var(--appearance-ui-scale, 1));color:var(--chrome-muted,var(--muted))}.quick-load .loading-ring{width:15px;height:15px}.quick-sessions .quick-retry{border:0!important;background:none!important;font-size:calc(11px * var(--appearance-ui-scale, 1));color:var(--pink)!important;padding:6px!important}.quick-empty{display:flex;align-items:baseline;gap:10px;padding:18px 10px;font-size:calc(12px * var(--appearance-ui-scale, 1))}.quick-sessions .quick-empty-action{min-height:0;padding:0!important;border:0!important;background:none!important;box-shadow:none!important;color:var(--chrome-accent)!important;font:inherit;cursor:pointer}.quick-sessions .quick-empty-action:hover{text-decoration:underline;text-underline-offset:3px}
 @keyframes quick-pulse{50%{opacity:.25;transform:scaleY(.5)}}
 @media(prefers-reduced-motion:reduce){.quick-running i,.quick-selection::after,.quick-title>span,.quick-title>span::after{animation:none!important}.quick-session,.quick-selection{transition:none}.quick-title[data-state='naming']>span{color:var(--chrome-faint,var(--muted));background:none}}
 </style>

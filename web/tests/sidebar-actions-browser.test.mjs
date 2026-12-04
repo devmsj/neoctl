@@ -47,7 +47,7 @@ for (const desktop of [false, true]) test(`sidebar footer reserves its own track
         })
         return { left: head.left, right: head.right, headingRight: head.left, buttons }
       })
-      assert.deepEqual(actions.buttons.map(b => b.label), ['搜索最近会话', '会话管理', '新建会话'])
+      assert.deepEqual(actions.buttons.map(b => b.label), ['搜索最近会话', '按旗帜筛选', '新建会话'])
       assert.ok(actions.buttons.every(b => !b.text && b.left >= actions.headingRight && b.right <= actions.right), JSON.stringify(actions))
       if (desktop) {
         const app = await page.locator('neo-window-chrome .app').boundingBox()

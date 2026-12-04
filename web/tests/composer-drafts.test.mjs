@@ -47,6 +47,71 @@ test('a fresh new session does not reuse a stale rename', () => {
   assert.equal(drafts.has(composerDraftKey('n1')), false)
 })
 
+test('leaving an unsent new session keeps its draft for the next new session, not for others', () => {
+  const changes = []
+  const drafts = createComposerDrafts({ changed: () => changes.push(drafts.peek(PENDING_NEW_SESSION)?.text ?? null) })
+  const N1 = composerDraftKey('n1'), N2 = composerDraftKey('n2')
+  drafts.adopt(A)
+  drafts.switchTo(PENDING_NEW_SESSION, draft('A text'))
+  drafts.adopt(N1) // the new session received its id
+  const uploadOwner = drafts.owner
+  assert.deepEqual(drafts.switchTo(B, draft('new text', [{ label: '[img#1]' }]), { fresh: true }), draft(''), 'an unrelated session shows nothing of it')
+  assert.equal(drafts.has(N1), false, 'not kept under the id nobody reopens')
+  assert.deepEqual(drafts.peek(PENDING_NEW_SESSION), draft('new text', [{ label: '[img#1]' }]))
+  assert.equal(changes.at(-1), 'new text', 'the list hears about the waiting draft')
+  assert.equal(drafts.appendAttachments(uploadOwner, [{ kind: 'file', name: 'late.txt' }]), true, 'a late upload follows the draft')
+  assert.deepEqual(drafts.switchTo(A, draft('B text')), draft('A text'))
+  // The + button: a new session comes up with the draft.
+  const restored = drafts.switchTo(PENDING_NEW_SESSION, draft('A again'))
+  assert.equal(restored.text, 'new text')
+  assert.deepEqual(restored.attachments.map(item => item.label), ['[img#1]', '[file#2]'])
+  assert.equal(changes.at(-1), null)
+  drafts.adopt(N2)
+  assert.equal(drafts.isLive(uploadOwner), true, 'in-flight work of the old new session lands in the live composer')
+  // Sent (no longer fresh): leaving keeps the draft under its id as usual.
+  assert.deepEqual(drafts.switchTo(B, draft('typed after sending')), draft('B text'))
+  assert.equal(drafts.peek(N2).text, 'typed after sending')
+  assert.equal(drafts.has(PENDING_NEW_SESSION), false)
+})
+
+test('an empty new session leaves a pending draft alone; + inside a new session carries the draft along', () => {
+  const drafts = createComposerDrafts()
+  drafts.adopt(composerDraftKey('n1'))
+  drafts.switchTo(A, draft('pending'), { fresh: true })
+  drafts.switchTo(composerDraftKey('opened-blank'), draft(''))
+  assert.deepEqual(drafts.switchTo(B, draft(''), { fresh: true }), draft(''))
+  assert.equal(drafts.peek(PENDING_NEW_SESSION).text, 'pending', 'an empty fresh composer does not erase it')
+  assert.equal(drafts.switchTo(PENDING_NEW_SESSION, draft('')).text, 'pending')
+  drafts.adopt(composerDraftKey('n3'))
+  assert.equal(drafts.switchTo(PENDING_NEW_SESSION, draft('pending more'), { fresh: true }).text, 'pending more')
+})
+
+test('opening an unsent new session by id takes the pending draft; a failed new session takes its draft back', () => {
+  const drafts = createComposerDrafts()
+  const N1 = composerDraftKey('n1')
+  drafts.adopt(N1)
+  drafts.switchTo(A, draft('pending'), { fresh: true })
+  assert.deepEqual(drafts.switchTo(B, draft('')), draft(''))
+  assert.deepEqual(drafts.switchTo(N1, draft(''), { toFresh: true }), draft('pending'))
+  assert.equal(drafts.has(PENDING_NEW_SESSION), false)
+  // + from the fresh session, creation fails: the session adopts the draft again (the caller keeps the composer).
+  assert.deepEqual(drafts.switchTo(PENDING_NEW_SESSION, draft('pending'), { fresh: true }), draft('pending'))
+  drafts.adopt(N1)
+  assert.equal(drafts.owner, N1)
+  assert.equal(drafts.isLive(N1), true, 'no alias loop between the session and the pending key')
+  assert.equal(drafts.isLive(PENDING_NEW_SESSION), true)
+})
+
+test('a handed-over pending draft stays pending in the receiving view', () => {
+  const drafts = createComposerDrafts()
+  drafts.adopt(A)
+  drafts.switchTo(PENDING_NEW_SESSION, draft(''))
+  drafts.adopt(composerDraftKey('n'))
+  assert.equal(drafts.put(PENDING_NEW_SESSION, draft('from a closed panel')), true)
+  assert.equal(drafts.peek(PENDING_NEW_SESSION).text, 'from a closed panel', 'not resolved into the session created here')
+  assert.equal(drafts.switchTo(PENDING_NEW_SESSION, draft('')).text, 'from a closed panel')
+})
+
 test('failed sends restore into their own session without overwriting newer text', () => {
   const drafts = createComposerDrafts()
   drafts.adopt(A)

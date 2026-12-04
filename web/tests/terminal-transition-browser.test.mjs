@@ -306,7 +306,8 @@ for (const navigation of ['new-session', 'session-switch']) {
     if (navigation === 'new-session') {
       await keyboardActivate(f.page, f.page.locator('.sidebar').getByRole('button',{name:'新建会话',exact:true}))
     } else {
-      await keyboardActivate(f.page, f.page.getByRole('button', { name: '会话管理', exact: true }).first())
+      await keyboardActivate(f.page, f.page.locator('.quick-actions').getByRole('button', { name: '按旗帜筛选', exact: true }))
+      await keyboardActivate(f.page, f.page.getByRole('menu', { name: '按旗帜筛选' }).getByRole('menuitem', { name: '会话管理', exact: true }))
       const row = f.page.locator('.session-card').filter({ hasText: 'Session B' })
       // Use the visible session card's actual Open button, never mutate sessionStorage or Vue state.
       await keyboardActivate(f.page, row.getByRole('button', { name: '打开', exact: true }))

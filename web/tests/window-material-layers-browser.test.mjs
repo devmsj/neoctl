@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { openSessionManager } from './session-manager-entry.mjs'
 import assert from 'node:assert/strict'
 import {createObservabilityBrowser,observabilitySnapshot} from './observability-browser-fixture.mjs'
 import {openGlobalSettings} from './settings-navigation.mjs'
@@ -44,7 +45,7 @@ test('glass elevations follow master transparency across controls, previews, pop
  await p.waitForFunction(()=>{const css=getComputedStyle(document.querySelector('.settings-page textarea')).backgroundColor;const match=css.match(/\/\s*([\d.]+)\)/);return match && Math.abs(Number(match[1])-.7024)<.002})
  near(alpha((await css('.settings-page textarea')).bg),.7024,'prompt textarea')
  await p.getByRole('button',{name:'关闭全局配置',exact:true}).click()
- await p.getByRole('button',{name:'会话管理',exact:true}).first().click()
+ await openSessionManager(p)
  near(alpha((await css('.sessions-page input')).bg),.7024,'session search')
  await p.setViewportSize({width:700,height:750})
  near(alpha((await css('.topbar')).bg),0,'narrow navigation rail has no extra backing')

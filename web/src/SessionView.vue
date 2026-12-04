@@ -27,7 +27,8 @@ import { createDemoTrigger } from './demo-trigger.js'
 import { isDesktop, resourceActionTitle, openResource, openExternalLink } from './local-resources.mjs'
 import { imageFileType } from './attachment-input.mjs'
 import { connectDesktopFileDrops } from './desktop-file-drop.mjs'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { cleanSessionTitle } from './session-title.mjs'
 import { marked } from './markdown.mjs'
 import { renderMath } from './math-markdown.mjs'
 import TerminalOutputReader from './TerminalOutputReader.vue'
@@ -169,12 +170,23 @@ const state = reactive(createSessionState(runtimeLines.lines))
 
 const input = ref('')
 // Unsent text/attachments follow their session; swapped only on user-initiated session switches.
-const composerDrafts = createComposerDrafts()
+// A new session nothing was sent in is not listed and never reopened by id: its draft waits as the pending
+// new session's (shown in the session list) and comes back with the next new session.
+const pendingNewDraft = shallowRef(null)
+const composerDrafts = createComposerDrafts({ changed: () => {
+  const draft = composerDrafts.peek(PENDING_NEW_SESSION)
+  pendingNewDraft.value = draft && { ...draft, at: pendingNewDraft.value?.at || Date.now() }
+} })
 function currentComposerDraftKey() {
   return composerDraftKey(state.session?.sessionId, adminViewing.value ? authState.adminOwnerUsername : '')
 }
-function switchComposerDraft(key) {
-  const next = composerDrafts.switchTo(key, { text: input.value, attachments: state.attachments })
+/** The shown session was created here and has nothing persisted yet (no transcript, title or request). */
+function sessionFresh() {
+  const session = state.session
+  return Boolean(session?.sessionId) && !adminViewing.value && !state.observing && !session.updatedAt && !cleanSessionTitle(session.title) && !firstUserText.value
+}
+function switchComposerDraft(key, { toFresh = false } = {}) {
+  const next = composerDrafts.switchTo(key, { text: input.value, attachments: state.attachments }, { fresh: sessionFresh(), toFresh })
   if (!next) return
   input.value = next.text
   state.attachments = next.attachments
@@ -1742,7 +1754,8 @@ async function resumeSession(sessionOrId, { quick = false } = {}) {
       sessionStorage.setItem(ADMIN_OWNER_STORAGE_KEY, owner)
     }
     sessionClient.bindSession(sessionId)
-    switchComposerDraft(key)
+    const opened = snapshot.session
+    switchComposerDraft(key, { toFresh: !owner && !opened.updatedAt && !cleanSessionTitle(opened.title) && !(snapshot.lines || []).some(line => line.kind === 'user') })
     applySync(snapshot)
     host.showChat()
     connectEvents()
@@ -1764,7 +1777,7 @@ async function newSession() {
   if (adminViewing.value) return
   sessionOpenVersion++; sessionOpenController?.abort(); quickPendingKey.value = ''
   resetSessionSettingsUi()
-  const previousDraftKey = composerDrafts.owner
+  const previousDraftKey = composerDrafts.owner, previousFresh = sessionFresh()
   switchComposerDraft(PENDING_NEW_SESSION)
   disconnectRuntimeEvents()
   const previousBinding = sessionClient.startNewScope()
@@ -1778,7 +1791,11 @@ async function newSession() {
     connectEvents()
   } else {
     const restored = await restoreRuntimeBinding(previousBinding)
-    if (restored && previousDraftKey !== null) switchComposerDraft(previousDraftKey)
+    // A fresh session's draft came along into the new one: it simply belongs to that session again.
+    if (restored && previousDraftKey !== null) {
+      if (previousFresh) composerDrafts.adopt(previousDraftKey)
+      else switchComposerDraft(previousDraftKey)
+    }
     notify(restored ? '新建会话失败，已恢复原会话' : '新建会话失败，运行时连接已断开')
   }
   state.sessionResumeLoading = false
@@ -1814,12 +1831,14 @@ async function openReplacementSession(sessionId) {
 function takeDrafts() {
   const live = composerDrafts.owner
   const entries = composerDrafts.entries()
-  if (live !== null && (input.value || state.attachments.length)) entries.push([live, { text: input.value, attachments: [...state.attachments] }])
+  if (live !== null && (input.value || state.attachments.length)) entries.push([sessionFresh() ? PENDING_NEW_SESSION : live, { text: input.value, attachments: [...state.attachments] }])
   return entries
 }
 function receiveDrafts(entries) {
   for (const [key, draft] of entries || []) {
     if (!(draft?.text || draft?.attachments?.length)) continue
+    // The pending new session's draft stays one (put never resolves it into a session created here).
+    if (key === PENDING_NEW_SESSION && composerDrafts.owner !== PENDING_NEW_SESSION) { composerDrafts.put(key, draft); continue }
     if (!composerDrafts.isLive(key)) { composerDrafts.put(key, draft); continue }
     input.value = draft.text
     state.attachments = [...draft.attachments]
@@ -4095,8 +4114,13 @@ const firstUserText = computed(() => {
   for (const line of state.lines) if (line.kind === 'user') return lineText(line).replace(/\s+/g, ' ').trim()
   return ''
 })
+/** The pending new session's draft, for its row in the session list: { text, attachments } or null. */
+const pendingDraft = computed(() => {
+  const draft = pendingNewDraft.value
+  return draft ? { text: draft.text.replace(/\s+/g, ' ').trim().slice(0, 120), attachments: draft.attachments.length, at: draft.at } : null
+})
 const api = {
-  state, runtimeUrl, composerRunning, quickPendingKey, rightPanelTasks, openRightPanelTask, draftText, firstUserText,
+  state, runtimeUrl, composerRunning, quickPendingKey, rightPanelTasks, openRightPanelTask, draftText, firstUserText, pendingDraft,
   fetchState, fetchRuntimeContext, fetchSessionTools, resumeSession, newSession, sessionDeleted, takeDrafts, receiveDrafts,
   disconnect: disconnectRuntimeEvents, reconnect: connectEvents, remeasure,
   handleGlobalKeydown, handleDocumentImageClick, handleDocumentResourceClick,

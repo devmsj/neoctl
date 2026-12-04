@@ -34,6 +34,7 @@ import { useSideColumns } from './use-side-columns.mjs'
 import { applyTheme, resolveInitialTheme } from './theme.mjs'
 import { cleanSessionTitle } from './session-title.mjs'
 import { isSessionFlag } from './session-flags.mjs'
+import { loadFlagFilter, normalizeFlagFilter, saveFlagFilter } from './session-flag-filter.mjs'
 import { createSessionFlagSync } from './session-flag-sync.mjs'
 import { SESSION_BATCH_RANGES, localDateValue, sessionBatchBefore, sessionBatchConfirmation, sessionBatchNothingMessage, sessionBatchResultMessage } from './session-batch.mjs'
 
@@ -137,10 +138,18 @@ const quickCurrentSession = computed((previous) => {
   }
   return previous && QUICK_SESSION_FIELDS.every(field => previous[field] === next[field]) ? previous : next
 })
-async function loadQuickPage({ page, pageSize, q, signal }) {
+// The quick list can show only flagged sessions; the choice is kept per user (flags are the user's own).
+const quickFlagFilter = ref(loadFlagFilter())
+const activeQuickFlagFilter = computed(() => adminViewing.value ? '' : quickFlagFilter.value)
+function setQuickFlagFilter(filter) {
+  quickFlagFilter.value = normalizeFlagFilter(filter)
+  saveFlagFilter(quickFlagFilter.value)
+}
+async function loadQuickPage({ page, pageSize, q, flag, signal }) {
   const url = new URL(adminViewing.value ? '/api/admin/sessions' : runtimeUrl('/api/sessions'), location.href)
   url.searchParams.set('page', String(page)); url.searchParams.set('pageSize', String(pageSize))
   if (q) url.searchParams.set('q', q)
+  if (flag && !adminViewing.value) url.searchParams.set('flag', flag)
   const response = await appFetch(url.pathname + url.search, { signal })
   const body = await response.json()
   if (!response.ok || body.error) throw requestError(body, response.status)
@@ -220,7 +229,12 @@ watch(() => state.activePanel, () => closeDrawer())
 const sessionFlags = reactive({})
 const flagSync = createSessionFlagSync({
   flags: sessionFlags,
-  write: (sessionId, flag) => postJson('/api/sessions/flag', { sessionId, flag }),
+  // Under a filter, a session flagged elsewhere (a split panel) may now belong to the list: refresh it.
+  write: async (sessionId, flag) => {
+    const result = await postJson('/api/sessions/flag', { sessionId, flag })
+    if (activeQuickFlagFilter.value) quickListRevision.value++
+    return result
+  },
   onError: error => notifyActionError(error, '标记失败'),
 })
 const currentFlag = session => flagSync.current(session.sessionId, isSessionFlag(session.flag) ? session.flag : null)
@@ -1137,7 +1151,7 @@ provide(SESSION_HOST, createSessionHost({
         </button>
       </nav>
 
-      <SessionQuickList ref="quickList" :load-page="loadQuickPage" :current="quickCurrentSession" :running-ids="quickRunningIds" :pending-key="quickPendingKey" :revision="quickListRevision" :hold="!!sessionContextTarget" :admin="adminViewing" :managing="state.activePanel === 'sessions'" :panel-numbers="panelNumbers" :flags="sessionFlags" :actions="!adminViewing" :splittable="!mobileViewport" @new="newSessionFromList" @manage="toggleSessionManager" @open="openQuickSession" @context="openSessionContext" @split="openSessionBeside" @flag="openFlagMenu" @press="pressSessionRow" />
+      <SessionQuickList ref="quickList" :load-page="loadQuickPage" :current="quickCurrentSession" :running-ids="quickRunningIds" :pending-key="quickPendingKey" :revision="quickListRevision" :hold="!!sessionContextTarget" :admin="adminViewing" :flag-filter="activeQuickFlagFilter" :panel-numbers="panelNumbers" :flags="sessionFlags" :pending-draft="adminViewing ? null : mainView?.pendingDraft || null" :actions="!adminViewing" :splittable="!mobileViewport" @new="newSessionFromList" @manage="toggleSessionManager" @filter="setQuickFlagFilter" @open="openQuickSession" @context="openSessionContext" @split="openSessionBeside" @flag="openFlagMenu" @press="pressSessionRow" />
 
       <div class="sidebar-footer">
         <SidebarActions :mode="appearance.state.config.mode" :can-create="!adminViewing" @theme="cycleTheme" @settings="openLogin()" @navigate="openMobilePanel" @create="createMobileSession" @controls="toggleControls" />
