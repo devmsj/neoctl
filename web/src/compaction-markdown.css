@@ -28,6 +28,10 @@
 :root[data-theme] .compaction-markdown.markdown :is(h4, h5, h6) { font-size: var(--md-h4-size); }
 :root[data-theme] .compaction-markdown.markdown p { margin: 0 0 .5em; color: inherit; font-size: inherit; line-height: inherit; white-space: normal; }
 :root[data-theme] .compaction-markdown.markdown :is(ul, ol) { margin: .3em 0 .5em; padding-left: 1.45em; }
+/* The dialog nests the summary inside its own list; markers restart at the summary's top level. */
+:root[data-theme] .compaction-markdown.markdown ul { list-style-type: disc; }
+:root[data-theme] .compaction-markdown.markdown :is(ul, ol) ul { list-style-type: circle; }
+:root[data-theme] .compaction-markdown.markdown ol { list-style-type: decimal; }
 :root[data-theme] .compaction-markdown.markdown li { margin: .12em 0; padding-left: .1em; }
 :root[data-theme] .compaction-markdown.markdown li > :is(ul, ol) { margin: .12em 0; }
 :root[data-theme] .compaction-markdown.markdown li > p { margin-bottom: .2em; }

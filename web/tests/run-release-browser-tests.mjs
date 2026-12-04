@@ -54,6 +54,7 @@ const files = [
   'scrollbar-theme-browser.test.mjs',
   'session-context-menu-browser.test.mjs',
   'compaction-stream-browser.test.mjs',
+  'compaction-markdown-browser.test.mjs',
   'context-chrome-browser.test.mjs',
   'workspace-layout-browser.test.mjs',
   'workspace-pages-browser.test.mjs',

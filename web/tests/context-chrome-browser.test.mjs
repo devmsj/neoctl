@@ -41,10 +41,12 @@ for (const isolation of [false, true]) test(`context chrome: icons, compaction d
       await modal.waitFor()
       assert.equal(await modal.getByRole('button', { name: '关闭', exact: true }).evaluate(el => el === document.activeElement), true)
       assert.ok(await modal.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
-      assert.equal(await modal.locator('pre').evaluate(el => getComputedStyle(el).boxShadow), 'none')
+      // The checkpoint summary is rendered Markdown in a focusable, scrollable panel.
+      assert.equal(await modal.locator('.compaction-checkpoint.compaction-markdown p').count() > 0, true)
+      assert.equal(await modal.locator('.compaction-checkpoint').evaluate(el => getComputedStyle(el).boxShadow), 'none')
       await page.screenshot({ path: join(tmpdir(), `neo-compaction-${isolation}-${theme}-${width}.png`) })
       await page.keyboard.press('Shift+Tab')
-      assert.equal(await modal.locator('pre').evaluate(el => el === document.activeElement), true)
+      assert.equal(await modal.locator('.compaction-checkpoint').evaluate(el => el === document.activeElement), true)
       await page.keyboard.press('Escape')
       assert.equal(await compact.evaluate(el => el === document.activeElement), true)
     }
