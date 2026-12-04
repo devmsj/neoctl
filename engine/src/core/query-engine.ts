@@ -32,6 +32,7 @@ import { finalizeAgentTool } from "./run-agent.js";
 import type { TerminalReason } from "./state.js";
 import { SessionStore, resolveSessionRoot, type SessionDisplayEntry, type SessionStoreSnapshot, type SessionSummary, type SessionTitleKind } from "../session/session-store.js";
 import { readSessionFlags, setSessionFlag, type SessionFlag } from "../session/session-flags.js";
+import { cleanSessionTitle } from "../session/session-title.js";
 import type { SessionPromptExportSnapshot } from "../session/session-export.js";
 import { buildPromptCacheDiagnosticsAsync } from "./prompt-cache-telemetry.js";
 import { computeStaticTokensAsync } from "./context-metrics.js";
@@ -1253,12 +1254,7 @@ function titleWorkComplete(store: SessionStore): boolean {
 }
 
 function normalizeGeneratedTitle(title: string): string | undefined {
-  const normalized = title
-    .replace(/[\r\n]+/g, " ")
-    .replace(/^\s*["'“”‘’`]+|["'“”‘’`]+\s*$/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  return normalized ? normalized.slice(0, 120) : undefined;
+  return cleanSessionTitle(title);
 }
 
 function resolveSessionTitleDelayMs(): number {

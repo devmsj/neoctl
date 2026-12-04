@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { recordUserArchiveAppend } from "./user-message-archive.js";
 import { transcriptLines, reverseTranscriptLines, reverseTranscriptLinesAsync, readResumeCache, writeResumeCache, writeResumeCacheText, transcriptStamp, type TranscriptLine } from "./transcript-reader.js";
 import { readTranscriptSummary, forgetTranscriptSummary } from "./session-summary.js";
+import { cleanSessionTitle } from "./session-title.js";
 import { isExecutionState, type ExecutionState } from "../core/execution-state.js";
 import { isTimingRecord, restoredTiming, type TimingRecord } from "../core/query-timing.js";
 import fsp from "node:fs/promises";
@@ -1207,9 +1208,9 @@ function shouldPersistMessage(message: Message): boolean {
   return true;
 }
 
+// Stored titles written before cleaning existed are cleaned as they load.
 function normalizeTitle(title: string | undefined): string | undefined {
-  const normalized = title?.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
-  return normalized ? normalized.slice(0, 120) : undefined;
+  return cleanSessionTitle(title);
 }
 
 export function normalizeRequestedSessionId(sessionId: string | undefined): string | undefined {

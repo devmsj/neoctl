@@ -2,6 +2,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import type { Stats } from "node:fs";
+import { cleanSessionTitle } from "./session-title.js";
 
 /** List-only facts. Never retain message bodies, image data or restored runtime state. */
 export interface TranscriptSummary {
@@ -138,6 +139,8 @@ function indexFor(root: string): Promise<Map<string, IndexEntry>> {
           try { agentId = (JSON.parse(key) as unknown[])[1]; } catch { continue; }
           if (agentId !== null && typeof agentId !== "string") continue;
           knownAgents.add(agentId);
+          // Summaries saved before titles were cleaned list cleanly without a rescan.
+          for (const summary of [value.state, value.summary]) if (summary?.title !== undefined) summary.title = cleanSessionTitle(summary.title);
           map.set(key, value);
         }
         loadedIndexes.set(root, map);
@@ -221,7 +224,7 @@ function applySummaryLine(summary: TranscriptSummary, text: string, lineNumber: 
         if (Array.isArray(entry.replacements)) summary.contentReplacements += entry.replacements.length;
         break;
       case "title": {
-        const title = typeof entry.title === "string" ? entry.title.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) : "";
+        const title = typeof entry.title === "string" ? cleanSessionTitle(entry.title) : undefined;
         if (title) summary.title = title;
         break;
       }
