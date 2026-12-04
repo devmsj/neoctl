@@ -4474,8 +4474,8 @@ defineExpose(api)
                   :data-tooltip="composerContextHint" :aria-label="state.observing ? composerContextHint : `${composerContextHint}，调整上下文窗口`"
                   :data-context-share="composerContextValue" :tabindex="state.observing ? -1 : undefined" @click="!state.observing && openContextWindowModal()"
                 ><svg class="context-ring-meter" viewBox="0 0 20 20" aria-hidden="true"><circle class="context-ring-track" cx="10" cy="10" r="7" pathLength="100" /><circle class="context-ring-fill" cx="10" cy="10" r="7" pathLength="100" :stroke-dasharray="`${composerContextShare} 100`" /></svg></button>
-                <span class="metric-chip numeric token-chip token-input" role="img" :data-tooltip="composerInputHint" :aria-label="composerInputHint"><svg class="token-chip-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V5m-4.5 4.5L10 5l4.5 4.5" /></svg><strong>{{ composerInputTokens }}</strong></span>
-                <span class="metric-chip numeric token-chip token-output" role="img" :data-tooltip="composerOutputHint" :aria-label="composerOutputHint"><svg class="token-chip-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v11m-4.5-4.5L10 15l4.5-4.5" /></svg><strong>{{ composerOutputTokens }}</strong></span>
+                <span class="metric-chip numeric token-chip token-input" role="img" :data-tooltip="composerInputHint" :aria-label="composerInputHint"><svg class="token-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V5m-4.5 4.5L10 5l4.5 4.5" /></svg><strong>{{ composerInputTokens }}</strong></span>
+                <span class="metric-chip numeric token-chip token-output" role="img" :data-tooltip="composerOutputHint" :aria-label="composerOutputHint"><svg class="token-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v11m-4.5-4.5L10 15l4.5-4.5" /></svg><strong>{{ composerOutputTokens }}</strong></span>
                 </div>
               </div>
               <div v-show="!state.observing" class="composer-actions">
