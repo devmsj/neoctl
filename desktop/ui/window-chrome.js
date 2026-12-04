@@ -37,8 +37,7 @@
       button:hover, button[aria-expanded=true] { background:var(--chrome-hover, #8882); color:var(--chrome-text, var(--ink, #333)); }
       button:focus-visible { outline:1px solid var(--chrome-accent, #bb8ea6); outline-offset:2px; }
       button:disabled { opacity:.45; cursor:wait; }
-      .drag { position:absolute; top:0; left:clamp(168px, calc(28vw - 64px), 280px); right:var(--controls-width, 116px); height:34px; pointer-events:auto; user-select:none; }
-      :host-context([data-controls-left=false]) .drag { left:42px; }
+      .drag { position:absolute; top:0; left:var(--neo-navigation-width, clamp(168px, calc(28vw - 64px), 280px)); right:var(--controls-width, 116px); height:34px; pointer-events:auto; user-select:none; }
       .controls { position:absolute; top:4px; right:6px; display:flex; align-items:center; gap:3px; }
       .controls button { width:32px; height:28px; }
       .controls .accent-control { color:var(--appearance-accent, var(--chrome-accent, #8c456e)); }
@@ -56,6 +55,10 @@
       .menu button:last-child { margin-top:4px; color:var(--chrome-danger, #b66d7b); }
       .error { position:absolute; left:52px; bottom:14px; max-width:min(420px, calc(100vw - 72px)); padding:7px 10px; border:1px solid var(--chrome-line, #8884); border-radius:5px; background:var(--chrome-surface, var(--surface, #fff)); color:var(--chrome-danger, #b66d7b); pointer-events:auto; line-height:1.6; }
       @media(max-width:820px) { .app { bottom:auto; top:4px; left:8px; width:28px; height:28px; } .drag { left:42px; } .menu { top:38px; bottom:auto; left:8px; } }
+      /* A folded or hidden session list leaves no footer to hold the app button: it moves to the title bar. */
+      :host-context([data-controls-left=false]) .app, :host-context([data-navigation-collapsed]) .app { bottom:auto; top:4px; left:8px; width:28px; height:28px; }
+      :host-context([data-controls-left=false]) .menu, :host-context([data-navigation-collapsed]) .menu { top:38px; bottom:auto; left:8px; }
+      :host-context([data-controls-left=false]) .drag, :host-context([data-navigation-collapsed]) .drag { left:42px; }
       @media(prefers-reduced-motion:reduce) { button { transition:none; } }
     </style>
     <div class="drag" aria-hidden="true"></div>

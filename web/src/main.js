@@ -17,6 +17,7 @@ createApp(App).mount('#app')
 
 import './workspace-pages.css'
 import './workspace-layout.css'
+import './side-columns.css'
 import './page-modal.css'
 import './attachments.css'
 import './select-chrome.css'

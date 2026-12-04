@@ -1,0 +1,61 @@
+/* Wide screens: the session list and the information column resize from their inner edge. Dragged too
+   narrow they fold into a rail a few millimetres wide; the rail opens them again. Rules: side-columns.mjs. */
+@media (min-width: 821px) {
+  :root .shell { --column-space: clamp(10px, 1.1vw, 16px); }
+  /* Only a fold, an opening or a reset glides; a drag or a resizing window follows at once. */
+  :root .shell.columns-settling, :root .shell.columns-settling .chat-grid { transition: grid-template-columns .2s cubic-bezier(.2, .7, .2, 1); }
+  :root .chat-grid { position: relative; }
+
+  /* The handle: an invisible strip over the edge; a short accent line shows on hover, focus and drag,
+     the same mark as the split view's gutter. */
+  .column-resize { position: absolute; z-index: 30; top: 0; bottom: 0; width: 10px; cursor: col-resize; touch-action: none; outline: none; }
+  .sidebar > .column-resize-navigation { top: var(--neo-window-inset, 0px); right: -5px; }
+  .chat-grid > .column-resize-information {
+    top: var(--column-space); bottom: var(--column-space);
+    right: calc(var(--column-space) * 1.5 + var(--information-width) - 5px);
+  }
+  .column-resize::after {
+    content: ''; position: absolute; left: 4px; top: 50%; width: 2px; height: 32px; border-radius: 1px;
+    background: var(--chrome-accent); opacity: 0; transform: translateY(-50%);
+    transition: opacity .15s ease, height .15s ease;
+  }
+  .column-resize:is(:hover, :focus-visible)::after,
+  .shell.columns-resizing .column-resize::after { opacity: 1; height: 56px; }
+
+  /* Folded: the column keeps its surface, its content steps aside for the rail. */
+  :root[data-theme] .shell.navigation-collapsed > .sidebar > :not(.column-rail) { display: none !important; }
+  :root[data-theme] .shell.information-collapsed .chat-grid > .right-panel { display: none !important; }
+  /* The version mark sits over the information column; with the column folded it would cover the chat. */
+  :root:has(.shell.information-collapsed) .core-version:not(.mobile-core-version) { display: none; }
+
+  :root[data-theme] .shell .column-rail {
+    position: absolute; z-index: 5; display: grid; place-items: center; min-width: 0; min-height: 0; padding: 0;
+    border: 0 !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important;
+    color: var(--chrome-faint) !important; cursor: pointer; transform: none !important; touch-action: none;
+  }
+  :root[data-theme] .shell .sidebar > .column-rail { inset: var(--neo-window-inset, 0px) 0 0 0; width: 100%; }
+  :root[data-theme] .shell .chat-grid > .column-rail-information {
+    top: var(--column-space); bottom: var(--column-space); right: var(--column-space); width: var(--information-width);
+    border: var(--appearance-border-width, 1px) solid var(--chrome-line-soft) !important;
+    border-radius: var(--appearance-radius, 5px) !important; background: var(--chrome-panel) !important;
+  }
+  /* At rest a short grip; on hover and focus the direction it opens to. */
+  .column-rail::before {
+    content: ''; position: absolute; left: 50%; top: 50%; width: 2px; height: 28px; margin-left: -1px; border-radius: 1px;
+    background: var(--chrome-line); transform: translateY(-50%); transition: opacity .15s ease;
+  }
+  :root[data-theme] .shell .column-rail .chrome-icon { width: 11px; height: 11px; flex-basis: 11px; opacity: 0; transition: opacity .15s ease; }
+  :root[data-theme] .shell .column-rail:is(:hover, :focus-visible):not(:disabled) { color: var(--chrome-accent) !important; background: var(--chrome-hover) !important; }
+  :root[data-theme] .shell .column-rail:is(:hover, :focus-visible)::before { opacity: 0; }
+  :root[data-theme] .shell .column-rail:is(:hover, :focus-visible) .chrome-icon { opacity: 1; }
+  :root[data-theme] .shell .column-rail:focus-visible { outline: 1px solid var(--chrome-accent) !important; outline-offset: -2px; }
+
+  /* Dragging: the whole window shows the resize cursor and nothing selects or swallows the pointer. */
+  .shell.columns-resizing, .shell.columns-resizing * { cursor: col-resize !important; user-select: none !important; }
+  .shell.columns-resizing iframe { pointer-events: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root .shell.columns-settling, :root .shell.columns-settling .chat-grid { transition: none !important; }
+  .column-resize::after, .column-rail::before, .column-rail .chrome-icon { transition: none !important; }
+}
