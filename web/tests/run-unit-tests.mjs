@@ -60,6 +60,7 @@ const files = [
   'split-layout.test.mjs',
   'side-columns.test.mjs',
   'session-flag-sync.test.mjs',
+  'session-batch.test.mjs',
   'server-startup.test.mjs',
   'proxy-failure.test.mjs',
   'tool-settings.test.mjs',

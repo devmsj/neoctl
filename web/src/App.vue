@@ -34,6 +34,7 @@ import { applyTheme, resolveInitialTheme } from './theme.mjs'
 import { cleanSessionTitle } from './session-title.mjs'
 import { isSessionFlag } from './session-flags.mjs'
 import { createSessionFlagSync } from './session-flag-sync.mjs'
+import { SESSION_BATCH_RANGES, localDateValue, sessionBatchBefore, sessionBatchConfirmation, sessionBatchNothingMessage, sessionBatchResultMessage } from './session-batch.mjs'
 
 // The chat area holds one session view, or several side by side. The page follows the focused one: its
 // state is read through sessionState (a default state until it mounts); its operations are called once mounted.
@@ -655,6 +656,9 @@ async function loadSessionPage(page = 1) {
     url.searchParams.set('page', String(page))
     url.searchParams.set('pageSize', String(SESSION_PAGE_SIZE))
     if (sessionSearch.value.trim()) url.searchParams.set('q', sessionSearch.value.trim())
+    // Choosing by time lists exactly the sessions a range deletion would match.
+    const before = sessionBatchListBefore()
+    if (before !== undefined) url.searchParams.set('before', new Date(before).toISOString())
     const res = await appFetch(url.pathname + url.search, { signal: controller.signal })
     const body = await res.json().catch(() => ({}))
     if (version !== sessionListRequest) return
@@ -829,6 +833,94 @@ async function deleteSession(sessionOrId) {
     if (state.activePanel === 'sessions') void loadSessionPage(sessionPage.value)
   } finally { sessionDeleting.value = false }
 }
+
+// Batch deletion: pick sessions on the list pages, or every session last updated before a time. Running sessions and
+// sessions open in this window (or in a connected view elsewhere) are skipped by the server; the first request counts.
+const sessionBatch = reactive({ active: false, mode: 'page', selected: [], range: '30', date: '', anchor: Date.now(), busy: false })
+const sessionBatchToday = computed(() => localDateValue(new Date(sessionBatch.anchor)))
+function sessionBatchListBefore() {
+  if (!sessionBatch.active || sessionBatch.mode !== 'time' || adminViewing.value) return undefined
+  return sessionBatchBefore(sessionBatch.range, sessionBatch.date, sessionBatch.anchor)
+}
+function openSessionIds() {
+  return [...new Set([sessionState.session?.sessionId, ...(workspace.value?.layout?.panels || []).map(panel => panel.sessionId)].filter(Boolean))]
+}
+function sessionBatchBlock(session) {
+  if (isRunningSession(session.sessionId)) return '运行中的会话不可删除'
+  if (openSessionIds().includes(session.sessionId)) return '已打开的会话不可删除'
+  return ''
+}
+const selectablePageSessions = computed(() => state.sessions.filter(session => !sessionBatchBlock(session)))
+const pageSelection = computed(() => {
+  const selected = selectablePageSessions.value.filter(session => sessionBatch.selected.includes(session.sessionId)).length
+  return { all: selected > 0 && selected === selectablePageSessions.value.length, some: selected > 0 && selected < selectablePageSessions.value.length }
+})
+const sessionBatchReady = computed(() => !sessionBatch.busy && !sessionDeleting.value && (sessionBatch.mode === 'page'
+  ? sessionBatch.selected.length > 0
+  : sessionBatchListBefore() > 0 && !state.sessionsLoading && sessionTotal.value > 0))
+function toggleSessionBatch() {
+  if (adminViewing.value) return
+  Object.assign(sessionBatch, { active: !sessionBatch.active, mode: 'page', selected: [], anchor: Date.now() })
+}
+function setSessionBatchMode(mode) {
+  if (sessionBatch.mode === mode) return
+  Object.assign(sessionBatch, { mode, anchor: Date.now() })
+}
+function setSessionBatchRange(range) {
+  Object.assign(sessionBatch, { range, anchor: Date.now() })
+}
+function setSessionBatchDate(value) {
+  Object.assign(sessionBatch, { date: value, range: value ? 'date' : sessionBatch.range === 'date' ? '30' : sessionBatch.range, anchor: Date.now() })
+}
+function toggleSessionSelection(session) {
+  const id = session.sessionId
+  sessionBatch.selected = sessionBatch.selected.includes(id) ? sessionBatch.selected.filter(item => item !== id) : [...sessionBatch.selected, id]
+}
+function togglePageSelection() {
+  const ids = selectablePageSessions.value.map(session => session.sessionId)
+  sessionBatch.selected = pageSelection.value.all
+    ? sessionBatch.selected.filter(id => !ids.includes(id))
+    : [...new Set([...sessionBatch.selected, ...ids])]
+}
+// The time list follows the range; the page selection survives paging and searching.
+watch(sessionBatchListBefore, () => {
+  if (state.activePanel === 'sessions') void loadSessionPage(1)
+})
+watch(adminViewing, viewing => { if (viewing) Object.assign(sessionBatch, { active: false, selected: [] }) })
+watch(() => state.activePanel, panel => { if (panel !== 'sessions') Object.assign(sessionBatch, { active: false, selected: [] }) })
+async function deleteSessionBatch() {
+  if (!sessionBatchReady.value || adminViewing.value) return
+  const request = sessionBatch.mode === 'page'
+    ? { sessionIds: [...sessionBatch.selected] }
+    : { before: new Date(sessionBatchListBefore()).toISOString(), ...(sessionSearch.value.trim() ? { q: sessionSearch.value.trim() } : {}) }
+  sessionBatch.busy = true
+  try {
+    const preview = await postJson('/api/sessions/delete-batch', { ...request, protectSessionIds: openSessionIds(), dryRun: true })
+    if (!preview.deletable) { notify(sessionBatchNothingMessage(preview)); return }
+    sessionBatch.busy = false
+    if (!await requestConfirmation(sessionBatchConfirmation(preview))) return
+    sessionBatch.busy = true
+    sessionDeleting.value = true
+    // Re-sent with what is open now: a session opened while confirming is still protected.
+    const result = await postJson('/api/sessions/delete-batch', { ...request, protectSessionIds: openSessionIds() })
+    const deleted = (result.results || []).filter(item => item.status === 'deleted').map(item => item.sessionId)
+    for (const sessionId of deleted) {
+      quickList.value?.forget(sessionId)
+      workspace.value?.sessionDeleted(sessionId)
+      await mainView.value?.sessionDeleted(sessionId, { current: false })
+    }
+    sessionBatch.selected = sessionBatch.selected.filter(id => !deleted.includes(id))
+    notify(sessionBatchResultMessage(result))
+  } catch (error) {
+    notifyActionError(error, '批量删除失败')
+  } finally {
+    sessionBatch.busy = false
+    sessionDeleting.value = false
+    quickListRevision.value++
+    if (state.activePanel === 'sessions') void loadSessionPage(sessionPage.value)
+  }
+}
+const sessionPageScrolled = ref(false)
 
 const privilegedSettingsTitles = { prompt: '提示词', model: '模型', cpa: 'CPA', tools: '工具', plugins: '插件', feedback: '框架改进建议' }
 const settingsTitles = computed(() => ({ appearance: '外观', ...(canConfigureModel.value ? privilegedSettingsTitles : {}) }))
@@ -1126,24 +1218,55 @@ provide(SESSION_HOST, createSessionHost({
       <section ref="pageModal" class="page-modal" :class="`is-${state.activePanel}`" role="dialog" aria-modal="true" :aria-label="pageModalTitle" tabindex="-1">
         <button type="button" class="page-modal-close" :aria-label="`关闭${pageModalTitle}`" data-tooltip="关闭" @click="returnToChat"><ChromeIcon name="close" /></button>
         <template v-if="state.activePanel === 'sessions'">
-          <div class="panel-page sessions-page">
-            <div class="page-head sessions-page-head">
-              <div>
-                <h2>会话管理</h2>
-
+          <div class="panel-page sessions-page" @scroll.passive="sessionPageScrolled = $event.target.scrollTop > 0">
+            <!-- Title, search and batch controls stay in place while the list scrolls under them. -->
+            <div class="sessions-page-top" :class="{ scrolled: sessionPageScrolled }">
+              <div class="page-head sessions-page-head">
+                <div>
+                  <h2>会话管理</h2>
+                </div>
+                <div v-if="!adminViewing" class="sessions-head-actions">
+                  <button type="button" class="page-icon-button session-batch-toggle" :class="{ active: sessionBatch.active }" :aria-pressed="sessionBatch.active" :data-tooltip="sessionBatch.active ? '退出批量删除' : '批量删除'" aria-label="批量删除" @click="toggleSessionBatch"><ChromeIcon name="select" /></button>
+                  <button class="primary page-icon-button" data-tooltip="新建会话" aria-label="新建会话" @click="newSession"><ChromeIcon name="plus" /></button>
+                </div>
               </div>
-              <button v-if="!adminViewing" class="primary page-icon-button" data-tooltip="新建会话" aria-label="新建会话" @click="newSession"><ChromeIcon name="plus" /></button>
-            </div>
-            <div class="session-toolbar">
-              <label class="session-search" aria-label="搜索会话">
-                <input v-model="sessionSearch" type="search" placeholder="搜索标题或 ID" autocomplete="off" />
-              </label>
-              <span class="session-count">{{ sessionSearch.trim() ? `${sessionTotal} / ${sessionTotalCount}` : `${sessionTotalCount} 个会话` }}</span>
+              <div class="session-toolbar">
+                <label class="session-search" aria-label="搜索会话">
+                  <input v-model="sessionSearch" type="search" placeholder="搜索标题或 ID" autocomplete="off" />
+                </label>
+                <span class="session-count">{{ sessionSearch.trim() || sessionBatchListBefore() !== undefined ? `${sessionTotal} / ${sessionTotalCount}` : `${sessionTotalCount} 个会话` }}</span>
+              </div>
+              <div v-if="sessionBatch.active && !adminViewing" class="session-batch-bar" role="toolbar" aria-label="批量删除">
+                <div class="session-batch-modes" role="group" aria-label="选择方式">
+                  <button type="button" :class="{ active: sessionBatch.mode === 'page' }" :aria-pressed="sessionBatch.mode === 'page'" @click="setSessionBatchMode('page')">按页选择</button>
+                  <button type="button" :class="{ active: sessionBatch.mode === 'time' }" :aria-pressed="sessionBatch.mode === 'time'" @click="setSessionBatchMode('time')">按时间</button>
+                </div>
+                <template v-if="sessionBatch.mode === 'page'">
+                  <label class="session-batch-check" :data-tooltip="pageSelection.all ? '取消本页' : '全选本页'">
+                    <input type="checkbox" :checked="pageSelection.all" :indeterminate="pageSelection.some" :disabled="!selectablePageSessions.length || state.sessionsLoading" aria-label="全选本页" @change="togglePageSelection" />
+                    <span>本页</span>
+                  </label>
+                  <span class="session-batch-count" aria-live="polite">已选 {{ sessionBatch.selected.length }}</span>
+                  <button v-if="sessionBatch.selected.length" type="button" class="page-icon-button" data-tooltip="清除选择" aria-label="清除选择" @click="sessionBatch.selected = []"><ChromeIcon name="close" /></button>
+                </template>
+                <template v-else>
+                  <div class="session-batch-ranges" role="group" aria-label="更新早于">
+                    <ChromeIcon name="clock" class="session-batch-clock" />
+                    <button v-for="range in SESSION_BATCH_RANGES" :key="range.value" type="button" :class="{ active: sessionBatch.range === range.value }" :aria-pressed="sessionBatch.range === range.value" @click="setSessionBatchRange(range.value)">{{ range.label }}</button>
+                    <input type="date" class="session-batch-date" :class="{ active: sessionBatch.range === 'date' }" :value="sessionBatch.date" :max="sessionBatchToday" aria-label="早于日期" data-tooltip="早于日期" @change="setSessionBatchDate($event.target.value)" />
+                  </div>
+                  <span class="session-batch-count" aria-live="polite">{{ state.sessionsLoading ? '计算中' : `匹配 ${sessionTotal}` }}</span>
+                </template>
+                <button type="button" class="danger page-icon-button session-batch-delete" :disabled="!sessionBatchReady" :aria-busy="sessionBatch.busy" :data-tooltip="sessionBatch.mode === 'page' ? '删除所选会话' : '删除匹配的会话'" :aria-label="sessionBatch.mode === 'page' ? '删除所选会话' : '删除匹配的会话'" @click="deleteSessionBatch"><LoadingRing v-if="sessionBatch.busy" /><ChromeIcon v-else name="trash" /></button>
+              </div>
             </div>
             <div v-if="state.sessionsLoading" class="empty-state" role="status" aria-label="正在加载会话"><LoadingRing /></div>
             <div v-else-if="!state.sessions.length" class="empty-state">{{ sessionSearch.trim() ? '没有匹配的会话' : '暂无会话' }}</div>
             <div v-else class="session-list">
-              <article v-for="session in state.sessions" :key="`${session.ownerUsername || ''}:${session.sessionId}`" :class="['session-card', { current: isCurrentSession(session.sessionId), running: isRunningSession(session.sessionId) }]">
+              <article v-for="session in state.sessions" :key="`${session.ownerUsername || ''}:${session.sessionId}`" :class="['session-card', { current: isCurrentSession(session.sessionId), running: isRunningSession(session.sessionId), selected: sessionBatch.active && sessionBatch.mode === 'page' && sessionBatch.selected.includes(session.sessionId) }]">
+                <label v-if="sessionBatch.active && sessionBatch.mode === 'page' && !adminViewing" class="session-select" :data-tooltip="sessionBatchBlock(session) || undefined">
+                  <input type="checkbox" :checked="sessionBatch.selected.includes(session.sessionId)" :disabled="!!sessionBatchBlock(session)" :aria-label="`选择 ${displaySessionTitle(session)}`" @change="toggleSessionSelection(session)" />
+                </label>
                 <div class="session-card-main">
                   <div class="session-card-title" @contextmenu.prevent.stop="openSessionContext($event, session)" @keydown.shift.f10.prevent.stop="openSessionContext($event, session)" tabindex="0">
                     <strong>{{ displaySessionTitle(session) }}</strong>

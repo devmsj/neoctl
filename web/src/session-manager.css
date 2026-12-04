@@ -1,0 +1,65 @@
+/* Session manager: the title, search and batch controls stay in place while the list scrolls under them. */
+/* No scroll anchoring: the header growing (batch bar) must not scroll the list away from its top. */
+:root[data-theme] .page-modal > .sessions-page { --sessions-top-pad: 26px; padding-top: 0; overflow-anchor: none; }
+:root[data-theme] .sessions-page-top {
+  position: sticky; top: 0; z-index: 3;
+  padding-top: var(--sessions-top-pad);
+  background: var(--chrome-bg);
+  box-shadow: 0 1px 0 transparent;
+  transition: box-shadow .16s ease;
+}
+:root[data-theme] .sessions-page-top.scrolled { box-shadow: 0 1px 0 var(--chrome-line); }
+/* The dialog's close button stays above the fixed header. */
+:root[data-theme] .page-modal.is-sessions > .page-modal-close { z-index: 5; }
+:root[data-window-material='on'] .sessions-page-top { background: var(--chrome-raised); backdrop-filter: blur(28px) saturate(1.15); }
+:root[data-theme] .panel-page .sessions-page-top .page-head { margin-bottom: 14px; }
+:root[data-theme] .panel-page .sessions-page-top .session-toolbar { padding: 0 0 14px; }
+:root[data-theme] .sessions-head-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
+:root[data-theme] .panel-page .session-batch-toggle.active { color: var(--chrome-accent) !important; background: var(--chrome-accent-soft) !important; }
+
+/* Batch bar: mode, selection or range, count, delete. One row on wide windows; wraps on phones. */
+:root[data-theme] .session-batch-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+  margin: 0; padding: 0 0 14px;
+  font: calc(12px * var(--appearance-ui-scale, 1))/1.5 var(--appearance-ui-font, var(--chrome-sans));
+  color: var(--chrome-muted);
+}
+:root[data-theme] .session-batch-modes {
+  display: inline-flex; flex: 0 0 auto; padding: 2px; gap: 2px;
+  border: var(--appearance-border-width, 1px) solid var(--chrome-line); border-radius: var(--appearance-radius, 5px);
+}
+:root[data-theme] .panel-page :is(.session-batch-modes, .session-batch-ranges) button {
+  min-height: 28px; padding: 3px 10px; border: 0 !important; border-radius: calc(var(--appearance-radius, 5px) - 1px) !important;
+  background: transparent !important; box-shadow: none !important; transform: none !important;
+  color: var(--chrome-muted) !important; font: inherit; white-space: nowrap; cursor: pointer;
+}
+:root[data-theme] .panel-page :is(.session-batch-modes, .session-batch-ranges) button:hover:not(.active) { color: var(--chrome-text) !important; background: var(--chrome-hover) !important; }
+:root[data-theme] .panel-page :is(.session-batch-modes, .session-batch-ranges) button.active { color: var(--chrome-accent) !important; background: var(--chrome-accent-soft) !important; }
+:root[data-theme] .session-batch-ranges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; }
+:root[data-theme] .session-batch-clock { margin-right: 4px; color: var(--chrome-faint); }
+:root[data-theme] .panel-page input.session-batch-date {
+  height: 28px; min-height: 28px; margin-left: 4px; padding: 2px 8px; width: auto;
+  font: inherit; color: var(--chrome-muted) !important; color-scheme: light;
+}
+:root[data-theme='dark'] .panel-page input.session-batch-date { color-scheme: dark; }
+:root[data-theme] .panel-page input.session-batch-date.active { border-color: var(--chrome-accent) !important; color: var(--chrome-accent) !important; }
+:root[data-theme] .session-batch-check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; white-space: nowrap; }
+:root[data-theme] .session-batch-count { color: var(--chrome-faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
+:root[data-theme] .panel-page .session-batch-bar .page-icon-button { flex-basis: 30px; width: 30px; min-width: 30px; height: 30px; min-height: 30px; padding: 6px !important; }
+:root[data-theme] .panel-page .session-batch-delete:not(:disabled) { color: var(--chrome-danger) !important; }
+:root[data-theme] .panel-page .session-batch-delete:hover:not(:disabled) { background: color-mix(in srgb, var(--chrome-danger) 10%, transparent) !important; }
+:root[data-theme] .panel-page .session-batch-delete:disabled { opacity: .4; cursor: default; }
+:root[data-theme] .panel-page .session-batch-delete .loading-ring { width: 14px; height: 14px; }
+
+/* Row selection: a quiet checkbox column; selected rows take the accent tint. */
+:root[data-theme] :is(.session-batch-bar, .session-select) input[type='checkbox'] { width: 15px; height: 15px; margin: 0; accent-color: var(--chrome-accent); cursor: pointer; }
+:root[data-theme] .session-select input[type='checkbox']:disabled { cursor: not-allowed; opacity: .45; }
+:root[data-theme] .session-select { display: inline-flex; flex: 0 0 auto; align-self: center; align-items: center; justify-content: center; width: 22px; height: 22px; margin-right: -8px; cursor: pointer; }
+:root[data-theme] .panel-page .session-card.selected { background: var(--chrome-accent-soft) !important; }
+
+@media (max-width: 820px) {
+  :root[data-theme] .page-modal > .sessions-page { --sessions-top-pad: 18px; }
+  :root[data-theme] .session-batch-bar { gap: 8px 10px; }
+  :root[data-theme] .session-select { margin-right: -2px; }
+}
+@media (prefers-reduced-motion: reduce) { :root[data-theme] .sessions-page-top { transition: none; } }
