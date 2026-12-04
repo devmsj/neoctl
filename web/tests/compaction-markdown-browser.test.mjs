@@ -100,7 +100,7 @@ test('streamed compaction summary renders as Markdown, incrementally and pinned 
 })
 
 test('compaction dialog shows the checkpoint summary as Markdown, raw text on demand', async () => {
-  const body = summary(3)
+  const body = summary(150) // 23k chars: one parse when the dialog opens
   const checkpoint = ['Internal continuation state from context compaction (manual).', 'This is not a user message.', '<compact_state>', body, '</compact_state>'].join('\n')
   const lines = [{ id: 1, kind: 'meta', text: 'compacted', compaction: { current: true, summary: body, continuationState: body, transcriptOffset: 0, createdAt: new Date().toISOString(), modelDriven: true, newWindowMessages: 2, preservedUserMessages: 1, charsFreed: 24000, imageCount: 0 } }]
   let detailRequests = 0
@@ -119,6 +119,10 @@ test('compaction dialog shows the checkpoint summary as Markdown, raw text on de
       await page.reload()
       await page.locator('.compaction-context-bar').waitFor()
       assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme)
+      await page.evaluate(() => {
+        window.dialogLongTasks = []
+        new PerformanceObserver(list => { for (const entry of list.getEntries()) window.dialogLongTasks.push(entry.duration) }).observe({ type: 'longtask' })
+      })
       await page.locator('.compaction-context-bar').click()
       const modal = page.getByRole('dialog', { name: '压缩上下文详情', exact: true })
       const markdown = modal.locator('.compaction-checkpoint.compaction-markdown')
@@ -128,7 +132,10 @@ test('compaction dialog shows the checkpoint summary as Markdown, raw text on de
         h2: root.querySelectorAll('h2').length, text: root.textContent, h2Size: parseFloat(getComputedStyle(root.querySelector('h2')).fontSize),
         align: getComputedStyle(root.querySelector('li')).textAlign, overflowY: getComputedStyle(root).overflowY,
       }))
-      assert.ok(facts.strong >= 6 && facts.code >= 3 && facts.li >= 9 && facts.h2 === 3, JSON.stringify(facts))
+      assert.ok(facts.strong >= 6 && facts.code >= 3 && facts.li >= 9 && facts.h2 === 150, JSON.stringify(facts))
+      const opened = await page.evaluate(() => window.dialogLongTasks?.slice() || [])
+      console.log(`[compaction-markdown] dialog ${theme}: long tasks while opening a ${body.length}-char checkpoint: ${JSON.stringify(opened.map(Math.round))}`)
+      assert.ok(!opened.some(duration => duration > 150), String(opened))
       assert.doesNotMatch(facts.text, /\*\*|compact_state|Internal continuation/)
       assert.ok(facts.h2Size <= 14, String(facts.h2Size))
       assert.equal(facts.align, 'left')
