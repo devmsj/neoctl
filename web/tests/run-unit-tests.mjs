@@ -23,6 +23,7 @@ const files = [
   'chunk-uploads.test.mjs',
   'composer-presentation.test.mjs',
   'composer-drafts.test.mjs',
+  'session-flag-filter.test.mjs',
   'file-observation.test.mjs',
   'terminal-observation.test.mjs',
   'search-observation.test.mjs',
