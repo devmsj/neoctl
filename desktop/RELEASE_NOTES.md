@@ -1,12 +1,12 @@
-# Neo Desktop 0.1.45
+# Neo Desktop 0.1.46
 
-Includes Web 0.1.65 and Core 0.2.85.
+Includes Web 0.1.66 and Core 0.2.85.
 
-- Closing a split panel keeps its unsent drafts: when the primary panel takes over its neighbour, the neighbour's draft stays; a closed panel's draft returns when its session is opened again.
-- Plugin players and other embedded frames no longer show the desktop window controls, app menu or title-bar inset.
-- The title-bar light/dark entry shows the current mode ("当前：日间 / 夜间 / 跟随系统") with its icon; a click still moves to the next.
-- Includes the latest Web and Core: split view in the chat area, session flags, a phone session drawer, settings and session manager as a centred dialog, and a calmer session list.
+- Files dropped anywhere on a session panel go to that panel's session; in a split, each panel takes its own drops, marked with a light wash.
+- Split view keeps two panels side by side down to 240 px each, so a window around 1000 px wide no longer stacks them as tabs. Dragging the divider can narrow a panel to 150 px; its controls compact to fit.
+- A subagent can open in its own split panel from the agent menu: it shows live and read-only, named after the agent. The agent menu and its icon match the rest of the interface again.
+- The desktop window can be resized down to 360 px wide (was 520 px); narrow windows use the phone layout.
 
-The title-bar fixes are bundled into the desktop application. Updating Web / Core alone does not update them; install this desktop release to receive them.
+The window minimum width and native file-drop routing are part of the desktop application. Updating Web / Core alone does not update them; install this desktop release to receive them.
 
 Windows x64 installer, SHA-256 checksum, source commit, and payload/version manifests are attached to this release.
