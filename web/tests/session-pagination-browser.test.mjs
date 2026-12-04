@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { openSessionManager } from './session-manager-entry.mjs'
 import assert from 'node:assert/strict'
 import { createObservabilityBrowser, observabilitySnapshot } from './observability-browser-fixture.mjs'
 
@@ -23,7 +24,7 @@ test('sessions request exactly one page, search on server, and ignore stale sear
     await page.locator('.quick-session').first().waitFor()
     await page.waitForTimeout(100)
     requests.length = 0
-    await page.getByRole('button',{name:'会话管理',exact:true}).first().click()
+    await openSessionManager(page)
     await page.locator('.session-card').nth(9).waitFor()
     assert.deepEqual(requests,[{page:1,size:10,q:''}])
     assert.equal(await page.locator('.session-card').count(),10)

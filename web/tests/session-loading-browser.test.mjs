@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { openSessionManager } from './session-manager-entry.mjs'
 import assert from 'node:assert/strict'
 import { createObservabilityBrowser, observabilitySnapshot } from './observability-browser-fixture.mjs'
 
@@ -19,7 +20,7 @@ test('session open uses the shared pink animated ring and disables duplicate act
   })
   try {
     const {page} = fixture
-    await page.getByRole('button',{name:'会话管理',exact:true}).first().click()
+    await openSessionManager(page)
     await page.getByRole('button',{name:'打开会话',exact:true}).first().click()
     const button = page.getByRole('button',{name:'打开会话',exact:true}).first()
     await button.locator('.loading-ring').waitFor()

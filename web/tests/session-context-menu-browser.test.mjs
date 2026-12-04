@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { openSessionManager } from './session-manager-entry.mjs'
 import assert from 'node:assert/strict'
 import { createObservabilityBrowser, observabilitySnapshot } from './observability-browser-fixture.mjs'
 
@@ -32,7 +33,7 @@ test('session context menu confirms deletion without navigation and allows curre
     await menu.waitFor();await remove.click();await dialog.getByRole('button',{name:'确认删除',exact:true}).click()
     await p.waitForFunction(()=>document.querySelectorAll('.quick-session').length===3)
     assert.deepEqual(deleted,['delete-me']);assert.equal(await p.locator('.sessions-page').count(),0)
-    await p.getByRole('button',{name:'会话管理',exact:true}).first().click()
+    await openSessionManager(p)
     await p.locator('.session-card-title').last().waitFor()
     await p.locator('.session-card-title').last().dispatchEvent('contextmenu',{clientX:1178,clientY:758,bubbles:true,cancelable:true})
     await menu.waitFor();const box=await menu.boundingBox();assert.ok(box.x+box.width<=1172 && box.y+box.height<=752)

@@ -199,7 +199,8 @@ watch(() => props.flagFilter, reset)
 const FILTER_OPTIONS = [{ id: '', name: '全部' }, { id: FLAG_FILTER_ANY, name: '已标记' }, ...SESSION_FLAGS]
 const filterOpen = ref(false), filterButton = ref(null), filterMenu = ref(null), filterAt = ref({ left: 0, top: 0 })
 const filterTint = computed(() => props.flagFilter && props.flagFilter !== FLAG_FILTER_ANY ? flagColor(props.flagFilter) : 'var(--chrome-accent)')
-const optionTint = id => id === FLAG_FILTER_ANY ? 'var(--chrome-accent)' : id ? flagColor(id) : 'currentColor'
+// Any flag is the neutral filled flag, so it never reads as one of the colors.
+const optionTint = id => id === FLAG_FILTER_ANY ? 'var(--chrome-muted,var(--chrome-text))' : id ? flagColor(id) : 'currentColor'
 async function toggleFilter() {
   if (filterOpen.value) { closeFilter(); return }
   filterOpen.value = true
@@ -331,7 +332,7 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
 .quick-filter-menu{min-width:148px}
 .quick-filter-menu .quick-filter-option .chrome-icon{width:14px;height:14px;flex:0 0 14px;color:var(--chrome-faint,var(--chrome-muted))}
 .quick-filter-menu .quick-filter-option .chrome-icon.is-filled{color:var(--option-tint);fill:currentColor;fill-opacity:.85}
-.quick-filter-menu .quick-filter-option>span{flex:1;min-width:0}
+.quick-filter-menu .quick-filter-option>span{flex:1;min-width:0;text-align:left}
 .quick-filter-menu .quick-filter-option[aria-checked='true']{color:var(--chrome-accent)}
 .quick-filter-menu .quick-filter-option .quick-filter-check{width:13px;height:13px;flex-basis:13px;margin-right:-2px;color:var(--chrome-accent);fill:none}
 .quick-filter-menu .quick-filter-manage{color:var(--chrome-muted,var(--chrome-text))}

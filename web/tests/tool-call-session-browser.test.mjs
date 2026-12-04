@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { openSessionManager } from './session-manager-entry.mjs'
 import {createObservabilityBrowser,observabilitySnapshot} from './observability-browser-fixture.mjs'
 const line=s=>({id:1,kind:'tool',toolName:'file_read',toolUseId:'same-call',messageId:`result-${s}`,titleStatus:'success',text:'preview',toolDisplay:{purpose:`SESSION_${s}_PURPOSE`,facts:[],previews:[]}})
 const snapshot=s=>observabilitySnapshot({session:{sessionId:s,title:`Session ${s}`},lines:[line(s)]})
@@ -21,7 +22,7 @@ try{
  await page.locator('.tool-result-modal [role=status]').waitFor()
  assert.equal(oldStarted,true)
  await page.keyboard.press('Escape')
- await page.getByRole('button',{name:'会话管理',exact:true}).first().click()
+ await openSessionManager(page)
  await page.getByRole('button',{name:'打开',exact:true}).click()
  await page.getByText('SESSION_B_PURPOSE',{exact:true}).waitFor()
  assert.equal(await page.locator('.tool-result-modal').count(),0)
