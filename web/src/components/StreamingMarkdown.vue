@@ -3,7 +3,12 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as smd from 'streaming-markdown'
 import { createStreamingHighlighter } from '../streaming-highlight.mjs'
 import { createStreamingMath } from '../streaming-math.mjs'
-import { resourceActionTitle, isDesktop } from '../local-resources.mjs'
+import { resourceActionText } from '../local-resources.mjs'
+import { useSessionEnvironment } from '../session-environment.mjs'
+
+const env = useSessionEnvironment()
+const isDesktop = () => env.desktop.available()
+const resourceActionTitle = label => resourceActionText(label, isDesktop())
 
 const props = defineProps({
   text: { type: String, default: '' },

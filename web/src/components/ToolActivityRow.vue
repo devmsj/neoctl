@@ -4,7 +4,7 @@ import ToolActivityIcon from './ToolActivityIcon.vue'
 import StableSurface from './StableSurface.vue'
 import {toolIcons} from '../tool-icons.mjs'
 import { activityPhase,activityPurpose,terminalPhase } from '../tool-activity.mjs'
-import { isDesktop } from '../local-resources.mjs'
+import { useSessionEnvironment } from '../session-environment.mjs'
 import { useSessionTransport } from '../session-transport.mjs'
 const props=defineProps({line:Object,pinned:Boolean,paused:Boolean,entering:Boolean,terminalTask:Object,images:{type:Array,default:()=>[]},resourceUrl:Function,resourceHeight:Function,downloadName:Function})
 const emit=defineEmits(['observe','details','resource','entered'])
@@ -15,7 +15,7 @@ const resources=computed(()=>props.line.resources||[])
 const isPlugin=computed(()=>!toolIcons[props.line.toolName])
 const pendingPlugin=computed(()=>isPlugin.value&&!resources.value.length&&['generating','running','queued'].includes(phase.value))
 const pendingCount=computed(()=>Math.max(1,Math.min(4,Number(props.line.activity?.input?.n)||1)))
-const resourceAction=isDesktop()?'打开所在文件夹':'下载'
+const resourceAction=useSessionEnvironment().desktop.available()?'打开所在文件夹':'下载'
 function sizeLabel(value){const n=Number(value);if(!Number.isFinite(n)||n<0)return '';return n<1024?`${n} B`:n<1048576?`${(n/1024).toFixed(1)} KB`:`${(n/1048576).toFixed(1)} MB`}
 const fallbackDownloadName=(image,index)=>`${image.label||`image-${index+1}`}.${image.mimeType==='image/jpeg'?'jpg':image.mimeType==='image/webp'?'webp':'png'}`
 const transport = useSessionTransport()

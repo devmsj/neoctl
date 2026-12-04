@@ -20,13 +20,12 @@ import { createComposerDrafts, composerDraftKey, labelAttachments, PENDING_NEW_S
 import { executionLabel } from './execution-label.mjs'
 import { retrySecondsRemaining } from './retry-countdown.mjs'
 import './retry-countdown.css'
-import { authState, authStorageSuffix, isIsolationAdmin } from './auth-state.mjs'
+import { useSessionEnvironment } from './session-environment.mjs'
 import { useSessionTransport } from './session-transport.mjs'
 import { createSessionClient } from './session-client.mjs'
 import { createDemoTrigger } from './demo-trigger.js'
-import { isDesktop, resourceActionTitle, openResource, openExternalLink } from './local-resources.mjs'
+import { resourceActionText } from './local-resources.mjs'
 import { imageFileType } from './attachment-input.mjs'
-import { connectDesktopFileDrops } from './desktop-file-drop.mjs'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { marked } from './markdown.mjs'
 import { renderMath } from './math-markdown.mjs'
@@ -61,13 +60,13 @@ import { createOriginalDimensions, originalDimensionFacts } from './image-origin
 import { originalImageResource, generatedImageMetadata, alphaChannelLabel } from './image-result-metadata.mjs'
 import { SESSION_HOST, createSessionHost } from './session-host.mjs'
 import { createSessionState } from './session-state.mjs'
-import { ADMIN_OWNER_STORAGE_KEY, actionErrorMessage, formatSessionTime, requestError } from './app-actions.mjs'
+import { actionErrorMessage, formatSessionTime, requestError } from './app-actions.mjs'
 import { inject, proxyRefs } from 'vue'
 
 const props = defineProps({
   /** The page's main view: owns page-level input (keyboard, document clicks, desktop file drops). */
   primary: Boolean,
-  /** Keep the tab/session binding in sessionStorage so a reload reopens the same session. */
+  /** Keep the tab/session binding in the host's storage so a reload reopens the same session. */
   persistBinding: Boolean,
   /** Rendered. A hidden view keeps its connection and state. */
   visible: { type: Boolean, default: true },
@@ -86,11 +85,15 @@ const notify = message => host.notify(message)
 const requestConfirmation = options => host.requestConfirmation(options)
 const leaveAppearance = () => host.leaveAppearance()
 const theme = host.theme
+// Storage, who is looking and the desktop shell come from the host as well; see session-environment.mjs.
+const env = useSessionEnvironment()
+const isDesktop = () => env.desktop.available()
+const resourceActionTitle = label => resourceActionText(label, isDesktop())
 const controls = host.controls
 
 
 const composerActionPending = ref(false)
-const adminViewing = computed(isIsolationAdmin)
+const adminViewing = computed(() => env.access.adminViewing())
 const IMAGE_MAX_EDGE = 2048
 const IMAGE_MAX_BYTES = 1_800_000
 const IMAGE_MIN_QUALITY = 0.62
@@ -120,13 +123,13 @@ const LINE_TITLE_LABELS = {
 
 // URLs, requests and streams come from the host (base path, auth owner); see session-transport.mjs.
 const transport = useSessionTransport()
-const RUNTIME_TAB_ID_KEY = 'neoctl-web.tabId' + authStorageSuffix()
-const RUNTIME_SESSION_ID_KEY = 'neoctl-web.sessionId' + authStorageSuffix()
+const RUNTIME_TAB_ID_KEY = env.storageKey('tabId')
+const RUNTIME_SESSION_ID_KEY = env.storageKey('sessionId')
 const MESSAGE_VIRTUAL_ESTIMATED_HEIGHT = 112
 const sessionClient = createSessionClient({
   adapter: transport,
   tabId: props.persistBinding ? getOrCreateRuntimeTabId() : '',
-  sessionId: props.persistBinding ? sessionStorage.getItem(RUNTIME_SESSION_ID_KEY) || '' : props.sessionId,
+  sessionId: props.persistBinding ? env.storage.get(RUNTIME_SESSION_ID_KEY) || '' : props.sessionId,
   createTabId: randomRuntimeId,
   persist: props.persistBinding ? persistRuntimeBinding : undefined,
   observedTaskId: () => agentView.taskId,
@@ -135,10 +138,10 @@ const sessionClient = createSessionClient({
 let runtimeSessionRepairing = false
 
 function getOrCreateRuntimeTabId() {
-  let id = sessionStorage.getItem(RUNTIME_TAB_ID_KEY)
+  let id = env.storage.get(RUNTIME_TAB_ID_KEY)
   if (!id) {
     id = randomRuntimeId()
-    sessionStorage.setItem(RUNTIME_TAB_ID_KEY, id)
+    env.storage.set(RUNTIME_TAB_ID_KEY, id)
   }
   return id
 }
@@ -159,9 +162,9 @@ function runtimeUrl(url) {
 }
 
 function persistRuntimeBinding({ tabId, sessionId }) {
-  sessionStorage.setItem(RUNTIME_TAB_ID_KEY, tabId)
-  if (sessionId) sessionStorage.setItem(RUNTIME_SESSION_ID_KEY, sessionId)
-  else sessionStorage.removeItem(RUNTIME_SESSION_ID_KEY)
+  env.storage.set(RUNTIME_TAB_ID_KEY, tabId)
+  if (sessionId) env.storage.set(RUNTIME_SESSION_ID_KEY, sessionId)
+  else env.storage.remove(RUNTIME_SESSION_ID_KEY)
 }
 /** Which agent the transcript shows: '' is the main agent; otherwise a subagent task (read-only). */
 const agentView = reactive({ taskId: props.observe, switching: false, entering: false, menuOpen: false, menuX: 0, menuY: 0 })
@@ -173,7 +176,7 @@ const input = ref('')
 // Unsent text/attachments follow their session; swapped only on user-initiated session switches.
 const composerDrafts = createComposerDrafts()
 function currentComposerDraftKey() {
-  return composerDraftKey(state.session?.sessionId, adminViewing.value ? authState.adminOwnerUsername : '')
+  return composerDraftKey(state.session?.sessionId, adminViewing.value ? env.access.ownerUsername() : '')
 }
 function switchComposerDraft(key) {
   const next = composerDrafts.switchTo(key, { text: input.value, attachments: state.attachments })
@@ -774,7 +777,7 @@ watch(() => props.visible, async (visible) => {
 let disposed = false
 onMounted(async () => {
   // Every view takes files dropped anywhere on it, so in a split each panel feeds its own session.
-  disconnectDesktopFileDrops = connectDesktopFileDrops({
+  disconnectDesktopFileDrops = env.desktop.connectFileDrops({
     getTarget: () => acceptsFileDrop.value ? viewRoot.value : null,
     onHover: (active) => { state.composerDropActive = active },
     onFiles: async (files) => {
@@ -1713,10 +1716,10 @@ async function resumeSession(sessionOrId, { quick = false } = {}) {
   if (!await leaveAppearance()) return
   const session = typeof sessionOrId === 'object' ? sessionOrId : { sessionId: sessionOrId }
   const sessionId = session.sessionId
-  const owner = adminViewing.value ? session.ownerUsername || authState.adminOwnerUsername : ''
+  const owner = adminViewing.value ? session.ownerUsername || env.access.ownerUsername() : ''
   const key = `${owner}:${sessionId}`
   if (quickPendingKey.value === key) return
-  if (isCurrentSession(sessionId) && (!adminViewing.value || owner === authState.adminOwnerUsername) && !quickPendingKey.value) {
+  if (isCurrentSession(sessionId) && (!adminViewing.value || owner === env.access.ownerUsername()) && !quickPendingKey.value) {
     host.showChat()
     return
   }
@@ -1733,15 +1736,13 @@ async function resumeSession(sessionOrId, { quick = false } = {}) {
     if (owner) target.searchParams.set('ownerUsername', owner)
     // runtimeUrl already applies the app base; preserve the explicitly selected admin owner.
     const response = await transport.request(`${target.pathname}${target.search}`, { signal: controller.signal })
-    if (response.status === 401) window.dispatchEvent(new Event('neo-auth-required'))
     const snapshot = await response.json()
     if (version !== sessionOpenVersion) return
     if (!response.ok || snapshot.error || snapshot.session?.sessionId !== sessionId) throw requestError(snapshot, response.status)
     disconnectRuntimeEvents()
     resetSessionSettingsUi()
     if (adminViewing.value) {
-      authState.adminOwnerUsername = owner
-      sessionStorage.setItem(ADMIN_OWNER_STORAGE_KEY, owner)
+      env.access.selectOwner(owner)
     }
     sessionClient.bindSession(sessionId)
     switchComposerDraft(key)
@@ -2155,14 +2156,14 @@ async function handleDocumentResourceClick(event) {
   if (anchor.dataset.resourceDownload !== 'true') {
     if (isDesktop() && /^https?:|^mailto:/i.test(anchor.href) && (anchor.target === '_blank' || new URL(anchor.href).origin !== new URL(transport.origin()).origin)) {
       event.preventDefault()
-      try { await openExternalLink(anchor.href) } catch (error) { notify(error.message || String(error)) }
+      try { await env.desktop.openExternal(anchor.href) } catch (error) { notify(error.message || String(error)) }
     }
     return
   }
   event.preventDefault()
   event.stopPropagation()
   if (isDesktop()) {
-    try { await openResource(anchor.href, { fetch: transport.request }) }
+    try { await env.desktop.revealResource(anchor.href, { fetch: transport.request }) }
     catch (error) { notify(error instanceof Error ? error.message : String(error || '无法打开文件')) }
     return // Never silently download a second copy after a native open failure.
   }
@@ -2505,7 +2506,7 @@ function runtimeToolSchema(tool) {
 }
 
 function openRuntimeContextModal(kind) {
-  if (authState.isolation && kind === 'prompt') return
+  if (env.access.isolated() && kind === 'prompt') return
   focusContextDialog('.runtime-context-modal')
   state.runtimeContextModal = kind
   state.runtimeContextDetail = undefined
@@ -3132,7 +3133,7 @@ function renderImageCreateResult(line) {
   return `<div class="image2-result"><div class="image2-summary"><strong>${escapeHtml(status)}</strong>${chips.map((chip) => `<span>${escapeHtml(chip)}</span>`).join('')}</div></div>`
 }
 
-const originalDimensions = createOriginalDimensions({ request: transport.request })
+const originalDimensions = createOriginalDimensions({ request: transport.fetch })
 const imageDimensionResults = ref([])
 let imageDimensionEpoch = 0
 const imageDimensionTarget = computed(() => {
@@ -4128,7 +4129,7 @@ defineExpose(api)
                 <ChromeIcon name="context" /><strong data-demo-trigger role="button" tabindex="0" @click="onRuntimeContextClick" @keydown.enter.prevent="onRuntimeContextClick" @keydown.space.prevent="onRuntimeContextClick">运行上下文</strong>
               </div>
               <div v-if="state.runtimeContext" class="runtime-context-bar-actions">
-                <button v-if="!authState.isolation" type="button" :data-tooltip="'系统提示词 ' + runtimePromptSections.length" :aria-label="'系统提示词 ' + runtimePromptSections.length" @click="openRuntimeContextModal('prompt')"><ChromeIcon name="prompts" /><strong>{{ runtimePromptSections.length }}</strong></button>
+                <button v-if="!env.access.isolated()" type="button" :data-tooltip="'系统提示词 ' + runtimePromptSections.length" :aria-label="'系统提示词 ' + runtimePromptSections.length" @click="openRuntimeContextModal('prompt')"><ChromeIcon name="prompts" /><strong>{{ runtimePromptSections.length }}</strong></button>
                 <button type="button" :data-tooltip="'工具 ' + runtimeTools.length" :aria-label="'工具 ' + runtimeTools.length" @click="openRuntimeContextModal('tools')"><ChromeIcon name="tools" /><strong>{{ runtimeTools.length }}</strong></button>
                 <button type="button" :data-tooltip="'插件 ' + effectiveSessionPluginCount" :aria-label="'插件 ' + effectiveSessionPluginCount" @click="openRuntimeContextModal('plugins')"><ChromeIcon name="plugins" /><strong>{{ effectiveSessionPluginCount }}</strong></button>
               </div>
@@ -4762,7 +4763,7 @@ defineExpose(api)
 
         <div class="runtime-context-modal-content">
           <PromptConfigEditor
-            v-if="!authState.isolation && state.runtimeContextModal === 'prompt'"
+            v-if="!env.access.isolated() && state.runtimeContextModal === 'prompt'"
             :endpoint="runtimeUrl('/api/session-prompt')"
             session
             :runtime-prompt="state.runtimeContext?.prompt"
