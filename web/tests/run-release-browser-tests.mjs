@@ -46,6 +46,7 @@ const files = [
   'session-pagination-browser.test.mjs',
   'session-batch-browser.test.mjs',
   'session-quick-list-browser.test.mjs',
+  'new-session-draft-browser.test.mjs',
   'session-live-list-browser.test.mjs',
   'sidebar-actions-browser.test.mjs',
   'split-view-browser.test.mjs',

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import LoadingRing from './LoadingRing.vue'
-import { sessionKey as key, sessionDateGroup, mergeSessionActivity } from '../session-recency.mjs'
+import { sessionKey as key, sessionDateGroup, mergeSessionActivity, sortSessionActivity } from '../session-recency.mjs'
 import { flagColor, flagName } from '../session-flags.mjs'
 import { formatSessionTime } from '../app-actions.mjs'
 const props = defineProps({
@@ -15,6 +15,8 @@ const props = defineProps({
   splittable: { type: Boolean, default: true },
   /** sessionId -> flag set in this window before the next list refresh. */
   flags: { type: Object, default: () => ({}) },
+  /** Unsent draft of a new session the user left: { text, attachments, at } or null. */
+  pendingDraft: { type: Object, default: null },
 })
 const emit = defineEmits(['open', 'context', 'new', 'manage', 'split', 'flag', 'press'])
 const rows = ref([]), query = ref(''), searchOpen = ref(false), searchInput = ref(null), searchArea = ref(null), searchToggle = ref(null)
@@ -36,6 +38,15 @@ const liveRows = computed(() => mergeSessionActivity(rows.value, props.current, 
 const heldRows = shallowRef(null)
 watch(() => props.hold, hold => { heldRows.value = hold ? liveRows.value : null }, { immediate: true })
 const visibleRows = computed(() => heldRows.value || liveRows.value)
+// A new session left with an unsent draft is not a saved session: it keeps a row of its own, which opens a new
+// session with that draft (the + button does the same).
+const PENDING_DRAFT_ID = '__pending-new__'
+const listRows = computed(() => {
+  const draft = props.pendingDraft
+  if (!draft || props.admin || query.value.trim()) return visibleRows.value
+  return sortSessionActivity([...visibleRows.value, { sessionId: PENDING_DRAFT_ID, pendingDraft: draft, updatedAt: new Date(draft.at || Date.now()).toISOString() }])
+})
+const pendingDraftText = draft => draft.text || `${draft.attachments} 个附件`
 function group(item) {
   calendarDay.value // Midnight invalidates grouping even without incoming activity.
   return sessionDateGroup(item)
@@ -85,7 +96,7 @@ function placeSelection() {
   if (now.visible === next.visible && now.top === next.top && now.height === next.height) return
   selection.value = next
 }
-watch([selectedKey, visibleRows], () => nextTick(placeSelection), { flush: 'post' })
+watch([selectedKey, listRows], () => nextTick(placeSelection), { flush: 'post' })
 
 function nearEnd() {
   const el = viewport.value
@@ -211,9 +222,13 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
     </div>
     <Transition name="quick-search-reveal" @after-leave="clearSearch"><div v-if="searchOpen" ref="searchArea" class="quick-search"><input ref="searchInput" v-model="query" type="search" placeholder="搜索会话" aria-label="搜索最近会话标题" autocomplete="off" @keydown.esc="searchOpen = false; searchToggle?.focus()" /></div></Transition>
     <div ref="viewport" class="quick-scroll" tabindex="0" aria-label="最近会话列表" :aria-busy="loading" @scroll.passive="checkEnd">
-      <template v-for="(item, index) in visibleRows" :key="key(item)">
-        <div v-if="index === 0 || group(item) !== group(visibleRows[index - 1])" class="quick-group">{{ group(item) }}</div>
-        <button type="button" class="quick-session" :data-key="key(item)" :aria-current="key(item) === currentKey ? 'true' : undefined" :aria-busy="pendingKey === key(item)" :data-tooltip="`${titleState(item).text || '新会话'}${admin ? ' / ' + item.ownerUsername : ''}`" @pointerdown="press($event, item)" @click="emit('open', item, $event)" @contextmenu.prevent.stop="emit('context', $event, item)" @keydown.shift.f10.prevent.stop="emit('context', $event, item)">
+      <template v-for="(item, index) in listRows" :key="key(item)">
+        <div v-if="index === 0 || group(item) !== group(listRows[index - 1])" class="quick-group">{{ group(item) }}</div>
+        <button v-if="item.pendingDraft" type="button" class="quick-session" data-state="pending-draft" :data-key="key(item)" :aria-label="`新会话草稿：${pendingDraftText(item.pendingDraft)}`" :data-tooltip="pendingDraftText(item.pendingDraft)" @click="emit('new')">
+          <span class="quick-draft-mark" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M4 16h3.2l8.3-8.3a2 2 0 0 0-2.9-2.9L4.3 13.1z"/><path d="m11.5 5.9 2.6 2.6"/></svg></span>
+          <span class="quick-title" data-state="pending"><span>{{ pendingDraftText(item.pendingDraft) }}</span></span>
+        </button>
+        <button v-else type="button" class="quick-session" :data-key="key(item)" :aria-current="key(item) === currentKey ? 'true' : undefined" :aria-busy="pendingKey === key(item)" :data-tooltip="`${titleState(item).text || '新会话'}${admin ? ' / ' + item.ownerUsername : ''}`" @pointerdown="press($event, item)" @click="emit('open', item, $event)" @contextmenu.prevent.stop="emit('context', $event, item)" @keydown.shift.f10.prevent.stop="emit('context', $event, item)">
           <span v-if="flagOf(item)" class="quick-flag" :style="{ '--flag': flagColor(flagOf(item)) }" :aria-label="`标记：${flagName(flagOf(item))}`" role="img"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 17V3.5"/><path d="M5.5 4h9l-2.2 3.5 2.2 3.5h-9z"/></svg></span>
           <span class="quick-title" :data-state="titleState(item).kind"><span :class="{ 'quick-title-reveal': revealKey === key(item) }">{{ titleState(item).text }}</span></span>
           <span v-if="admin" class="quick-owner">{{ item.ownerUsername }}</span>
@@ -225,11 +240,11 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
           </span>
         </button>
       </template>
-      <div v-if="!loading && !visibleRows.length && !error" class="quick-empty">{{ query.trim() ? '没有匹配的会话' : '暂无会话' }}</div>
+      <div v-if="!loading && !listRows.length && !error" class="quick-empty">{{ query.trim() ? '没有匹配的会话' : '暂无会话' }}</div>
       <div ref="sentinel" class="quick-load" role="status" aria-live="polite">
         <LoadingRing v-if="loading" aria-label="正在加载会话" />
         <button v-else-if="error" class="quick-retry" type="button" @click="more">{{ error }}</button>
-        <span v-else-if="finished && visibleRows.length > 10">已显示全部</span>
+        <span v-else-if="finished && listRows.length > 10">已显示全部</span>
       </div>
       <span class="quick-selection" :class="{ 'is-loading': slowOpen && pendingKey, 'is-instant': selection.instant, 'is-hidden': !selection.visible }" :style="{ transform: `translateY(${selection.top}px)`, height: `${selection.height}px` }" aria-hidden="true"></span>
     </div>
@@ -266,6 +281,10 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
 .quick-title[data-state='draft']>span{color:var(--chrome-faint,var(--muted))}
 .quick-title[data-state='draft']>span::after{content:'';display:inline-block;width:1px;height:12px;margin-left:2px;vertical-align:-2px;background:var(--chrome-accent);animation:quick-caret 1.1s steps(1) infinite}
 .quick-title[data-state='naming']>span{color:transparent;background:linear-gradient(90deg,var(--chrome-faint,var(--muted)) 0 35%,var(--chrome-accent) 50%,var(--chrome-faint,var(--muted)) 65% 100%);background-size:300% 100%;-webkit-background-clip:text;background-clip:text;animation:quick-shimmer 1.8s linear infinite}
+/* A new session's unsent draft waiting in the list: the draft look, without the live caret. */
+.quick-title[data-state='pending']>span{color:var(--chrome-faint,var(--muted))}
+.quick-draft-mark{display:grid;place-items:center;flex:0 0 12px;width:12px;height:12px;margin-right:-3px;color:var(--chrome-accent)}
+.quick-draft-mark svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
 .quick-title[data-state='time']>span{color:var(--chrome-faint,var(--muted));font-variant-numeric:tabular-nums}
 .quick-title-reveal{animation:quick-reveal .6s cubic-bezier(.3,.7,.3,1)}
 @keyframes quick-caret{50%{opacity:.2}}
