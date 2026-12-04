@@ -90,11 +90,24 @@
 :root[data-theme] .composer.is-folding .composer-footer { transition: margin var(--composer-fold); }
 :root[data-theme] .composer .compress-wrap { width: 32px; }
 :root[data-theme] .composer .composer-actions > * { transition: opacity .18s ease, width var(--composer-fold), min-width var(--composer-fold), flex-basis var(--composer-fold), margin var(--composer-fold), visibility 0s; }
-:root[data-theme] .composer.is-idle .composer-actions > :not(.composer-action),
-:root[data-theme] .composer.is-idle:not(.run-visible) .composer-actions > .composer-action {
-  width: 0 !important; min-width: 0 !important; flex-basis: 0 !important; margin: 0 !important; padding: 0 !important;
-  overflow: hidden; opacity: 0; visibility: hidden; pointer-events: none;
-  transition: opacity .12s ease, width var(--composer-fold), min-width var(--composer-fold), flex-basis var(--composer-fold), margin var(--composer-fold), visibility 0s linear .24s;
+/* Pointing at the folded composer, or focus resting in it, brings the actions back in place: the
+   footer keeps its height, so nothing moves under the pointer. Only writing unfolds the text field. */
+:root[data-theme] .composer.is-idle .composer-footer { flex-wrap: nowrap; }
+@media (hover: hover) {
+  :root[data-theme] .composer.is-idle:not(:hover, :focus-within) .composer-actions > :not(.composer-action),
+  :root[data-theme] .composer.is-idle:not(.run-visible, :hover, :focus-within) .composer-actions > .composer-action {
+    width: 0 !important; min-width: 0 !important; flex-basis: 0 !important; margin: 0 !important; padding: 0 !important;
+    overflow: hidden; opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity .12s ease, width var(--composer-fold), min-width var(--composer-fold), flex-basis var(--composer-fold), margin var(--composer-fold), visibility 0s linear .24s;
+  }
+}
+@media (hover: none) {
+  :root[data-theme] .composer.is-idle:not(:focus-within) .composer-actions > :not(.composer-action),
+  :root[data-theme] .composer.is-idle:not(.run-visible, :focus-within) .composer-actions > .composer-action {
+    width: 0 !important; min-width: 0 !important; flex-basis: 0 !important; margin: 0 !important; padding: 0 !important;
+    overflow: hidden; opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity .12s ease, width var(--composer-fold), min-width var(--composer-fold), flex-basis var(--composer-fold), margin var(--composer-fold), visibility 0s linear .24s;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   :root[data-theme] .composer:is(.is-folding, .is-idle), :root[data-theme] .composer :is(textarea, .composer-footer, .composer-actions > *) { transition: none !important; }
