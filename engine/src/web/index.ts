@@ -1027,6 +1027,8 @@ export class WebRuntimeRouter {
     const before = parseSessionBefore(request.before);
     if (explicit === (before !== undefined)) return actionFailure("INVALID_REQUEST", "either sessionIds or before is required");
     if (request.protectSessionIds !== undefined && !Array.isArray(request.protectSessionIds)) return actionFailure("INVALID_REQUEST", "protectSessionIds must be an array");
+    // The caller's own runtime shows its current session even before an event stream connects.
+    const own = await this.get(scope);
     let targets: string[];
     if (explicit) {
       if (!Array.isArray(request.sessionIds) || request.sessionIds.some(id => typeof id !== "string" || !id)) return actionFailure("INVALID_REQUEST", "sessionIds must be session ids");
@@ -1035,12 +1037,12 @@ export class WebRuntimeRouter {
       if (targets.length > MAX_BATCH_DELETE_IDS) return actionFailure("INVALID_REQUEST", `at most ${MAX_BATCH_DELETE_IDS} sessions per request`);
     } else {
       // The same filter the list pages use: a range deletes exactly what the list shows for it.
-      const { sessions } = await (await this.get(scope)).listSessions();
+      const { sessions } = await own.listSessions();
       targets = filterSessions(sessions, { before, q: request.q }).map(session => session.sessionId);
     }
     const live = (await Promise.allSettled([...this.repls.values()])).flatMap(entry => entry.status === "fulfilled" ? [entry.value] : []);
     const running = new Set(live.flatMap(repl => repl.runningSessionIds()));
-    const open = new Set([scope.sessionId, ...ids(request.protectSessionIds), ...live.filter(repl => repl.hasViewers()).map(repl => repl.currentSessionId())]);
+    const open = new Set([scope.sessionId, own.currentSessionId(), ...ids(request.protectSessionIds), ...live.filter(repl => repl.hasViewers()).map(repl => repl.currentSessionId())]);
     const summary: WebSessionBatchDeleteSummary = { dryRun: request.dryRun === true, matched: targets.length, deletable: 0, deleted: 0, skippedRunning: 0, skippedOpen: 0, failed: 0 };
     const plan = targets.map(sessionId => ({ sessionId, skip: running.has(sessionId) ? "skipped-running" as const : open.has(sessionId) ? "skipped-open" as const : undefined }));
     for (const item of plan) {
