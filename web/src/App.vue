@@ -3,9 +3,10 @@ import "./appearance.css"
 import "./split.css"
 import AppearanceSettings from "./components/AppearanceSettings.vue"
 import { createAppearanceController } from "./appearance-controller.mjs"
-import { authState, isIsolationAdmin } from './auth-state.mjs'
-import { appFetch, appUrl } from './app-url.mjs'
-import { isDesktop } from './local-resources.mjs'
+import { authState, authStorageSuffix, isIsolationAdmin } from './auth-state.mjs'
+import { appFetch, appRequest, appUrl } from './app-url.mjs'
+import { isDesktop, openExternalLink, openResource } from './local-resources.mjs'
+import { connectDesktopFileDrops } from './desktop-file-drop.mjs'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import ChromeIcon from './components/ChromeIcon.vue'
 import NeoDatePicker from './components/NeoDatePicker.vue'
@@ -27,6 +28,8 @@ import PromptConfigEditor from './components/PromptConfigEditor.vue'
 
 import SplitWorkspace from './SplitWorkspace.vue'
 import { SESSION_HOST, createSessionHost, sessionStateView } from './session-host.mjs'
+import { SESSION_TRANSPORT, createSessionTransport } from './session-transport.mjs'
+import { SESSION_ENVIRONMENT, createSessionEnvironment } from './session-environment.mjs'
 import { createSessionState } from './session-state.mjs'
 import { ADMIN_OWNER_STORAGE_KEY, actionErrorMessage, formatSessionTime, requestError } from './app-actions.mjs'
 import { provide } from 'vue'
@@ -1128,6 +1131,22 @@ function createMobileSession() {
   return newSession()
 }
 
+// Session views reach the runtime through this transport: base path, admin owner and the auth-required signal.
+provide(SESSION_TRANSPORT, createSessionTransport({ resolve: appUrl, request: appRequest }))
+// Tab bindings per signed-in user; an isolation administrator may view another owner's sessions; desktop shell abilities.
+provide(SESSION_ENVIRONMENT, createSessionEnvironment({
+  storageScope: authStorageSuffix,
+  access: {
+    isolated: () => authState.isolation,
+    adminViewing: isIsolationAdmin,
+    ownerUsername: () => authState.adminOwnerUsername,
+    selectOwner(owner) {
+      authState.adminOwnerUsername = owner
+      sessionStorage.setItem(ADMIN_OWNER_STORAGE_KEY, owner)
+    },
+  },
+  desktop: { available: () => isDesktop(), openExternal: openExternalLink, revealResource: openResource, connectFileDrops: connectDesktopFileDrops },
+}))
 provide(SESSION_HOST, createSessionHost({
   notify,
   requestConfirmation,

@@ -9,6 +9,8 @@ lerna-debug.log*
 
 node_modules
 dist
+dist-sdk
+dist-sdk-example
 .neoctl-web
 .run
 /workspace/

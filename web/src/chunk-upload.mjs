@@ -1,10 +1,10 @@
-import { appFetch } from './app-url.mjs'
 // Upload bounded Blob slices, never read/encode the entire file in memory.
-export async function uploadFileChunks(url, file, onProgress) {
-  const endpoint = new URL(url, globalThis.location?.href || 'http://localhost')
+// request(url, init) is the host's transport (resolution already applied to url).
+export async function uploadFileChunks(url, file, onProgress, { request: send = (target, init) => globalThis.fetch(target, init), origin = globalThis.location?.href || 'http://localhost' } = {}) {
+  const endpoint = new URL(url, origin)
   endpoint.pathname += '/chunks'
   const request = async (target, method, body) => {
-    const res = await appFetch(target, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined })
+    const res = await send(`${target.pathname}${target.search}`, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined })
     const value = await res.json()
     if (!res.ok || value?.ok === false || value?.error) throw new Error(value?.error || `上传失败 (${res.status})`)
     return value
@@ -64,7 +64,9 @@ function sendChunk(url, blob, offset, onProgress) {
     xhr.onerror = () => reject(new Error('上传失败：网络连接异常'))
     xhr.onabort = () => reject(new Error('上传已取消'))
     xhr.ontimeout = () => reject(new Error('分片上传超时'))
-    xhr.open('PATCH', url)
+    // Same-origin hosts get the resolved path; a host serving another origin needs the full URL.
+    const sameOrigin = !globalThis.location?.origin || url.origin === globalThis.location.origin
+    xhr.open('PATCH', sameOrigin ? `${url.pathname}${url.search}` : url.href)
     xhr.setRequestHeader('Content-Type', 'application/octet-stream')
     xhr.setRequestHeader('X-Upload-Offset', String(offset))
     xhr.send(blob)

@@ -21,8 +21,11 @@ function withAdminOwner(value) {
   target.searchParams.set('ownerUsername', authState.adminOwnerUsername);
   return `${target.pathname}${target.search}${target.hash}`;
 }
-export const appFetch = async (input, init) => {
-  const response = await globalThis.fetch(appUrl(input), init);
+export const appFetch = (input, init) => appRequest(appUrl(input), init);
+// A URL already resolved (base path, explicitly chosen owner) is sent as is: resolving again would
+// replace an owner the caller chose with the one viewed last.
+export const appRequest = async (input, init) => {
+  const response = await globalThis.fetch(input, init);
   if (response.status === 401 && !String(input).includes('/api/auth/')) {
     globalThis.dispatchEvent?.(new Event('neo-auth-required'));
   }

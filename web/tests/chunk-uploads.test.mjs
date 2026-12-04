@@ -81,7 +81,7 @@ test('client slices binary blobs, recovers lost chunk response without duplicati
   let sends = 0
   const chunks = []
   globalThis.fetch = async (url, options) => {
-    assert.equal(new URL(url).search, '?workspace=test')
+    assert.equal(new URL(url, 'http://localhost').search, '?workspace=test')
     let value
     if (String(url).includes('/complete')) value = { file: { absolutePath: '/tmp/test' } }
     else if (options.method === 'GET') value = { offset }
@@ -90,7 +90,7 @@ test('client slices binary blobs, recovers lost chunk response without duplicati
   }
   globalThis.XMLHttpRequest = class {
     upload = {}
-    open(method, url) { assert.equal(method, 'PATCH'); assert.equal(new URL(url).search, '?workspace=test') }
+    open(method, url) { assert.equal(method, 'PATCH'); assert.equal(new URL(url, 'http://localhost').search, '?workspace=test') }
     setRequestHeader(name, value) { if (name === 'X-Upload-Offset') assert.equal(Number(value), offset) }
     async send(blob) {
       assert.ok(blob instanceof Blob)
@@ -107,4 +107,32 @@ test('client slices binary blobs, recovers lost chunk response without duplicati
   assert.equal(result.file.absolutePath, '/tmp/test')
   assert.deepEqual(chunks, ['0123', '4567', '89'])
   assert.equal(values.at(-1), 1)
+})
+
+test('client sends JSON steps through the host transport, keeping the resolved path', async t => {
+  const oldXHR = globalThis.XMLHttpRequest
+  t.after(() => { globalThis.XMLHttpRequest = oldXHR })
+  const requested = []
+  let offset = 0
+  const request = async (url, init) => {
+    requested.push([init.method, url])
+    const value = String(url).includes('/complete') ? { file: { absolutePath: '/tmp/host' } } : { uploadId: 'host-id', chunkBytes: 8 }
+    return { ok: true, json: async () => value }
+  }
+  globalThis.XMLHttpRequest = class {
+    upload = {}
+    open(method, url) { assert.equal(url, '/base/api/uploads/chunks/host-id?workspace=w') }
+    setRequestHeader() {}
+    send(blob) {
+      offset += blob.size
+      this.status = 200
+      this.responseText = JSON.stringify({ offset })
+      this.onload()
+    }
+  }
+  const file = new File(['abcd'], 'host.bin')
+  const result = await uploadFileChunks('/base/api/uploads?workspace=w', file, () => {}, { request, origin: 'http://host.test' })
+  assert.equal(result.file.absolutePath, '/tmp/host')
+  assert.ok(requested.length >= 2)
+  for (const [, url] of requested) assert.match(url, /^\/base\/api\/uploads\/chunks/)
 })

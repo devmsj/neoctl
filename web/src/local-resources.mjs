@@ -3,8 +3,11 @@ export function isDesktop(scope = globalThis.window) {
   return typeof scope?.__TAURI__?.core?.invoke === 'function';
 }
 
+export function resourceActionText(label, desktop) {
+  return desktop ? `打开所在文件夹：${label || '资源'}` : `下载 ${label || '资源'}`;
+}
 export function resourceActionTitle(label, scope = globalThis.window) {
-  return isDesktop(scope) ? `打开所在文件夹：${label || '资源'}` : `下载 ${label || '资源'}`;
+  return resourceActionText(label, isDesktop(scope));
 }
 
 export async function openExternalLink(href, scope = globalThis.window) {

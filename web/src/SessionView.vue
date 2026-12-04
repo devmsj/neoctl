@@ -3,13 +3,7 @@ import "./rows-history.css"
 import { createTranscriptHistory } from "./transcript-history.mjs"
 import { reconcileActivitySnapshot, runtimeActivitySignal, terminalObservation, referencedImages } from "./tool-runtime-observation.mjs"
 import { applyActivityInput } from "./tool-input-changes.mjs"
-import ToolActivityRow from "./components/ToolActivityRow.vue"
-import ToolTurnConnector from "./components/ToolTurnConnector.vue"
 import { useToolConnections } from './tool-concurrency.mjs'
-import ToolActivityIcon from "./components/ToolActivityIcon.vue"
-import ToolObservation from "./components/ToolObservation.vue"
-import ProcessFoldRow from "./components/ProcessFoldRow.vue"
-import ObservationFeed from "./components/ObservationFeed.vue"
 import { useTranscriptMode, createProcessFolder, isProcessLine } from "./transcript-mode.mjs"
 import { isActivityLine, agentObservation } from "./tool-activity.mjs"
 import { useToolObservation, hasUnansweredToolActivity } from "./use-tool-observation.mjs"
@@ -20,41 +14,29 @@ import { createComposerDrafts, composerDraftKey, labelAttachments, PENDING_NEW_S
 import { executionLabel } from './execution-label.mjs'
 import { retrySecondsRemaining } from './retry-countdown.mjs'
 import './retry-countdown.css'
-import { authState, authStorageSuffix, isIsolationAdmin } from './auth-state.mjs'
-import { appFetch, appUrl } from './app-url.mjs'
-import { createBrowserAdapter, createSessionClient } from './session-client.mjs'
+import { useSessionEnvironment } from './session-environment.mjs'
+import { useSessionTransport } from './session-transport.mjs'
+import { createSessionClient } from './session-client.mjs'
 import { createDemoTrigger } from './demo-trigger.js'
-import { isDesktop, resourceActionTitle, openResource, openExternalLink } from './local-resources.mjs'
+import { resourceActionText } from './local-resources.mjs'
 import { imageFileType } from './attachment-input.mjs'
-import { connectDesktopFileDrops } from './desktop-file-drop.mjs'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { cleanSessionTitle } from './session-title.mjs'
 import { marked } from './markdown.mjs'
 import { renderMath } from './math-markdown.mjs'
-import TerminalOutputReader from './TerminalOutputReader.vue'
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/vue-virtual'
-import ChromeIcon from './components/ChromeIcon.vue'
-import CompactionModelView from './components/CompactionModelView.vue'
-import AgentCommCard from './components/AgentCommCard.vue'
-import ReasoningSlider from './components/ReasoningSlider.vue'
-import LoadingRing from './components/LoadingRing.vue'
-import SystemNotice from './components/SystemNotice.vue'
-import TaskStatusIcon from './components/TaskStatusIcon.vue'
-import AgentTreeIcon from './components/AgentTreeIcon.vue'
+import SessionTranscript from './components/SessionTranscript.vue'
+import SessionComposer from './components/SessionComposer.vue'
+import SessionDialogs from './components/SessionDialogs.vue'
+import { SESSION_VIEW } from './session-view-context.mjs'
 import { stableComputed } from './stable-view.mjs'
 import { highlightSource, normalizeCodeLanguage } from './code-highlight.mjs'
-import NeoSelect from './components/NeoSelect.vue'
-import PromptConfigEditor from './components/PromptConfigEditor.vue'
-import StreamingMarkdown from './components/StreamingMarkdown.vue'
-import ElapsedClock from './components/ElapsedClock.vue'
 // 撒粉暂时停用，组件源码保留以便恢复。
 // import DustStatusText from './components/DustStatusText.vue'
 import { createTranscriptFollow } from './transcript-follow.mjs'
 import { formatDuration, receiveTimings, timingElapsedMs, executionElapsedMs } from './core-timing.mjs'
-import CwdTreeNode from './components/CwdTreeNode.vue'
 import { callStatus } from './agent-task-presentation.mjs'
 import { formatModelDisplay } from './composer-presentation.mjs'
-import ExecutionSignal from './components/ExecutionSignal.vue'
 import { executionSignal } from './execution-signal.mjs'
 import { createUploadProgress } from './upload-progress.mjs'
 import { uploadFileChunks } from './chunk-upload.mjs'
@@ -62,13 +44,13 @@ import { createOriginalDimensions, originalDimensionFacts } from './image-origin
 import { originalImageResource, generatedImageMetadata, alphaChannelLabel } from './image-result-metadata.mjs'
 import { SESSION_HOST, createSessionHost } from './session-host.mjs'
 import { createSessionState } from './session-state.mjs'
-import { ADMIN_OWNER_STORAGE_KEY, actionErrorMessage, formatSessionTime, requestError } from './app-actions.mjs'
-import { inject, proxyRefs } from 'vue'
+import { actionErrorMessage, formatSessionTime, requestError } from './app-actions.mjs'
+import { inject, provide, proxyRefs } from 'vue'
 
 const props = defineProps({
   /** The page's main view: owns page-level input (keyboard, document clicks, desktop file drops). */
   primary: Boolean,
-  /** Keep the tab/session binding in sessionStorage so a reload reopens the same session. */
+  /** Keep the tab/session binding in the host's storage so a reload reopens the same session. */
   persistBinding: Boolean,
   /** Rendered. A hidden view keeps its connection and state. */
   visible: { type: Boolean, default: true },
@@ -87,11 +69,15 @@ const notify = message => host.notify(message)
 const requestConfirmation = options => host.requestConfirmation(options)
 const leaveAppearance = () => host.leaveAppearance()
 const theme = host.theme
+// Storage, who is looking and the desktop shell come from the host as well; see session-environment.mjs.
+const env = useSessionEnvironment()
+const isDesktop = () => env.desktop.available()
+const resourceActionTitle = label => resourceActionText(label, isDesktop())
 const controls = host.controls
 
 
 const composerActionPending = ref(false)
-const adminViewing = computed(isIsolationAdmin)
+const adminViewing = computed(() => env.access.adminViewing())
 const IMAGE_MAX_EDGE = 2048
 const IMAGE_MAX_BYTES = 1_800_000
 const IMAGE_MIN_QUALITY = 0.62
@@ -119,13 +105,15 @@ const LINE_TITLE_LABELS = {
   '文件下载': '文件下载',
 }
 
-const RUNTIME_TAB_ID_KEY = 'neoctl-web.tabId' + authStorageSuffix()
-const RUNTIME_SESSION_ID_KEY = 'neoctl-web.sessionId' + authStorageSuffix()
+// URLs, requests and streams come from the host (base path, auth owner); see session-transport.mjs.
+const transport = useSessionTransport()
+const RUNTIME_TAB_ID_KEY = env.storageKey('tabId')
+const RUNTIME_SESSION_ID_KEY = env.storageKey('sessionId')
 const MESSAGE_VIRTUAL_ESTIMATED_HEIGHT = 112
 const sessionClient = createSessionClient({
-  adapter: createBrowserAdapter({ resolve: appUrl, request: appFetch }),
+  adapter: transport,
   tabId: props.persistBinding ? getOrCreateRuntimeTabId() : '',
-  sessionId: props.persistBinding ? sessionStorage.getItem(RUNTIME_SESSION_ID_KEY) || '' : props.sessionId,
+  sessionId: props.persistBinding ? env.storage.get(RUNTIME_SESSION_ID_KEY) || '' : props.sessionId,
   createTabId: randomRuntimeId,
   persist: props.persistBinding ? persistRuntimeBinding : undefined,
   observedTaskId: () => agentView.taskId,
@@ -134,10 +122,10 @@ const sessionClient = createSessionClient({
 let runtimeSessionRepairing = false
 
 function getOrCreateRuntimeTabId() {
-  let id = sessionStorage.getItem(RUNTIME_TAB_ID_KEY)
+  let id = env.storage.get(RUNTIME_TAB_ID_KEY)
   if (!id) {
     id = randomRuntimeId()
-    sessionStorage.setItem(RUNTIME_TAB_ID_KEY, id)
+    env.storage.set(RUNTIME_TAB_ID_KEY, id)
   }
   return id
 }
@@ -158,9 +146,9 @@ function runtimeUrl(url) {
 }
 
 function persistRuntimeBinding({ tabId, sessionId }) {
-  sessionStorage.setItem(RUNTIME_TAB_ID_KEY, tabId)
-  if (sessionId) sessionStorage.setItem(RUNTIME_SESSION_ID_KEY, sessionId)
-  else sessionStorage.removeItem(RUNTIME_SESSION_ID_KEY)
+  env.storage.set(RUNTIME_TAB_ID_KEY, tabId)
+  if (sessionId) env.storage.set(RUNTIME_SESSION_ID_KEY, sessionId)
+  else env.storage.remove(RUNTIME_SESSION_ID_KEY)
 }
 /** Which agent the transcript shows: '' is the main agent; otherwise a subagent task (read-only). */
 const agentView = reactive({ taskId: props.observe, switching: false, entering: false, menuOpen: false, menuX: 0, menuY: 0 })
@@ -178,7 +166,7 @@ const composerDrafts = createComposerDrafts({ changed: () => {
   pendingNewDraft.value = draft && { ...draft, at: pendingNewDraft.value?.at || Date.now() }
 } })
 function currentComposerDraftKey() {
-  return composerDraftKey(state.session?.sessionId, adminViewing.value ? authState.adminOwnerUsername : '')
+  return composerDraftKey(state.session?.sessionId, adminViewing.value ? env.access.ownerUsername() : '')
 }
 /** The shown session was created here and has nothing persisted yet (no transcript, title or request). */
 function sessionFresh() {
@@ -209,10 +197,10 @@ const historyStatus = ref({ hasMore: false, loading: false, error: '' })
 const transcriptHistory = createTranscriptHistory({
   changed: value => { historyStatus.value = value },
   fetchPage: async ({ sessionId, before, epoch, signal }) => {
-    const url = new URL(runtimeUrl('/api/history'), location.href)
+    const url = new URL(runtimeUrl('/api/history'), transport.origin())
     url.searchParams.set('sessionId', sessionId)
     url.searchParams.set('before', String(before)); url.searchParams.set('epoch', epoch)
-    const response = await fetch(url, { signal })
+    const response = await transport.request(`${url.pathname}${url.search}`, { signal })
     const body = await response.json()
     if (!response.ok || body.error) throw new Error(body.error || '加载历史失败')
     return body
@@ -784,7 +772,7 @@ watch(() => props.visible, async (visible) => {
 let disposed = false
 onMounted(async () => {
   // Every view takes files dropped anywhere on it, so in a split each panel feeds its own session.
-  disconnectDesktopFileDrops = connectDesktopFileDrops({
+  disconnectDesktopFileDrops = env.desktop.connectFileDrops({
     getTarget: () => acceptsFileDrop.value ? viewRoot.value : null,
     onHover: (active) => { state.composerDropActive = active },
     onFiles: async (files) => {
@@ -797,7 +785,7 @@ onMounted(async () => {
       for (const file of files) {
         if (isImage(file)) {
           const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(file.absolutePath))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-          const response = await appFetch(runtimeUrl('/api/local-images/' + encoded))
+          const response = await sessionClient.request('/api/local-images/' + encoded)
           if (!response.ok) throw new Error(file.name + '：图片内容无法读取')
           await uploadFiles([new File([await response.blob()], file.name, { type: response.headers.get('Content-Type') || '' })])
         }
@@ -851,7 +839,7 @@ onBeforeUnmount(() => {
 
 async function fetchState(options = {}) {
   try {
-    const res = await appFetch(runtimeUrl('/api/state'))
+    const res = await sessionClient.request('/api/state')
     if (!res.ok) throw new Error(`state ${res.status}`)
     applySync(await res.json())
     return true
@@ -864,7 +852,7 @@ async function fetchState(options = {}) {
 async function fetchRuntimeContext() {
   state.runtimeContextLoading = true
   try {
-    const res = await appFetch(runtimeUrl('/api/runtime-context'))
+    const res = await sessionClient.request('/api/runtime-context')
     const payload = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(payload.error || `runtime-context ${res.status}`)
     applyRuntimeContext(payload)
@@ -880,7 +868,7 @@ async function fetchRuntimeContext() {
 async function fetchSessionTools() {
   state.sessionTools.loading = true
   try {
-    const res = await appFetch(runtimeUrl('/api/session-tools'))
+    const res = await sessionClient.request('/api/session-tools')
     const body = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(body.error || `session-tools ${res.status}`)
     state.sessionTools = { ...body, items: Array.isArray(body.items) ? body.items : [], loading: false }
@@ -905,7 +893,7 @@ async function updateSessionTool(item, mode) {
 async function fetchSessionPlugins() {
   state.sessionPlugins.loading = true
   try {
-    const res = await appFetch(runtimeUrl('/api/session-plugins'))
+    const res = await sessionClient.request('/api/session-plugins')
     const body = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(body.error || `session-plugins ${res.status}`)
     state.sessionPlugins = { ...body, items: Array.isArray(body.items) ? body.items : [], loading: false }
@@ -1361,7 +1349,7 @@ async function onRuntimeContextClick() {
   demoStarting.value = true
   const url = runtimeUrl('/api/demo')
   try {
-    const response = await appFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    const response = await transport.request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
     const result = await response.json()
     if (!response.ok || !result.ok) throw new Error(result.error || '无法进入演示模式')
     if (state.session?.sessionId === sessionId) notify('已进入演示模式')
@@ -1389,7 +1377,7 @@ async function submit() {
   resetComposerHeight()
   composerActionPending.value = true
   try {
-    const res = await appFetch(runtimeUrl('/api/submit'), {
+    const res = await sessionClient.request('/api/submit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: submitText, attachments: [...imageAttachments, ...fileAttachments] }),
@@ -1489,9 +1477,9 @@ async function reconcileSessionSetting(request, isLatest = () => true) {
   // owner again rather than reviving an already-applied pending patch forever.
   const revision = sessionSettingsSyncRevision
   try {
-    const target = new URL(request.url, window.location.origin)
-    target.pathname = '/api/state'
-    const res = await appFetch(`${target.pathname}${target.search}`, { cache: 'no-store' })
+    const target = new URL(request.url, transport.origin())
+    // A bare path again: resolve it (base path) before the request.
+    const res = await transport.fetch(`/api/state${target.search}`, { cache: 'no-store' })
     const snapshot = await res.json()
     if (res.ok && request.isCurrent() && isLatest() && revision === sessionSettingsSyncRevision) applySync(snapshot)
   } catch {
@@ -1711,7 +1699,7 @@ function toggleFastMode() {
       notify('切换失败，已恢复原状态')
       // This refresh is also owner-bound; never apply an old session's response.
       try {
-        const res = await appFetch(request.url.replace('/api/fast-mode?', '/api/state?'))
+        const res = await transport.request(request.url.replace('/api/fast-mode?', '/api/state?'))
         const snapshot = await res.json()
         if (res.ok && request.isCurrent() && version === fastModeMutationVersion) applySync(snapshot)
       } catch {}
@@ -1723,10 +1711,10 @@ async function resumeSession(sessionOrId, { quick = false } = {}) {
   if (!await leaveAppearance()) return
   const session = typeof sessionOrId === 'object' ? sessionOrId : { sessionId: sessionOrId }
   const sessionId = session.sessionId
-  const owner = adminViewing.value ? session.ownerUsername || authState.adminOwnerUsername : ''
+  const owner = adminViewing.value ? session.ownerUsername || env.access.ownerUsername() : ''
   const key = `${owner}:${sessionId}`
   if (quickPendingKey.value === key) return
-  if (isCurrentSession(sessionId) && (!adminViewing.value || owner === authState.adminOwnerUsername) && !quickPendingKey.value) {
+  if (isCurrentSession(sessionId) && (!adminViewing.value || owner === env.access.ownerUsername()) && !quickPendingKey.value) {
     host.showChat()
     return
   }
@@ -1738,20 +1726,18 @@ async function resumeSession(sessionOrId, { quick = false } = {}) {
   // Keep the current transcript visible while fetching a quick-switch target.
   state.sessionResumeLoading = !quick
   try {
-    const target = new URL(runtimeUrl('/api/state'), location.href)
+    const target = new URL(runtimeUrl('/api/state'), transport.origin())
     target.searchParams.set('sessionId', sessionId)
     if (owner) target.searchParams.set('ownerUsername', owner)
     // runtimeUrl already applies the app base; preserve the explicitly selected admin owner.
-    const response = await fetch(target.href, { signal: controller.signal })
-    if (response.status === 401) window.dispatchEvent(new Event('neo-auth-required'))
+    const response = await transport.request(`${target.pathname}${target.search}`, { signal: controller.signal })
     const snapshot = await response.json()
     if (version !== sessionOpenVersion) return
     if (!response.ok || snapshot.error || snapshot.session?.sessionId !== sessionId) throw requestError(snapshot, response.status)
     disconnectRuntimeEvents()
     resetSessionSettingsUi()
     if (adminViewing.value) {
-      authState.adminOwnerUsername = owner
-      sessionStorage.setItem(ADMIN_OWNER_STORAGE_KEY, owner)
+      env.access.selectOwner(owner)
     }
     sessionClient.bindSession(sessionId)
     const opened = snapshot.session
@@ -1880,7 +1866,7 @@ async function onPromptConfigSaved(result) {
 }
 
 async function postJson(url, body, scoped = false) {
-  const res = await appFetch(scoped ? url : runtimeUrl(url), {
+  const res = await transport.request(scoped ? url : runtimeUrl(url), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -2026,14 +2012,14 @@ function openCompactionDetail(line) {
 /** One page of the model-visible window of the open compaction line; loaded only when the dialog is open. */
 async function fetchCompactionDetailPage(before, limit) {
   const compaction = compactionDetailLine.value?.compaction
-  const url = new URL(runtimeUrl('/api/compaction-detail'), location.href)
+  const url = new URL(runtimeUrl('/api/compaction-detail'), transport.origin())
   url.searchParams.set('sessionId', String(state.session?.sessionId || sessionClient.sessionId || ''))
   url.searchParams.set('offset', String(compaction?.transcriptOffset ?? -1))
   if (limit) url.searchParams.set('limit', String(limit))
   if (before !== undefined) url.searchParams.set('before', String(before))
   // Observed subagent lines locate records in the child transcript.
   if (agentView.taskId) url.searchParams.set('observe', agentView.taskId)
-  const res = await appFetch(url.pathname + url.search)
+  const res = await transport.request(url.pathname + url.search)
   const body = await res.json().catch(() => ({}))
   if (!res.ok || body?.error || !body?.users) throw new Error(body?.error || '压缩记录加载失败')
   return body
@@ -2170,16 +2156,16 @@ async function handleDocumentResourceClick(event) {
   const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null
   if (!(anchor instanceof HTMLAnchorElement) || event.defaultPrevented) return
   if (anchor.dataset.resourceDownload !== 'true') {
-    if (isDesktop() && /^https?:|^mailto:/i.test(anchor.href) && (anchor.target === '_blank' || new URL(anchor.href).origin !== location.origin)) {
+    if (isDesktop() && /^https?:|^mailto:/i.test(anchor.href) && (anchor.target === '_blank' || new URL(anchor.href).origin !== new URL(transport.origin()).origin)) {
       event.preventDefault()
-      try { await openExternalLink(anchor.href) } catch (error) { notify(error.message || String(error)) }
+      try { await env.desktop.openExternal(anchor.href) } catch (error) { notify(error.message || String(error)) }
     }
     return
   }
   event.preventDefault()
   event.stopPropagation()
   if (isDesktop()) {
-    try { await openResource(anchor.href, { fetch: appFetch }) }
+    try { await env.desktop.revealResource(anchor.href, { fetch: transport.request }) }
     catch (error) { notify(error instanceof Error ? error.message : String(error || '无法打开文件')) }
     return // Never silently download a second copy after a native open failure.
   }
@@ -2189,7 +2175,7 @@ async function handleDocumentResourceClick(event) {
     return
   }
   try {
-    const response = await appFetch(anchor.href)
+    const response = await transport.request(anchor.href)
     if (!response.ok) {
       notify(response.status === 404 || response.status === 410 ? '下载链接已过期，请重新生成' : `下载失败（${response.status}）`)
       return
@@ -2522,7 +2508,7 @@ function runtimeToolSchema(tool) {
 }
 
 function openRuntimeContextModal(kind) {
-  if (authState.isolation && kind === 'prompt') return
+  if (env.access.isolated() && kind === 'prompt') return
   focusContextDialog('.runtime-context-modal')
   state.runtimeContextModal = kind
   state.runtimeContextDetail = undefined
@@ -2571,7 +2557,7 @@ async function openWorkspaceScope() {
   nextTick(() => document.querySelector('.workspace-scope-modal')?.focus())
   const request = captureSessionSetting('/api/cwd/scope')
   try {
-    const res = await appFetch(request.url)
+    const res = await transport.request(request.url)
     const result = await res.json()
     if (!res.ok || result.ok === false) throw requestError(result, res.status)
     if (!Array.isArray(result.paths)) throw new Error('服务需更新后重启')
@@ -2625,11 +2611,11 @@ async function browseCwd(path = state.cwdPicker.input) {
   state.cwdPicker.loading = true
   state.cwdPicker.error = ''
   try {
-    const target = new URL('/api/cwd', window.location.origin)
+    const target = new URL('/api/cwd', transport.origin())
     if (String(path || '').trim()) target.searchParams.set('path', String(path).trim())
-    const url = new URL(request.url, window.location.origin)
+    const url = new URL(request.url, transport.origin())
     if (target.searchParams.has('path')) url.searchParams.set('path', target.searchParams.get('path'))
-    const res = await appFetch(url.pathname + url.search)
+    const res = await transport.request(url.pathname + url.search)
     const result = await res.json().catch(() => ({}))
     if (!res.ok || result?.error || result?.ok === false) throw requestError(result, res.status)
     if (request.isCurrent()) applyCwdBrowseResult(result)
@@ -2663,11 +2649,11 @@ function applyCwdBrowseResult(result) {
 
 async function fetchCwdBranch(path) {
   const request = captureSessionSetting('/api/cwd')
-  const target = new URL('/api/cwd', window.location.origin)
+  const target = new URL('/api/cwd', transport.origin())
   target.searchParams.set('path', path)
-  const url = new URL(request.url, window.location.origin)
+  const url = new URL(request.url, transport.origin())
   url.searchParams.set('path', path)
-  const res = await appFetch(url.pathname + url.search)
+  const res = await transport.request(url.pathname + url.search)
   const result = await res.json().catch(() => ({}))
   if (!request.isCurrent()) throw new Error('Session changed')
   if (!res.ok || result?.error || result?.ok === false) throw requestError(result, res.status)
@@ -2978,9 +2964,9 @@ function linkedLineResources(line) {
 }
 
 function pluginResourceUrl(item) {
-  const url = new URL(item.url, window.location.origin)
+  const url = new URL(item.url, transport.origin())
   url.searchParams.set('theme', theme.value)
-  return url.origin === window.location.origin ? appUrl(`${url.pathname}${url.search}${url.hash}`) : url.href
+  return url.origin === transport.origin() ? transport.href(`${url.pathname}${url.search}${url.hash}`) : url.href
 }
 
 function pluginResourceHeight(item) {
@@ -2993,7 +2979,7 @@ function renderLineResources(line) {
   if (!resources.length) return linkify(escapeHtml(stripAnsi(lineText(line))))
   const items = resources.map((item, index) => {
     const label = escapeHtml(item.label || item.downloadName || `资源 ${index + 1}`)
-    const href = escapeHtml(appUrl(item.url))
+    const href = escapeHtml(transport.href(item.url))
     const size = item.sizeBytes ? formatBytes(item.sizeBytes) : ''
     const expires = item.expiresAt ? formatDownloadExpiry(item.expiresAt) : ''
     const meta = [size, expires].filter(Boolean).join('  ')
@@ -3024,7 +3010,7 @@ function enhanceExposedResourceLinks(html, resources) {
     const item = allowed.get(href)
     if (!item) continue
     anchor.classList.add('inline-resource-link', `inline-resource-${item.kind || 'link'}`)
-    anchor.setAttribute('href', appUrl(item.url))
+    anchor.setAttribute('href', transport.href(item.url))
     if (item.kind === 'download' || item.downloadName) {
       anchor.setAttribute('download', item.downloadName || item.label || '')
       anchor.removeAttribute('target')
@@ -3149,7 +3135,7 @@ function renderImageCreateResult(line) {
   return `<div class="image2-result"><div class="image2-summary"><strong>${escapeHtml(status)}</strong>${chips.map((chip) => `<span>${escapeHtml(chip)}</span>`).join('')}</div></div>`
 }
 
-const originalDimensions = createOriginalDimensions()
+const originalDimensions = createOriginalDimensions({ request: transport.fetch })
 const imageDimensionResults = ref([])
 let imageDimensionEpoch = 0
 const imageDimensionTarget = computed(() => {
@@ -3467,7 +3453,7 @@ async function uploadFiles(files) {
         progress.complete(index)
         continue
       }
-      const result = await uploadFileChunks(uploadUrl, file, (fraction) => progress.update(index, fraction))
+      const result = await uploadFileChunks(uploadUrl, file, (fraction) => progress.update(index, fraction), { request: transport.request, origin: transport.origin() })
       if (!result?.file?.absolutePath) throw new Error('upload response missing path')
       uploaded.push({
         kind: 'file',
@@ -4088,7 +4074,7 @@ function stripAnsi(value) {
 
 function safeHref(value) {
   try {
-    const url = new URL(value, window.location.href)
+    const url = new URL(value, transport.origin())
     return ['http:', 'https:', 'mailto:'].includes(url.protocol)
   } catch {
     return false
@@ -4128,6 +4114,61 @@ const api = {
 }
 const sessionApi = proxyRefs(api)
 defineExpose(api)
+
+// Each part reads only the refs used by its render effect. The context and handlers are created once per view.
+provide(SESSION_VIEW, {
+  // Shared by multiple parts
+  adminViewing, agentDisplayName, agentView, compactNumber, composerActionPending, env, isImageCreateResultLine,
+  lineTitle, observeAgent, runtimeProjectDocuments, runtimeTools, runtimeUrl, state, toggleRunPause,
+  toolResultStatus, transport,
+  // Transcript
+  activityEntranceIds, activityObserved, activityPaused, activityPinned, activityPinnedAnchor,
+  activityPinnedLine, activityTerminalTask, agentSwitchButton, agentSwitchLabel, agentToolExpanded,
+  agentToolPurposes, agentToolSummary, agentViewKey, commNoticePhase, commNoticePurpose, compactionObservation,
+  effectiveSessionPluginCount, embeddedLineResources, expandedCommNotices, exposedResourcesBeforeLine,
+  fetchRuntimeContext, foldOpen, foldRowMotion, formatBytes, historyStatus, historyView, imageCaption,
+  imageDownloadName, imagePreviewIdentity, isActivityLine, isAgentCommNotice, isAgentToolLine, isCompactionLine,
+  isDesktop, isFileMutationLine, isImageCreateLine, isPlanToolLine, isPromptUsageLine, isSystemNotice,
+  isTerminalToolLine, isToolGroup, lineElapsedText, lineFileAttachments, lineImagePreviews, lineResources,
+  lineText, linkedLineResources, liveFoldKey, loadEarlierHistory, measureObservationRow,
+  measureVirtualMessageElement, messageList, modeMotion, observationFeed, observationImages,
+  onRuntimeContextClick, onTranscriptHistoryScroll, openCompactionDetail, openProjectContext,
+  openRuntimeContextModal, openToolDetail, pinnedActivityLine, pluginResourceHeight, pluginResourceUrl,
+  removeOmittedImageDetails, renderAgentCommMarkdown, renderImageCreateStage, renderLine, renderLineResources,
+  renderMarkdownFragment, resourceActionTitle, retrySeconds, runtimePromptSections, setActivityPinnedAnchor,
+  shouldCollapseToolLine, showAgentSwitch, showFinishedClock, showMainObservation, showToolResultPreviews,
+  showTranscriptLoading, terminalOutputRevisions, toggleActivityPin, toggleAgentMenu, toggleAgentTool,
+  toggleCommNotice, toggleProcessFold, toggleToolGroup, toolGroupExpanded, toolGroupLabels, toolGroupPurposes,
+  toolStreamCurrentText, toolStreamOutput, toolStreamProgressText, toolStreamSteps, toolStreamStepsText,
+  transcript, transcriptElapsedMs, transcriptLoadingLabel, transcriptSignal, turnConnections,
+  viewTerminalOwnerId, virtualMessageRows, virtualMessageTotalHeight, virtualScrollMargin, visibleLines,
+  visibleToolPreviews,
+  // Composer and agent switch menu
+  activeAppPromptTitle, agentMenuItems, agentSwitchMenu, autosize, canOpenAgentBeside, clearAppPrompt,
+  closeAgentMenu, compactButtonLabel, composer, composerAction, composerActionLabel, composerContextHint,
+  composerContextLevel, composerContextShare, composerContextValue, composerFolding, composerForm,
+  composerHasDraft, composerIdle, composerInputHint, composerInputTokens, composerOutputHint,
+  composerOutputTokens, composerRunVisible, composerRunning, compressSession, controls, fileAttachmentLabel,
+  fileAttachmentMeta, fileAttachments, fileInput, handleComposerAction, handleComposerCompositionEnd,
+  handleComposerFocusIn, handleComposerFocusOut, handleComposerSurfacePress, handleFileInputChange,
+  handleKeydown, handlePaste, imageAttachments, input, modelName, openAgentBeside, openContextWindowModal,
+  openModelModal, openWorkspaceScope, queuedDisplayText, queuedFiles, queuedImages, removeAttachment,
+  retractQueuedInput, selectedFastMode, sendQueuedNow, submit, toggleFastMode, triggerFilePicker,
+  // Dialogs
+  SESSION_PLUGIN_MODE_OPTIONS, allBackgroundTasks, backgroundTaskDisplayTitle, backgroundTaskElapsed,
+  backgroundTaskKey, backgroundTaskPrompt, backgroundTaskTitle, browseCwd, closeBackgroundTaskDetail,
+  closeCompactionDetail, closeContextWindowModal, closeCwdPicker, closeImagePreview, closeModelModal,
+  closeProjectContext, closeRuntimeContextDetail, closeRuntimeContextModal, closeToolDetail,
+  closeWorkspaceScope, compactionDetailLine, compactionModeText, createCwdDirectory, deleteCwdDirectory,
+  effectiveSessionToolCount, fetchCompactionDetailPage, filteredModelOptions, formatSessionTime,
+  modelReasoningOptions, normalizeContextWindowDraft, onPromptConfigSaved, openBackgroundTaskDetail,
+  openCwdPicker, openImagePreview, openProjectContextDocument, openRuntimeToolDetail, removeWorkspacePath,
+  renderCompactionMarkdown, renderToolDetail, saveContextWindow, saveSessionModel, scopedImageUrl, selectCwd,
+  selectCwdTreeNode, toggleCwdTree, toolDetailKeydown, toolDetailLine, toolResultSummary, trapSettingsFocus,
+  updateSessionPlugin, updateSessionTool,
+  get teleportTo() { return props.teleportTo },
+})
+
 </script>
 
 <template>
@@ -4144,789 +4185,13 @@ defineExpose(api)
           <button v-if="showModeToggle" type="button" :class="['transcript-mode-button', { brief: transcriptMode === 'brief' }]" :aria-pressed="transcriptMode === 'brief'" aria-label="简略显示" :data-tooltip="transcriptMode === 'brief' ? '简略' : '详尽'" @click="toggleTranscriptMode">
             <svg viewBox="0 0 20 20" aria-hidden="true"><g class="tm-a"><circle cx="4.5" cy="5" r="1.3" /><path d="M8 5h8" /></g><g class="tm-b"><circle cx="4.5" cy="10" r="1.3" /><path d="M8 10h8" /></g><g class="tm-c"><circle cx="4.5" cy="15" r="1.3" /><path d="M8 15h8" /></g></svg>
           </button>
-          <div ref="transcript" @scroll.passive="onTranscriptHistoryScroll" class="transcript" :class="{'rows-transcript':historyView==='rows','agent-view-switching':agentView.switching,'agent-view-entering':agentView.entering,'mode-leaving':modeMotion==='leave','mode-entering':modeMotion==='enter'}" tabindex="0" :aria-label="state.observing ? `子代理对话记录（只读）：${agentDisplayName(state.observing)}` : '对话记录'" :aria-busy="agentView.switching">
-            <section v-if="state.runtimeContext || state.runtimeContextLoading || state.runtimeContextError" class="runtime-context-bar">
-              <div class="runtime-context-bar-title">
-                <ChromeIcon name="context" /><strong data-demo-trigger role="button" tabindex="0" @click="onRuntimeContextClick" @keydown.enter.prevent="onRuntimeContextClick" @keydown.space.prevent="onRuntimeContextClick">运行上下文</strong>
-              </div>
-              <div v-if="state.runtimeContext" class="runtime-context-bar-actions">
-                <button v-if="!authState.isolation" type="button" :data-tooltip="'系统提示词 ' + runtimePromptSections.length" :aria-label="'系统提示词 ' + runtimePromptSections.length" @click="openRuntimeContextModal('prompt')"><ChromeIcon name="prompts" /><strong>{{ runtimePromptSections.length }}</strong></button>
-                <button type="button" :data-tooltip="'工具 ' + runtimeTools.length" :aria-label="'工具 ' + runtimeTools.length" @click="openRuntimeContextModal('tools')"><ChromeIcon name="tools" /><strong>{{ runtimeTools.length }}</strong></button>
-                <button type="button" :data-tooltip="'插件 ' + effectiveSessionPluginCount" :aria-label="'插件 ' + effectiveSessionPluginCount" @click="openRuntimeContextModal('plugins')"><ChromeIcon name="plugins" /><strong>{{ effectiveSessionPluginCount }}</strong></button>
-              </div>
-              <button v-else-if="state.runtimeContextError" type="button" class="runtime-context-retry" data-tooltip="重新加载上下文" aria-label="重新加载上下文" @click="fetchRuntimeContext"><ChromeIcon name="refresh" /></button>
-              <span v-else class="runtime-context-syncing" role="status" aria-label="同步运行上下文" data-tooltip="同步运行上下文"><LoadingRing /></span>
-            </section>
-            <section v-if="runtimeProjectDocuments.length" class="runtime-context-bar project-context-bar">
-              <div class="runtime-context-bar-title"><ChromeIcon name="document" /><strong>项目上下文</strong></div>
-              <div class="runtime-context-bar-actions">
-                <button type="button" :data-tooltip="'项目文档 ' + runtimeProjectDocuments.length" :aria-label="'项目文档 ' + runtimeProjectDocuments.length" @click="openProjectContext"><ChromeIcon name="document" /><strong>{{ runtimeProjectDocuments.length }}</strong></button>
-              </div>
-            </section>
+          <SessionTranscript />
 
-            <div v-if="historyStatus.error" class="history-retry" role="status"><button type="button" @click="loadEarlierHistory">历史加载失败，点击重试</button></div>
-            <div ref="messageList" class="virtual-message-list" :class="{'rows-history':historyView==='rows'}" :style="{ height: `${virtualMessageTotalHeight}px` }">
-            <ToolTurnConnector v-if="historyView==='rows'" :connections="turnConnections" :host="messageList" />
-            <template v-for="virtualRow in virtualMessageRows" :key="virtualRow.key">
-              <div
-                :ref="measureVirtualMessageElement"
-                class="virtual-message-row"
-                :class="foldRowMotion(visibleLines[virtualRow.index])?.class"
-                :data-index="virtualRow.index"
-                :data-line-id="visibleLines[virtualRow.index]?.id"
-                :style="{ transform: `translateY(${virtualRow.start - virtualScrollMargin}px)`, '--fold-index': foldRowMotion(visibleLines[virtualRow.index])?.index ?? 0 }"
-              >
-              <template v-for="line in [visibleLines[virtualRow.index]]" :key="line.id">
-
-              <ProcessFoldRow v-if="line.kind==='process-fold'" :fold="line" :expanded="foldOpen(line)" :running="showTranscriptLoading && line.foldKey===liveFoldKey" :paused="activityPaused" @toggle="toggleProcessFold(line, $event)" />
-              <SystemNotice v-else-if="isSystemNotice(line)" :text="lineText(line)" />
-              <div v-else-if="historyView==='rows' && isActivityLine(line)" class="tool-history-entry" :class="{'is-tool-group-start':!isActivityLine(visibleLines[virtualRow.index-1]) && visibleLines[virtualRow.index-1]?.kind!=='thinking' && visibleLines[virtualRow.index-1]?.kind!=='process-fold'}">
-                <ToolActivityRow :line="line" :entering="activityEntranceIds.has(line.id)" @entered="activityEntranceIds.delete(line.id)" :terminal-task="activityTerminalTask(line)" :pinned="activityPinned===line.id" :paused="activityPaused" :images="lineImagePreviews(line)" :download-name="imageDownloadName" :resource-url="pluginResourceUrl" :resource-height="pluginResourceHeight" @observe="toggleActivityPin" @details="openToolDetail" />
-                <div v-if="line.id===activityPinned" :ref="setActivityPinnedAnchor" class="tool-pinned-observation-anchor"></div>
-              </div>
-              <div v-else-if="historyView==='rows' && isAgentCommNotice(line)" class="tool-history-entry agent-comm-entry" :class="{'is-tool-group-start':!isActivityLine(visibleLines[virtualRow.index-1]) && visibleLines[virtualRow.index-1]?.kind!=='thinking' && visibleLines[virtualRow.index-1]?.kind!=='process-fold'}">
-                <div class="tool-activity-entry" data-tool="subagent_report" :data-phase="commNoticePhase(line)">
-                  <button class="tool-activity-row" type="button" :aria-pressed="expandedCommNotices.has(line.id)" :aria-expanded="expandedCommNotices.has(line.id)" :data-tooltip="commNoticePurpose(line)" @click="toggleCommNotice($event, line)"><ToolActivityIcon name="subagent_report" :phase="commNoticePhase(line)" :paused="activityPaused"/><span class="activity-purpose">{{ commNoticePurpose(line) }}</span><svg v-if="expandedCommNotices.has(line.id)" class="activity-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3h8l-1 7 4 4v2H5v-2l4-4zM12 16v6"/></svg></button>
-                </div>
-                <section v-if="expandedCommNotices.has(line.id)" class="tool-observation is-pinned is-rich is-comm" aria-label="活动内容"><div class="tool-observation-viewport" tabindex="0"><AgentCommCard :comm="line.agentComm" :render="renderAgentCommMarkdown" :open-agent="observeAgent" :clamp="false" /></div></section>
-              </div>
-              <div v-else-if="historyView==='rows' && line.kind==='thinking'" class="thinking-history-entry">
-                <button type="button" class="tool-activity-row thinking-activity-row" :data-live="line.live===true||undefined" :aria-pressed="activityPinned===line.id" @click="toggleActivityPin(line, $event)"><ToolActivityIcon class="reasoning-icon" name="thinking" :phase="line.live?'running':'completed'" :paused="activityPaused"/><span class="activity-purpose">思考</span><svg v-if="activityPinned===line.id" class="activity-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3h8l-1 7 4 4v2H5v-2l4-4zM12 16v6"/></svg></button>
-                <div v-if="line.id===activityPinned" :ref="setActivityPinnedAnchor" class="tool-pinned-observation-anchor"></div>
-              </div>
-              <article v-else-if="isToolGroup(line)" :class="['message', 'tool-group-message', { live: line.live, expanded: toolGroupExpanded(line) }]">
-                <div class="tool-group-shell">
-                  <button type="button" class="tool-group-trigger" :aria-expanded="toolGroupExpanded(line)" @click="toggleToolGroup(line, $event)">
-                    <span class="tool-group-label">
-                      <template v-for="(label, labelIndex) in toolGroupLabels(line)" :key="label.name">
-                        <span class="tool-group-label-name">{{ label.name }}</span><span v-if="label.count > 1" class="tool-group-label-count">×{{ label.count }}</span><span v-if="labelIndex < toolGroupLabels(line).length - 1" class="tool-group-label-separator">、</span>
-                      </template>
-                    </span>
-                    <span class="tool-group-chevron" aria-hidden="true"></span>
-                  </button>
-                  <TransitionGroup v-if="!toolGroupExpanded(line) && toolGroupPurposes(line).length" name="tool-purpose" tag="div" class="tool-group-purposes">
-                    <div
-                      v-for="(purpose, purposeIndex) in toolGroupPurposes(line)"
-                      :key="purpose.id"
-                      :class="['tool-group-purpose', { live: purpose.live }]"
-                      :style="{ '--purpose-index': purposeIndex }"
-                    >
-                      <span>{{ purpose.text }}</span>
-                    </div>
-                  </TransitionGroup>
-                  <div v-if="toolGroupExpanded(line)" class="tool-group-lines">
-                    <div v-for="item in line.lines" :key="item.id" :class="['tool-group-result', `kind-${item.kind || 'system'}`]">
-                      <details v-if="item.kind === 'thinking'" class="reasoning-sheet" :open="item.live || undefined">
-                        <summary>
-                          <ToolActivityIcon class="reasoning-icon" name="thinking" :phase="item.live ? 'running' : 'completed'" :paused="activityPaused" />
-                          <span class="reasoning-heading">思考</span>
-                        </summary>
-                        <div v-if="String(item.text || '').trim()" class="reasoning-reveal">
-                          <div class="reasoning-paper">
-                            <div class="message-text markdown reasoning-text" v-html="renderLine(item)"></div>
-                          </div>
-                        </div>
-                      </details>
-                      <section v-else-if="isCompactionLine(item)" :class="['compaction-context-bar', { current: item.compaction.current }]" role="button" tabindex="0" aria-label="查看压缩上下文" @click="openCompactionDetail(item)" @keydown.enter.prevent="openCompactionDetail(item)" @keydown.space.prevent="openCompactionDetail(item)">
-                    <div class="compaction-context-title"><ChromeIcon name="compact" /><strong>上下文已压缩</strong></div>
-                    <div class="compaction-context-actions">
-                      <span :data-tooltip="'摘要 ' + String(item.compaction.summary || '').length + ' 字符'"><ChromeIcon name="document" /><strong>{{ compactNumber(String(item.compaction.summary || '').length) }}</strong></span>
-                      <span v-if="item.compaction.imageCount" :data-tooltip="'图片引用 ' + item.compaction.imageCount"><ChromeIcon name="image" /><strong>{{ item.compaction.imageCount }}</strong></span>
-                      <ChromeIcon class="context-chevron" name="chevron" />
-                    </div>
-                  </section>
-                      <div v-else-if="shouldCollapseToolLine(item)" :class="['tool-result-summary', `status-${toolResultStatus(item).key}`]">
-                        <div class="tool-result-title-row">
-                          <svg :class="['tool-result-diamond', { spinning: item.live }]" viewBox="0 0 20 20" aria-hidden="true">
-                            <path d="M10 2.75 17.25 10 10 17.25 2.75 10Z" />
-                          </svg>
-                          <strong class="tool-result-name">{{ lineTitle(item) }}</strong>
-                          <span v-if="lineElapsedText(item)" class="elapsed-pill">{{ lineElapsedText(item) }}</span>
-                          <span v-if="toolResultStatus(item).key === 'failed'" class="tool-result-failure-mark" aria-label="执行失败">×</span>
-
-                        </div>
-                        <div class="tool-result-detail-row">
-                          <p v-if="item.toolDisplay?.purpose || item.toolDisplay?.subject" class="tool-result-primary">{{ item.toolDisplay?.purpose || item.toolDisplay?.subject }}</p>
-                          <p v-if="item.toolError">{{ item.toolError }}</p>
-                          <div v-if="isAgentToolLine(item) && toolStreamSteps(item).length" class="tool-group-shell">
-                            <button type="button" class="tool-group-trigger" :aria-expanded="agentToolExpanded(item)" @click="toggleAgentTool(item, $event)">
-                              <span class="tool-group-label">
-                                <template v-for="(tool, toolIndex) in agentToolSummary(item)" :key="tool.name">
-                                  <span class="tool-group-label-name">{{ tool.label }}</span><span v-if="tool.count > 1" class="tool-group-label-count">×{{ tool.count }}</span><span v-if="toolIndex < agentToolSummary(item).length - 1" class="tool-group-label-separator">、</span>
-                                </template>
-                              </span>
-                              <span class="tool-group-chevron" aria-hidden="true"></span>
-                            </button>
-                            <div v-if="agentToolExpanded(item)" class="tool-group-purposes">
-                              <div v-for="(purpose, purposeIndex) in agentToolPurposes(item)" :key="purpose.key" class="tool-group-purpose" :style="{ '--purpose-index': purposeIndex }"><span>{{ purpose.purpose }}</span></div>
-                            </div>
-                          </div>
-                          <p v-else-if="!isFileMutationLine(item) && toolStreamCurrentText(item)" class="tool-result-primary">{{ toolStreamCurrentText(item) }}<span v-if="toolStreamProgressText(item)"> {{ toolStreamProgressText(item) }}</span></p>
-                          <div v-if="!isFileMutationLine(item) && !isAgentToolLine(item) && toolStreamSteps(item).length" class="tool-result-previews">
-                            <section class="tool-result-preview kind-list"><pre tabindex="0">{{ toolStreamStepsText(item) }}</pre></section>
-                          </div>
-                          <div v-if="!isAgentToolLine(item) && toolStreamOutput(item) && (!isTerminalToolLine(item) || item.live === true)" class="tool-result-previews">
-                            <section class="tool-result-preview kind-code"><pre tabindex="0">{{ toolStreamOutput(item) }}</pre></section>
-                          </div>
-                          <div v-if="!isAgentToolLine(item) && showToolResultPreviews(item)" class="tool-result-previews">
-                            <section v-for="(preview, previewIndex) in visibleToolPreviews(item)" :key="`${preview.kind}-${previewIndex}`" :class="['tool-result-preview', `kind-${preview.kind}`]">
-
-                              <pre tabindex="0">{{ preview.content }}</pre>
-                            </section>
-                          </div>
-                        </div>
-                      </div>
-                      <div v-else>
-                        <div v-if="!isPlanToolLine(item)" class="message-head"><strong>{{ lineTitle(item) }}</strong><span v-if="item.toolName && toolResultStatus(item).key === 'failed'" class="tool-result-failure-mark" aria-label="执行失败">×</span></div>
-                        <div class="message-text markdown" v-html="renderLine(item)"></div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </article>
-              <article v-else :aria-label="historyView==='rows' && ['user','assistant'].includes(line.kind)?lineTitle(line):undefined" :class="['message', line.kind || 'system', { live: line.live, 'prompt-usage': isPromptUsageLine(line), 'context-compaction': isCompactionLine(line), 'compact-tool': shouldCollapseToolLine(line) }]">
-              <div v-if="!isCompactionLine(line) && !(historyView==='rows' && ['user','assistant'].includes(line.kind))" :class="['message-marker', { spinning: line.live }]">
-                <svg class="message-marker-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.75 17.25 10 10 17.25 2.75 10Z" /></svg>
-              </div>
-              <div v-if="isCompactionLine(line)" class="message-body compaction-message-body">
-                <section :class="['compaction-context-bar', { current: line.compaction.current }]" role="button" tabindex="0" aria-label="查看压缩上下文" @click="openCompactionDetail(line)" @keydown.enter.prevent="openCompactionDetail(line)" @keydown.space.prevent="openCompactionDetail(line)">
-                    <div class="compaction-context-title"><ChromeIcon name="compact" /><strong>上下文已压缩</strong></div>
-                    <div class="compaction-context-actions">
-                      <span :data-tooltip="'摘要 ' + String(line.compaction.summary || '').length + ' 字符'"><ChromeIcon name="document" /><strong>{{ compactNumber(String(line.compaction.summary || '').length) }}</strong></span>
-                      <span v-if="line.compaction.imageCount" :data-tooltip="'图片引用 ' + line.compaction.imageCount"><ChromeIcon name="image" /><strong>{{ line.compaction.imageCount }}</strong></span>
-                      <ChromeIcon class="context-chevron" name="chevron" />
-                    </div>
-                  </section>
-              </div>
-              <div v-else-if="line.kind === 'thinking'" class="message-body reasoning-body">
-                <details class="reasoning-sheet" :open="line.live || undefined">
-                  <summary>
-                    <ToolActivityIcon class="reasoning-icon" name="thinking" :phase="line.live ? 'running' : 'completed'" :paused="activityPaused" />
-                    <span class="reasoning-heading">思考</span>
-                    <span v-if="lineElapsedText(line)" class="reasoning-elapsed">{{ lineElapsedText(line) }}</span>
-                  </summary>
-                  <div v-if="String(line.text || '').trim()" class="reasoning-reveal">
-                    <div class="reasoning-paper">
-                      <div class="message-text markdown reasoning-text" v-html="renderLine(line)"></div>
-                    </div>
-                  </div>
-                </details>
-              </div>
-              <div v-else class="message-body">
-                <div v-if="!(historyView==='rows' && ['user','assistant'].includes(line.kind)) && !isPlanToolLine(line) && (line.kind !== 'tool' || lineResources(line).length) && !shouldCollapseToolLine(line)" class="message-head">
-                  <strong>{{ lineTitle(line) }}</strong>
-                  <span v-if="line.toolName && toolResultStatus(line).key === 'failed'" class="tool-result-failure-mark" aria-label="执行失败">×</span>
-                  <span v-if="!line.toolName && line.titleStatus">{{ line.titleStatus }}</span>
-                  <span v-if="lineElapsedText(line)" class="elapsed-pill">{{ lineElapsedText(line) }}</span>
-                </div>
-                <div v-if="isImageCreateLine(line)" class="image2-result-shell">
-                  <div class="message-text markdown image2-stage-wrap" v-html="renderImageCreateStage(line)"></div>
-                  <template v-for="images in [lineImagePreviews(line)]" :key="`${line.id}-image2-images`">
-                    <div v-if="images.length" class="message-image-attachments image2-output-images">
-                      <figure v-for="(item, index) in images" :key="imagePreviewIdentity(item) || item.previewUrl || index" :class="['message-image-attachment', { 'image-unavailable': !item.available }]">
-                        <button v-if="item.available && item.previewUrl" type="button" class="image-preview-trigger" :data-preview-src="appUrl(item.originalUrl || item.previewUrl)" :aria-label="`预览 ${imageCaption(item, index)}`">
-                          <img :src="appUrl(item.previewUrl)" :alt="imageCaption(item, index)" loading="lazy" decoding="async" />
-                        </button>
-                        <div v-else class="image-unavailable-placeholder" role="status">图片不可用</div>
-                        <figcaption>{{ imageCaption(item, index) }}</figcaption>
-                        <div class="image-card-actions">
-                          <a v-if="item.available && item.previewUrl" class="image-download" :data-tooltip="resourceActionTitle(imageCaption(item, index))" :aria-label="resourceActionTitle(imageCaption(item, index))" :href="appUrl(item.originalUrl || item.previewUrl)" :download="imageDownloadName(item, index)" data-resource-download="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path :d="isDesktop() ? 'M3 7V5h6l2 2h10v13H3V7Zm0 3h18' : 'M12 3v12m-4-4 4 4 4-4M5 16v5h14v-5'" /></svg>{{ isDesktop() ? '' : '下载' }}<span v-if="item.sizeBytes !== undefined" class="attachment-size">{{ formatBytes(item.sizeBytes) }}</span></a>
-                          <button v-if="index === 0 && isImageCreateResultLine(line)" type="button" class="image2-detail-button" @click="openToolDetail(line)">详情</button>
-                        </div>
-                      </figure>
-                    </div>
-                    <button v-else-if="isImageCreateResultLine(line)" type="button" class="image2-detail-button" @click="openToolDetail(line)">详情</button>
-                  </template>
-                </div>
-                <div v-else-if="shouldCollapseToolLine(line)" :class="['tool-result-summary', `status-${toolResultStatus(line).key}`]">
-                  <div class="tool-result-title-row">
-                    <svg :class="['tool-result-diamond', { spinning: line.live }]" viewBox="0 0 20 20" aria-hidden="true">
-                      <path d="M10 2.75 17.25 10 10 17.25 2.75 10Z" />
-                    </svg>
-                    <strong class="tool-result-name">{{ lineTitle(line) }}</strong>
-                    <span v-if="lineElapsedText(line)" class="elapsed-pill">{{ lineElapsedText(line) }}</span>
-                    <span v-if="toolResultStatus(line).key === 'failed'" class="tool-result-failure-mark" aria-label="执行失败">×</span>
-
-                  </div>
-                  <div class="tool-result-detail-row">
-                    <p v-if="line.toolDisplay?.purpose || line.toolDisplay?.subject" class="tool-result-primary">
-                      {{ line.toolDisplay?.purpose || line.toolDisplay?.subject }}
-                    </p>
-                    <p v-if="line.toolError">{{ line.toolError }}</p>
-                    <div v-if="isAgentToolLine(line) && toolStreamSteps(line).length" class="tool-group-shell">
-                      <button type="button" class="tool-group-trigger" :aria-expanded="agentToolExpanded(line)" @click="toggleAgentTool(line, $event)">
-                        <span class="tool-group-label">
-                          <template v-for="(tool, toolIndex) in agentToolSummary(line)" :key="tool.name">
-                            <span class="tool-group-label-name">{{ tool.label }}</span><span v-if="tool.count > 1" class="tool-group-label-count">×{{ tool.count }}</span><span v-if="toolIndex < agentToolSummary(line).length - 1" class="tool-group-label-separator">、</span>
-                          </template>
-                        </span>
-                        <span class="tool-group-chevron" aria-hidden="true"></span>
-                      </button>
-                      <div v-if="agentToolExpanded(line)" class="tool-group-purposes">
-                        <div v-for="(purpose, purposeIndex) in agentToolPurposes(line)" :key="purpose.key" class="tool-group-purpose" :style="{ '--purpose-index': purposeIndex }"><span>{{ purpose.purpose }}</span></div>
-                      </div>
-                    </div>
-                    <p v-else-if="!isFileMutationLine(line) && toolStreamCurrentText(line)" class="tool-result-primary">{{ toolStreamCurrentText(line) }}<span v-if="toolStreamProgressText(line)"> {{ toolStreamProgressText(line) }}</span></p>
-                    <div v-if="!isFileMutationLine(line) && !isAgentToolLine(line) && toolStreamSteps(line).length" class="tool-result-previews">
-                      <section class="tool-result-preview kind-list"><pre tabindex="0">{{ toolStreamStepsText(line) }}</pre></section>
-                    </div>
-                    <div v-if="!isAgentToolLine(line) && toolStreamOutput(line) && (!isTerminalToolLine(line) || line.live === true)" class="tool-result-previews">
-                      <section class="tool-result-preview kind-code"><pre tabindex="0">{{ toolStreamOutput(line) }}</pre></section>
-                    </div>
-                    <div v-if="!isAgentToolLine(line) && showToolResultPreviews(line)" class="tool-result-previews">
-                      <section v-for="(preview, previewIndex) in visibleToolPreviews(line)" :key="`${preview.kind}-${previewIndex}`" :class="['tool-result-preview', `kind-${preview.kind}`]">
-
-                        <pre tabindex="0">{{ preview.content }}</pre>
-                      </section>
-                    </div>
-                  </div>
-                </div>
-                <template v-else>
-                  <template v-if="embeddedLineResources(line).length">
-                    <div class="plugin-resource-stack">
-                      <iframe
-                        v-for="resource in embeddedLineResources(line)"
-                        :key="resource.url"
-                        class="plugin-resource-frame"
-                        :src="pluginResourceUrl(resource)"
-                        :title="resource.label || '插件资源'"
-                        :style="{ height: `${pluginResourceHeight(resource)}px` }"
-                        loading="lazy"
-                        allow="fullscreen"
-                        allowfullscreen
-                      ></iframe>
-                    </div>
-                    <div v-if="linkedLineResources(line).length" class="message-text markdown" v-html="renderLineResources(line)"></div>
-                  </template>
-                  <div v-else-if="line.kind === 'assistant' && line.live" class="message-text markdown streaming-markdown">
-                    <StreamingMarkdown :text="line.text || ''" :exposed-resources="exposedResourcesBeforeLine(line)" />
-                  </div>
-                  <div v-else-if="!removeOmittedImageDetails(line)" class="message-text markdown" v-html="renderLine(line)"></div>
-                  <div v-if="lineFileAttachments(line).length" class="message-file-attachments">
-                    <span v-for="file in lineFileAttachments(line)" :key="file.url" class="message-file-attachment">{{ file.name }}</span>
-                  </div>
-                  <template v-for="images in [lineImagePreviews(line)]" :key="`${line.id}-images`">
-                    <div v-if="images.length" class="message-image-attachments chat-image-thumbnails">
-                      <figure v-for="(item, index) in images" :key="imagePreviewIdentity(item) || item.previewUrl || index" :class="['message-image-attachment', { 'image-unavailable': !item.available }]">
-                        <button v-if="item.available && item.previewUrl" type="button" class="image-preview-trigger" :data-preview-src="appUrl(item.originalUrl || item.previewUrl)" aria-label="放大预览图片">
-                          <img :src="appUrl(item.previewUrl)" alt="图片" loading="lazy" decoding="async" />
-                        </button>
-                        <div v-else class="image-unavailable-placeholder" role="status">图片不可用</div>
-                      </figure>
-                    </div>
-                  </template>
-                </template>
-              </div>
-              </article>
-              </template>
-              </div>
-            </template>
-            </div>
-            <!-- The live preview sits after the rows, not inside one: a new step never moves it between rows,
-                 and its height never feeds back into virtual row measurement. -->
-            <Transition name="main-observation" appear><div v-if="historyView==='rows' && showMainObservation" class="observation-presence main-observation-presence"><div class="observation-presence-content">
-              <ObservationFeed :entries="observationFeed" :current-id="activityObserved?.id" :render-text="renderLine" :owner-session-id="viewTerminalOwnerId" :paused="activityPaused" :revision-of="line => terminalOutputRevisions.get(line?.observation?.session_id || line?.activity?.input?.session_id)||0" :images-of="observationImages" />
-            </div></div></Transition>
-            <Teleport v-if="historyView==='rows' && activityPinnedAnchor" :to="activityPinnedAnchor">
-              <ToolObservation @height="measureObservationRow(activityPinnedAnchor)" :render-text="renderLine" v-if="pinnedActivityLine" variant="pinned" :line="pinnedActivityLine" :terminal-revision="terminalOutputRevisions.get(pinnedActivityLine?.observation?.session_id || pinnedActivityLine?.activity?.input?.session_id)||0" :owner-session-id="viewTerminalOwnerId" :images="observationImages(activityPinnedLine)" :paused="activityPaused" :comm-render="renderAgentCommMarkdown" :comm-open="observeAgent" @details="openToolDetail" />
-            </Teleport>
-            <ToolObservation v-if="compactionObservation" class="compaction-observation" variant="main" :line="compactionObservation" :render-markdown="renderMarkdownFragment" :owner-session-id="state.session?.sessionId" :paused="activityPaused" />
-            <!-- One persistent status row: the run state on the left changes while streaming, the agent switch on the right stays mounted. -->
-            <div v-if="showTranscriptLoading || showFinishedClock || showAgentSwitch" class="message-loading" role="status" :aria-live="showTranscriptLoading ? 'polite' : undefined">
-              <div class="message-loading-body">
-                <ElapsedClock v-if="!showTranscriptLoading && showFinishedClock" :elapsed-ms="transcriptElapsedMs" :completed="state.coreQueryTiming?.outcome === 'completed'" />
-                <template v-if="showTranscriptLoading">
-                <ElapsedClock :elapsed-ms="transcriptElapsedMs" :show-zero="true" />
-                <span v-if="transcriptElapsedMs !== undefined" class="execution-signal-divider" aria-hidden="true"></span>
-                <button v-if="retrySeconds !== undefined" class="execution-retry" type="button" :disabled="composerActionPending || adminViewing || !!state.observing" :aria-label="`取消自动重试（${retrySeconds} 秒）`" :data-tooltip="`${retrySeconds} 秒后自动重试，点击取消`" @click="toggleRunPause()">
-                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 4 10 6-10 6Z" /></svg>
-                  <span class="execution-retry-count" aria-hidden="true">{{ retrySeconds }}</span>
-                </button>
-                <button v-else-if="state.runControl.canResume || state.runControl.state === 'resuming'" class="execution-resume" type="button" :disabled="composerActionPending || adminViewing || state.runControl.state === 'resuming'" :aria-busy="composerActionPending || state.runControl.state === 'resuming'" aria-label="继续执行" data-tooltip="继续执行" @click="state.runControl.canResume && toggleRunPause()">
-                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 4 10 6-10 6Z" /></svg>
-                </button>
-                <ExecutionSignal v-else :mode="transcriptSignal.mode" :tools="transcriptSignal.tools" :wait-started-at="state.status?.responseWaitStartedAt" :session-key="agentViewKey" :paused="!state.connected || transcriptSignal.mode === 'paused'" :label="transcriptLoadingLabel" />
-                </template>
-                <span v-if="showAgentSwitch && (showTranscriptLoading || showFinishedClock)" class="execution-signal-divider" aria-hidden="true"></span>
-                <button v-if="showAgentSwitch" ref="agentSwitchButton" type="button" :class="['agent-switch-button', { observing: !!state.observing, open: agentView.menuOpen }]" aria-haspopup="menu" :aria-expanded="agentView.menuOpen" :aria-label="agentSwitchLabel" :data-tooltip="agentSwitchLabel" @click.stop="toggleAgentMenu"><AgentTreeIcon :active="state.observing ? 'sub' : 'main'" /></button>
-              </div>
-              <!-- 彩色旋转方块暂时停用，保留模板和样式以便恢复。
-              <span class="message-loading-emblem" aria-hidden="true">
-                <i></i><i></i><i></i>
-              </span>
-              -->
-            </div>
-          </div>
-
-          <div v-if="(state.queuedInput !== undefined || state.queuedAttachments.length) && !adminViewing" class="queued-message" role="group" aria-label="排队消息" :aria-busy="composerActionPending">
-            <span class="queued-message-marker" data-tooltip="等待发送" aria-label="等待发送"><ChromeIcon name="queue" /></span>
-            <div class="queued-message-preview" role="status">
-              <div v-if="queuedDisplayText" class="queued-message-text">{{ queuedDisplayText }}</div>
-              <div v-if="queuedImages.length" class="message-image-attachments chat-image-thumbnails queued-images">
-                <figure v-for="item in queuedImages" :key="item.imageId" class="message-image-attachment">
-                  <button type="button" class="image-preview-trigger" :data-preview-src="runtimeUrl(item.previewUrl)" aria-label="放大预览图片"><img :src="runtimeUrl(item.previewUrl)" alt="图片" /></button>
-                </figure>
-              </div>
-              <div v-if="queuedFiles.length" class="message-file-attachments"><span v-for="(file, index) in queuedFiles" :key="index" class="message-file-attachment">{{ file.name }}</span></div>
-            </div>
-            <div class="queued-message-actions">
-              <button type="button" :disabled="composerActionPending" data-tooltip="立即发送" aria-label="立即发送" @click="sendQueuedNow"><ChromeIcon name="sendNow" /></button>
-              <button type="button" :disabled="composerActionPending" data-tooltip="取消排队" aria-label="取消排队" @click="retractQueuedInput"><ChromeIcon name="close" /></button>
-            </div>
-          </div>
-
-          <form
-            ref="composerForm"
-            v-show="controls.composer"
-            v-if="!adminViewing"
-            :class="['composer', { 'drop-active': state.composerDropActive, 'composer-observing': !!state.observing, 'is-idle': composerIdle, 'is-folding': composerFolding, 'run-visible': composerRunVisible }]"
-            :aria-readonly="state.observing ? 'true' : undefined"
-            @submit.prevent="!state.observing && submit()"
-            @focusin="handleComposerFocusIn"
-            @focusout="handleComposerFocusOut"
-            @pointerdown="composerIdle && handleComposerSurfacePress($event)"
-          >
-            <div v-if="state.appPrompt?.hasActivePrompt && !state.observing" class="composer-app-prompt">
-              <span class="composer-app-prompt-label" data-tooltip="当前提示词" aria-label="当前提示词"><ChromeIcon name="prompts" /></span>
-              <strong>{{ activeAppPromptTitle }}</strong>
-              <button type="button" class="mini-button danger chrome-icon-button" data-tooltip="清空当前提示词" aria-label="清空当前提示词" @click="clearAppPrompt"><ChromeIcon name="close" /></button>
-            </div>
-            <div v-if="fileAttachments().length && !state.observing" class="attachments file-attachments">
-              <figure v-for="(item, index) in fileAttachments()" :key="item.label" class="file-attachment">
-                <figcaption>
-                  <strong :data-tooltip="item.localReference ? item.absolutePath : undefined">{{ fileAttachmentLabel(item, index) }}</strong>
-                  <span>{{ fileAttachmentMeta(item) }}</span>
-                </figcaption>
-                <button type="button" aria-label="移除附件" data-tooltip="移除附件" @click="removeAttachment(item.label)"><ChromeIcon name="close" /></button>
-              </figure>
-            </div>
-            <div v-if="imageAttachments().length && !state.observing" class="attachments image-attachments">
-              <figure v-for="(item, index) in imageAttachments()" :key="item.label" class="image-attachment">
-                <img :src="appUrl(item.previewUrl)" :alt="item.name || `图片 ${index + 1}`" />
-                <figcaption>图片 {{ index + 1 }}</figcaption>
-                <button type="button" aria-label="移除图片" data-tooltip="移除图片" @click="removeAttachment(item.label)"><ChromeIcon name="close" /></button>
-              </figure>
-            </div>
-            <input ref="fileInput" type="file" multiple hidden @change="handleFileInputChange" />
-            <textarea v-show="!state.observing" ref="composer" v-model="input" placeholder="有什么想做的？" aria-label="消息" @keydown="handleKeydown" @paste="handlePaste" @input="autosize" @compositionend="handleComposerCompositionEnd"></textarea>
-            <div class="composer-footer">
-              <div id="composer-session-metrics" class="composer-metrics" aria-label="运行状态指标">
-                <div class="composer-usage" role="group" aria-label="模型与用量">
-                <button type="button" class="metric-chip model-chip context-window-trigger model-trigger" :data-tooltip="modelName" :aria-label="state.observing ? `子代理模型 ${modelName}` : '选择模型'" :tabindex="state.observing ? -1 : undefined" @click="!state.observing && openModelModal()"><strong>{{ modelName }}</strong></button>
-                <button
-                  type="button" :class="['metric-chip', 'context-ring', 'context-window-trigger', composerContextLevel && `is-${composerContextLevel}`]"
-                  :data-tooltip="composerContextHint" :aria-label="state.observing ? composerContextHint : `${composerContextHint}，调整上下文窗口`"
-                  :data-context-share="composerContextValue" :tabindex="state.observing ? -1 : undefined" @click="!state.observing && openContextWindowModal()"
-                ><svg class="context-ring-meter" viewBox="0 0 20 20" aria-hidden="true"><circle class="context-ring-track" cx="10" cy="10" r="7" pathLength="100" /><circle class="context-ring-fill" cx="10" cy="10" r="7" pathLength="100" :stroke-dasharray="`${composerContextShare} 100`" /></svg></button>
-                <span class="metric-chip numeric token-chip token-input" role="img" :data-tooltip="composerInputHint" :aria-label="composerInputHint"><svg class="token-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V5m-4.5 4.5L10 5l4.5 4.5" /></svg><strong>{{ composerInputTokens }}</strong></span>
-                <span class="metric-chip numeric token-chip token-output" role="img" :data-tooltip="composerOutputHint" :aria-label="composerOutputHint"><svg class="token-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v11m-4.5-4.5L10 15l4.5-4.5" /></svg><strong>{{ composerOutputTokens }}</strong></span>
-                </div>
-              </div>
-              <div v-show="!state.observing" class="composer-actions">
-                <button type="button" class="workspace-scope-trigger" data-tooltip="工作区范围" aria-label="工作区范围" @click="openWorkspaceScope"><ChromeIcon name="folder" /></button>
-                <button
-                  type="button"
-                  :class="['fast-mode-button', { active: selectedFastMode, syncing: state.fastModeMutating }]"
-                  :aria-pressed="selectedFastMode"
-                  aria-label="快速模式"
-                  :data-tooltip="selectedFastMode ? '关闭当前会话的快速模式' : '为当前会话启动快速模式'"
-                  @click="toggleFastMode"
-                >
-                  <ChromeIcon name="fast" />
-                </button>
-                <span class="compress-wrap">
-                  <button type="button" class="compact-button" :class="{ 'is-compacting': state.status?.phase === 'compacting' || (state.compactSaving && !state.busy), 'is-pending': state.pendingSessionSettings.compact || (state.compactSaving && state.busy) }" :data-tooltip="compactButtonLabel" :aria-label="compactButtonLabel" :disabled="state.compactSaving || state.pendingSessionSettings.compact === true || state.status?.phase === 'compacting'" @click="compressSession"><LoadingRing v-if="state.pendingSessionSettings.compact || state.compactSaving" /><ChromeIcon v-else name="compact" /></button>
-                </span>
-
-                <button
-                  type="button"
-                  class="ghost upload-button"
-                  :style="{ '--upload-progress': state.uploadProgress + '%' }"
-                  :disabled="state.uploadingFiles"
-                  :aria-busy="state.uploadingFiles"
-                  :aria-label="state.uploadingFiles ? `上传中 ${state.uploadProgress}%` : '上传附件'"
-                  :data-tooltip="state.uploadingFiles ? `上传中 ${state.uploadProgress}%` : '上传附件'"
-                  @click="triggerFilePicker"
-                >
-                  <svg class="composer-button-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 10 5-5a3 3 0 0 1 4 4l-7 7a4.25 4.25 0 0 1-6-6l7-7M6 11l6-6" /></svg>
-                </button>
-                <button
-                  v-if="composerRunning && (composerHasDraft || state.queuedInput) && state.runControl.canPause"
-                  type="button" class="ghost composer-pause-toggle"
-                  :disabled="composerActionPending" @click="toggleRunPause" data-tooltip="立即暂停当前执行" aria-label="暂停"
-                ><svg class="composer-button-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4v12M14 4v12" stroke-width="3" /></svg></button>
-                <button
-                  type="button"
-                  :class="['primary', 'composer-action', { stop: composerRunning }]"
-                  :disabled="composerAction.disabled"
-                  :aria-busy="composerAction.action === 'waiting'"
-                  :aria-label="composerActionLabel"
-                  :data-tooltip="composerActionLabel"
-                  @click="handleComposerAction"
-                >
-                  <LoadingRing v-if="composerAction.action === 'waiting'" class="composer-button-icon" data-action="waiting" />
-                  <svg v-else-if="composerAction.action === 'send'" class="composer-button-icon" data-action="send" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4m-5 5 5-5 5 5" /></svg>
-                  <svg v-else-if="composerAction.action === 'interrupt-send'" class="composer-button-icon" data-action="interrupt-send" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5v10M11 16V4m-4 4 4-4 4 4" /></svg>
-                  <svg v-else-if="composerAction.action === 'send-now'" class="composer-button-icon" data-action="send-now" viewBox="0 0 20 20" aria-hidden="true"><path d="m4 5 7 5-7 5Zm10 0v10" /></svg>
-                  <svg v-else-if="composerAction.action === 'continue'" class="composer-button-icon" data-action="continue" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 4 10 6-10 6Z" /></svg>
-                  <svg v-else class="composer-button-icon" data-action="pause" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4v12M14 4v12" stroke-width="3" /></svg>
-                </button>
-              </div>
-            </div>
-          </form>
-          <Teleport :to="teleportTo" :defer="teleportTo !== 'body'">
-            <div v-if="agentView.menuOpen" class="agent-switch-backdrop" @pointerdown="closeAgentMenu"></div>
-            <Transition name="agent-switch-menu">
-              <div v-if="agentView.menuOpen" ref="agentSwitchMenu" class="session-context-menu agent-switch-menu" role="menu" aria-label="切换观察代理" :style="{ left: `${agentView.menuX}px`, bottom: `${agentView.menuY}px` }">
-                <div v-for="item in [{ taskId: '' }, ...agentMenuItems]" :key="item.taskId || 'main'" class="agent-switch-row">
-                  <button type="button" role="menuitemradio" :aria-checked="(state.observing?.taskId || '') === item.taskId" :class="['session-menu-item', { current: (state.observing?.taskId || '') === item.taskId }]" @click="observeAgent(item.taskId)">
-                    <AgentTreeIcon v-if="!item.taskId" active="main" /><TaskStatusIcon v-else :status="item.status" />
-                    <span class="agent-switch-name">{{ item.taskId ? agentDisplayName(item) : '主代理' }}</span>
-                  </button>
-                  <button v-if="canOpenAgentBeside && (state.observing?.taskId || '') !== item.taskId" type="button" role="menuitem" class="agent-switch-split" aria-label="分屏打开" data-tooltip="分屏打开" @click="openAgentBeside(item.taskId)"><ChromeIcon name="split" /></button>
-                </div>
-              </div>
-            </Transition>
-          </Teleport>
+          <SessionComposer />
         </div>
     <slot v-if="!embedded" name="aside" :session="sessionApi" />
   </section>
-  <Teleport :to="teleportTo" :defer="teleportTo !== 'body'">
-    <div v-if="state.workspaceScope.open && !state.cwdPicker.open" class="cwd-picker-backdrop" @click.self="closeWorkspaceScope">
-      <section class="workspace-scope-modal" role="dialog" aria-modal="true" aria-label="工作区范围" tabindex="-1" @keydown="trapSettingsFocus">
-        <header class="cwd-picker-head">
-          <strong>工作区范围</strong>
-          <div class="workspace-scope-actions">
-            <button type="button" class="workspace-scope-add" data-tooltip="添加路径" aria-label="添加路径" :disabled="state.busy || state.workspaceScope.mutating || state.workspaceScope.loading" @click="openCwdPicker"><ChromeIcon name="plus" /></button>
-            <button type="button" data-tooltip="关闭" aria-label="关闭" @click="closeWorkspaceScope"><ChromeIcon name="close" /></button>
-          </div>
-        </header>
-        <div class="workspace-scope-list" :aria-busy="state.workspaceScope.loading">
-          <div v-for="path in state.workspaceScope.paths" :key="path" class="workspace-scope-path">
-            <ChromeIcon name="folder" />
-            <span>{{ path }}</span>
-            <button type="button" :data-tooltip="'移除 ' + path" :aria-label="'移除 ' + path" :disabled="state.busy || state.workspaceScope.mutating" @click="removeWorkspacePath(path)"><ChromeIcon name="trash" /></button>
-          </div>
-          <span v-if="!state.workspaceScope.paths.length" class="workspace-scope-empty">{{ state.workspaceScope.loading ? '读取中' : '暂无路径' }}</span>
-        </div>
-        <p v-if="state.workspaceScope.error" class="cwd-picker-error" role="alert">{{ state.workspaceScope.error }}</p>
-      </section>
-    </div>
-  </Teleport>
-  <Teleport :to="teleportTo" :defer="teleportTo !== 'body'">
-    <div v-if="state.cwdPicker.open" class="cwd-picker-backdrop" @click.self="closeCwdPicker">
-      <section class="cwd-picker-modal" role="dialog" aria-modal="true" aria-label="选择工作目录" @keydown="trapSettingsFocus">
-        <header class="cwd-picker-head">
-          <strong>添加路径</strong>
-          <button type="button" aria-label="返回" data-tooltip="返回" @click="closeCwdPicker"><ChromeIcon name="back" /></button>
-        </header>
-        <form class="cwd-picker-path" @submit.prevent="browseCwd()">
-          <input v-model="state.cwdPicker.input" autocomplete="off" spellcheck="false" aria-label="工作目录路径" />
-          <button type="submit" :disabled="state.cwdPicker.loading" data-tooltip="前往" aria-label="前往"><ChromeIcon name="apply" /></button>
-          <button type="button" :disabled="state.cwdPicker.mutating" data-tooltip="新建目录" aria-label="新建目录" @click="createCwdDirectory"><ChromeIcon name="folderPlus" /></button>
-        </form>
-        <div class="cwd-picker-shortcuts">
-          <button v-if="state.cwdPicker.parent" type="button" data-tooltip="上级目录" aria-label="上级目录" @click="browseCwd(state.cwdPicker.parent)"><ChromeIcon name="back" /></button>
-          <span>{{ state.cwdPicker.selectedPath || state.cwdPicker.cwd }}</span>
-        </div>
-        <div class="cwd-picker-browser">
-          <nav class="cwd-picker-locations" aria-label="常用位置">
-            <button
-              v-for="location in state.cwdPicker.locations"
-              :key="`${location.id}-${location.path}`"
-              type="button"
-              :class="{ active: state.cwdPicker.cwd === location.path }"
-              :data-tooltip="location.path"
-              @click="browseCwd(location.path)"
-            >
-              <ChromeIcon :name="location.kind === 'drive' || location.kind === 'volume' ? 'drive' : location.kind === 'home' ? 'home' : 'folder'" />
-              <strong>{{ location.label }}</strong>
-            </button>
-          </nav>
-          <div class="cwd-picker-tree">
-            <div v-if="state.cwdPicker.loading" class="cwd-picker-empty">读取中</div>
-            <div v-else-if="state.cwdPicker.error" class="cwd-picker-error">{{ state.cwdPicker.error }}</div>
-            <CwdTreeNode
-              v-else
-              :nodes="state.cwdPicker.treeRoots"
-              :children="state.cwdPicker.treeChildren"
-              :expanded="state.cwdPicker.treeExpanded"
-              :selected-path="state.cwdPicker.selectedPath"
-              :allow-delete="false"
-              @toggle="toggleCwdTree"
-              @select="selectCwdTreeNode"
-              @delete="deleteCwdDirectory"
-            />
-          </div>
-        </div>
-        <footer class="cwd-picker-actions">
-          <button type="button" data-tooltip="取消" aria-label="取消" @click="closeCwdPicker"><ChromeIcon name="close" /></button>
-          <button type="button" class="primary" :disabled="state.cwdPicker.mutating || state.cwdPicker.loading" data-tooltip="选择" aria-label="选择" @click="selectCwd"><ChromeIcon name="check" /></button>
-        </footer>
-      </section>
-    </div>
-  </Teleport>
-  <Teleport :to="teleportTo" :defer="teleportTo !== 'body'">
-    <div v-if="state.projectContextOpen" class="runtime-context-modal-backdrop" @click.self="closeProjectContext">
-      <section class="runtime-context-modal" @keydown="toolDetailKeydown" role="dialog" aria-modal="true" aria-label="项目上下文">
-        <header class="runtime-context-modal-head">
-          <div>
-            <span v-if="state.projectContextDocument" class="runtime-context-kicker">{{ state.projectContextDocument.path }}</span>
-            <strong>{{ state.projectContextDocument?.name || '项目上下文' }}</strong>
-          </div>
-          <button type="button" :aria-label="state.projectContextDocument ? '返回' : '关闭'" @click="closeProjectContext"><ChromeIcon name="close" /></button>
-        </header>
-        <div class="runtime-context-modal-content">
-          <div v-if="!state.projectContextDocument" class="runtime-context-index">
-            <button v-for="document in runtimeProjectDocuments" :key="document.path" type="button" class="runtime-context-index-item" @click="openProjectContextDocument(document)">
-              <span><strong>{{ document.name }}</strong><small>{{ compactNumber(document.chars || 0) }} 字符</small></span>
-              <b>›</b>
-            </button>
-          </div>
-          <pre v-else class="project-context-document">{{ state.projectContextDocument.content }}</pre>
-        </div>
-      </section>
-    </div>
-  </Teleport>
-  <Teleport :to="teleportTo" :defer="teleportTo !== 'body'">
-    <div v-if="state.modelModalOpen" class="context-window-backdrop" @click.self="closeModelModal">
-      <section class="context-window-modal session-model-modal" role="dialog" aria-modal="true" aria-label="选择模型" @keydown="trapSettingsFocus">
-        <form @submit.prevent="saveSessionModel">
-          <header class="session-model-header"><h2>模型</h2><button type="button" class="ghost" aria-label="关闭模型选择" data-tooltip="关闭" @click="closeModelModal"><ChromeIcon name="close" /></button></header>
-          <input id="session-model-search" v-model="state.modelSearch" type="search" placeholder="搜索模型" aria-label="搜索模型" autocomplete="off" />
-          <div class="session-model-list" role="radiogroup" aria-label="模型">
-            <label v-for="model in filteredModelOptions" :key="model" class="session-model-option" :class="{ selected: state.modelDraft === model }">
-              <input v-model="state.modelDraft" type="radio" name="session-model" :value="model" :disabled="state.modelSaving" />
-              <span>{{ model }}</span>
-            </label>
-          </div>
-          <ReasoningSlider v-model="state.reasoningDraft" :options="modelReasoningOptions" :disabled="state.modelSaving" :empty-label="state.catalog.modelReasoningEnabled?.[state.modelDraft] === false ? '不支持推理' : '未配置档位'" />
-          <p v-if="state.modelError" class="context-window-error" role="alert">{{ state.modelError }}</p>
-          <div class="context-window-actions">
-            <button type="button" class="ghost" data-tooltip="取消" aria-label="取消" @click="closeModelModal"><ChromeIcon name="close" /></button>
-            <button type="submit" class="primary" :disabled="state.modelSaving || !state.modelDraft" :aria-busy="state.modelSaving" :aria-label="state.modelSaving ? '保存中' : '确认'" :data-tooltip="state.modelSaving ? '保存中' : '确认'"><LoadingRing v-if="state.modelSaving" /><ChromeIcon v-else name="check" /></button>
-          </div>
-        </form>
-      </section>
-    </div>
-  </Teleport>
-  <Teleport :to="teleportTo" :defer="teleportTo !== 'body'">
-    <div v-if="state.contextWindowModalOpen" class="context-window-backdrop" @click.self="closeContextWindowModal">
-      <section class="context-window-modal" role="dialog" aria-modal="true" aria-label="上下文窗口" @keydown="trapSettingsFocus">
-        <form @submit.prevent="saveContextWindow">
-          <label for="context-window-input">上下文窗口</label>
-          <div class="context-window-input-wrap">
-            <input
-              id="context-window-input"
-              v-model="state.contextWindowDraft"
-              type="text"
-              inputmode="numeric"
-              autocomplete="off"
-              autofocus
-              aria-describedby="context-window-unit"
-              @input="normalizeContextWindowDraft"
-            />
-            <span id="context-window-unit">k</span>
-          </div>
-          <p v-if="state.contextWindowError" class="context-window-error" role="alert">{{ state.contextWindowError }}</p>
-          <div class="context-window-actions">
-            <button type="button" class="ghost" data-tooltip="取消" aria-label="取消" @click="closeContextWindowModal"><ChromeIcon name="close" /></button>
-            <button type="submit" class="primary" :disabled="state.contextWindowSaving" :aria-busy="state.contextWindowSaving" :aria-label="state.contextWindowSaving ? '保存中' : '确认'" :data-tooltip="state.contextWindowSaving ? '保存中' : '确认'"><LoadingRing v-if="state.contextWindowSaving" /><ChromeIcon v-else name="check" /></button>
-          </div>
-        </form>
-      </section>
-    </div>
-  </Teleport>
-  <Teleport :to="teleportTo" :defer="teleportTo !== 'body'">
-    <div v-if="state.imagePreview" class="image-preview-backdrop" @click.self="closeImagePreview">
-      <section class="image-preview-modal" role="dialog" aria-modal="true" :aria-label="state.imagePreview.caption || '图片预览'">
-        <button type="button" class="image-preview-close" aria-label="关闭图片预览" @click="closeImagePreview">×</button>
-        <div class="image-preview-canvas">
-          <img :src="state.imagePreview.src" :alt="state.imagePreview.caption || '图片预览'" />
-        </div>
-        <footer v-if="state.imagePreview.caption" class="image-preview-caption">{{ state.imagePreview.caption }}</footer>
-      </section>
-    </div>
-  </Teleport>
-  <Teleport :to="teleportTo" :defer="teleportTo !== 'body'">
-    <div v-if="compactionDetailLine" class="runtime-context-detail-backdrop" @click.self="closeCompactionDetail">
-      <section class="runtime-context-detail-modal compaction-detail-modal" @keydown="toolDetailKeydown" role="dialog" aria-modal="true" aria-label="压缩上下文详情">
-        <header class="runtime-context-modal-head">
-          <div>
-            <strong><ChromeIcon name="compact" />压缩上下文</strong>
-          </div>
-          <button type="button" aria-label="关闭" @click="closeCompactionDetail"><ChromeIcon name="close" /></button>
-        </header>
-        <div class="runtime-context-detail-content compaction-detail-content">
-          <CompactionModelView
-            :compaction="compactionDetailLine.compaction"
-            :fetch-page="fetchCompactionDetailPage"
-            :image-url="scopedImageUrl"
-            :format-time="formatSessionTime"
-            :compact-number="compactNumber"
-            :mode-text="compactionModeText(compactionDetailLine)"
-            :render-markdown="renderCompactionMarkdown"
-            @preview="openImagePreview"
-          />
-        </div>
-      </section>
-    </div>
-  </Teleport>
-  <Teleport :to="teleportTo" :defer="teleportTo !== 'body'">
-    <div v-if="state.runtimeContextModal" class="runtime-context-modal-backdrop" @click.self="closeRuntimeContextModal">
-      <section class="runtime-context-modal" @keydown="toolDetailKeydown" role="dialog" aria-modal="true" aria-label="运行上下文">
-        <header class="runtime-context-modal-head">
-          <div>
-            <strong>{{ state.runtimeContextModal === 'prompt' ? '系统提示词' : state.runtimeContextModal === 'tools' ? '可用工具' : '会话插件' }}</strong>
-          </div>
-          <button type="button" aria-label="关闭" @click="closeRuntimeContextModal"><ChromeIcon name="close" /></button>
-        </header>
-
-        <div class="runtime-context-modal-content">
-          <PromptConfigEditor
-            v-if="!authState.isolation && state.runtimeContextModal === 'prompt'"
-            :endpoint="runtimeUrl('/api/session-prompt')"
-            session
-            :runtime-prompt="state.runtimeContext?.prompt"
-            @saved="onPromptConfigSaved"
-          />
-
-          <div v-else-if="state.runtimeContextModal === 'tools'" class="runtime-plugin-list">
-            <div v-if="state.sessionTools.loading" class="runtime-context-empty">同步中</div>
-            <template v-else>
-              <div class="runtime-tool-status"><span>可用 {{ effectiveSessionToolCount }} / {{ state.sessionTools.items.length }}</span></div>
-              <div v-for="tool in state.sessionTools.items" :key="tool.name" class="runtime-plugin-row">
-                <button type="button" class="runtime-tool-detail-button" :disabled="!runtimeTools.some((item) => item.name === tool.name)" @click="openRuntimeToolDetail(runtimeTools.find((item) => item.name === tool.name))">
-                  <code>{{ tool.name }}</code><small>{{ tool.available === false ? `${tool.pluginName || tool.pluginId}（未启用）` : tool.source === 'plugin' ? `${tool.pluginName || tool.pluginId}` : tool.source === 'external' ? '外部工具' : '内置工具' }}</small>
-                </button>
-                <NeoSelect
-                  class="runtime-plugin-control"
-                  :model-value="tool.mode"
-                  :options="SESSION_PLUGIN_MODE_OPTIONS"
-                  :disabled="state.busy || state.sessionTools.busy || tool.available === false"
-                  :aria-label="`${tool.name}状态`"
-                  :data-mode="tool.mode"
-                  @update:model-value="updateSessionTool(tool, $event)"
-                />
-              </div>
-            </template>
-          </div>
-
-          <div v-else class="runtime-plugin-list">
-            <div v-if="state.sessionPlugins.loading" class="runtime-context-empty">同步中</div>
-            <template v-else>
-              <div v-for="plugin in state.sessionPlugins.items" :key="plugin.id" class="runtime-plugin-row">
-                <span><strong>{{ plugin.name }}</strong><small>{{ plugin.tools.length }} 个工具</small></span>
-                <NeoSelect
-                  class="runtime-plugin-control"
-                  :model-value="plugin.mode"
-                  :options="SESSION_PLUGIN_MODE_OPTIONS"
-                  :disabled="state.sessionPlugins.busy || !plugin.globallyEnabled"
-                  :aria-label="`${plugin.name}状态`"
-                  :data-mode="plugin.mode"
-                  @update:model-value="updateSessionPlugin(plugin, $event)"
-                />
-              </div>
-            </template>
-          </div>
-
-        </div>
-      </section>
-    </div>
-  </Teleport>
-  <Teleport :to="teleportTo" :defer="teleportTo !== 'body'">
-    <div v-if="state.runtimeContextDetail" class="runtime-context-detail-backdrop" @click.self="closeRuntimeContextDetail">
-      <section class="runtime-context-detail-modal" @keydown="toolDetailKeydown" role="dialog" aria-modal="true" :aria-label="state.runtimeContextDetail.title">
-        <header class="runtime-context-modal-head">
-          <div>
-            <span v-if="state.runtimeContextDetail.meta" class="runtime-context-kicker">{{ state.runtimeContextDetail.meta }}</span>
-            <strong>{{ state.runtimeContextDetail.title }}</strong>
-          </div>
-          <button type="button" aria-label="返回" @click="closeRuntimeContextDetail"><ChromeIcon name="close" /></button>
-        </header>
-        <div class="runtime-context-detail-content">
-          <template v-if="state.runtimeContextDetail.kind === 'tool'">
-            <p v-if="state.runtimeContextDetail.description">{{ state.runtimeContextDetail.description }}</p>
-            <pre>{{ state.runtimeContextDetail.schema }}</pre>
-          </template>
-          <pre v-else>{{ state.runtimeContextDetail.content }}</pre>
-        </div>
-      </section>
-    </div>
-  </Teleport>
-  <Teleport :to="teleportTo" :defer="teleportTo !== 'body'">
-    <div v-if="state.backgroundTaskDetail" class="tool-result-modal-backdrop" @click.self="closeBackgroundTaskDetail">
-      <section class="tool-result-modal background-task-modal" @keydown="toolDetailKeydown" role="dialog" aria-modal="true" aria-label="后台任务">
-        <header class="tool-result-modal-head">
-          <div class="tool-result-modal-title">
-            <ChromeIcon name="tasks" /><strong>后台任务</strong>
-            <span class="background-task-modal-count">{{ allBackgroundTasks.length }}</span>
-          </div>
-          <button type="button" class="tool-result-modal-close" aria-label="关闭" data-tooltip="关闭" @click="closeBackgroundTaskDetail"><ChromeIcon name="close" /></button>
-        </header>
-        <div :class="['tool-result-modal-content', 'background-task-page', { single: allBackgroundTasks.length <= 1 }]">
-          <nav v-if="allBackgroundTasks.length > 1" class="background-task-index" aria-label="后台任务列表">
-            <button
-              v-for="task in allBackgroundTasks"
-              :key="backgroundTaskKey(task)"
-              type="button"
-              :class="['background-task-index-item', { active: backgroundTaskKey(task) === backgroundTaskKey(state.backgroundTaskDetail) }]"
-              :aria-current="backgroundTaskKey(task) === backgroundTaskKey(state.backgroundTaskDetail) ? 'true' : undefined"
-              :data-tooltip="backgroundTaskTitle(task)"
-              @click="openBackgroundTaskDetail(task)"
-            >
-              <TaskStatusIcon :status="task.status" />
-              <span class="background-task-index-copy">
-                <strong>{{ backgroundTaskDisplayTitle(task) }}</strong>
-              </span>
-            </button>
-          </nav>
-          <article class="background-task-detail">
-            <header class="background-task-detail-head">
-              <div class="background-task-detail-title">
-                <TaskStatusIcon :status="state.backgroundTaskDetail.status" />
-                <strong :data-tooltip="backgroundTaskTitle(state.backgroundTaskDetail)">{{ backgroundTaskTitle(state.backgroundTaskDetail) }}</strong>
-              </div>
-
-            </header>
-            <dl class="background-task-meta" :class="{ empty: !backgroundTaskElapsed(state.backgroundTaskDetail) }">
-              <div v-if="backgroundTaskElapsed(state.backgroundTaskDetail)"><dt data-tooltip="耗时" aria-label="耗时"><ChromeIcon name="clock" /></dt><dd>{{ backgroundTaskElapsed(state.backgroundTaskDetail) }}</dd></div>
-
-            </dl>
-            <div class="background-task-detail-body">
-              <section v-if="backgroundTaskPrompt(state.backgroundTaskDetail)" class="background-task-command-section">
-                <header class="chrome-label"><ChromeIcon name="terminal" /><span>命令</span></header>
-                <pre class="background-task-command" tabindex="0" aria-label="运行命令">{{ backgroundTaskPrompt(state.backgroundTaskDetail) }}</pre>
-              </section>
-              <TerminalOutputReader v-if="state.backgroundTaskDetail.kind === 'terminal'" :owner-session-id="state.backgroundTaskDetail.ownerSessionId || state.session?.sessionId" :run-id="state.backgroundTaskDetail.sessionId" />
-            </div>
-          </article>
-        </div>
-      </section>
-    </div>
-
-    <div v-if="toolDetailLine" class="tool-result-modal-backdrop" @click.self="closeToolDetail">
-      <section class="tool-result-modal" @keydown="toolDetailKeydown" role="dialog" aria-modal="true" :aria-label="`${lineTitle(toolDetailLine)}详情`">
-        <header class="tool-result-modal-head">
-          <div>
-            <div class="tool-result-modal-title">
-              <strong>{{ lineTitle(toolDetailLine) }}</strong>
-              <span :class="['tool-result-modal-status', `status-${toolResultStatus(toolDetailLine).key}`]">{{ toolResultStatus(toolDetailLine).label }}</span>
-            </div>
-            <p v-if="toolResultSummary(toolDetailLine)">{{ toolResultSummary(toolDetailLine) }}</p>
-          </div>
-          <button type="button" class="tool-result-modal-close" aria-label="关闭工具结果" @click="closeToolDetail">×</button>
-        </header>
-        <div class="tool-result-modal-content">
-          <div v-if="isImageCreateResultLine(toolDetailLine)" class="message-text markdown tool-detail-markdown" v-html="renderToolDetail(toolDetailLine)"></div>
-
-        </div>
-        <footer class="tool-result-modal-footer">
-          <button type="button" class="primary" @click="closeToolDetail">关闭</button>
-        </footer>
-      </section>
-    </div>
-  </Teleport>
+  <SessionDialogs />
 </template>
 
 <style>

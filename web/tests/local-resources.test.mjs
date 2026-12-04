@@ -96,6 +96,6 @@ test('static, streaming and tool-result links share desktop titles; click branch
   assert.match(streaming, /resourceActionTitle\(resource.label \|\| resource.downloadName\)/);
   assert.match(app, /data-tooltip="\$\{escapeHtml\(resourceActionTitle/);
   const handler = app.slice(app.indexOf('async function handleDocumentResourceClick'), app.indexOf('function openImagePreview'));
-  assert.ok(handler.indexOf('await openResource') < handler.indexOf('await appFetch(anchor.href)'));
+  assert.ok(handler.indexOf('await openResource') < handler.indexOf('await transport.request(anchor.href)'));
   assert.match(handler, /return \/\/ Never silently download/);
 });
