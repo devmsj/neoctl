@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { executionRecoveryHint, isResumableExecution, type ExecutionState } from "./execution-state.js";
+import { PARENT_WAKE_REQUEST_NOTE } from "../agents/parent-wake.js";
 import type { QueryTimingState, TimingRecord, TimingClock } from "./query-timing.js";
 import { InMemoryAppState } from "../app/app-state.js";
 import { InMemoryAppPromptStore, type AppPromptInput, type AppPromptSnapshot, type AppPromptStore } from "../app/app-prompt.js";
@@ -352,7 +353,18 @@ export class QueryEngine {
     return this.runQuery(undefined, options);
   }
 
-  private async *runQuery(text: string | undefined, options: { abortSignal?: AbortSignal; blocks?: MessageBlock[]; displayText?: string; stopAfterTurn?: QueryOptions["stopAfterTurn"] } = {}): AsyncGenerator<AgentEvent> {
+  /** A runtime wake of an idle session by background subagent notifications: a new turn without a user message.
+   * The pending notifications are delivered at its first model request. Never continues a paused/interrupted run. */
+  wakeForTaskNotifications(options: { abortSignal?: AbortSignal; stopAfterTurn?: QueryOptions["stopAfterTurn"] } = {}): AsyncGenerator<AgentEvent> {
+    return this.runQuery(undefined, { ...options, wake: true });
+  }
+
+  /** True when a run may start without user input: not running and not a paused/interrupted execution. */
+  canWake(): boolean {
+    return !this.running && !isResumableExecution(this.executionState);
+  }
+
+  private async *runQuery(text: string | undefined, options: { abortSignal?: AbortSignal; blocks?: MessageBlock[]; displayText?: string; stopAfterTurn?: QueryOptions["stopAfterTurn"]; wake?: boolean } = {}): AsyncGenerator<AgentEvent> {
     if (this.running) throw new Error("query engine is already running");
     this.running = true;
     const removalController = new AbortController();
@@ -370,8 +382,10 @@ export class QueryEngine {
         terminalReceived = true;
         return;
       }
-      const recovery = isResumableExecution(this.executionState) ? this.executionState : undefined;
-      if (text === undefined && !recovery) throw new Error("No interrupted execution to continue");
+      const resumable = isResumableExecution(this.executionState) ? this.executionState : undefined;
+      if (options.wake && resumable) throw new Error("A paused or interrupted execution is not woken; it waits for the user");
+      const recovery = options.wake ? undefined : resumable;
+      if (text === undefined && !recovery && !options.wake) throw new Error("No interrupted execution to continue");
       queryAccepted = true;
       if (recovery) {
         this.pendingRequestContext = { ...this.pendingRequestContext,
@@ -441,9 +455,11 @@ export class QueryEngine {
         contextWindowTokensOverride: this.currentContextWindowTokens,
         maxTurns: this.options.maxTurns,
         workspaceCwd: this.options.cwd,
-        requestContext: pendingRequestContext || cwdTransitionPaths?.length
+        requestContext: pendingRequestContext || cwdTransitionPaths?.length || options.wake
           ? {
               ...pendingRequestContext,
+              // Only this run's first request: an aborted wake must not label a later user turn.
+              ...(options.wake ? { subagentWake: PARENT_WAKE_REQUEST_NOTE } : {}),
               ...(cwdTransitionPaths?.length
                 ? { cwdTransition: { paths: cwdTransitionPaths, current: cwdTransitionPaths.at(-1) } }
                 : {}),

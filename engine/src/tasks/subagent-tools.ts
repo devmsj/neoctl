@@ -53,7 +53,7 @@ export function createSubagentTools(taskStore: TaskStore = globalTaskStore, resu
 export function createSubagentOutputTool(taskStore: TaskStore = globalTaskStore): Tool<SubagentOutputInput> {
   return {
     name: "subagent_output",
-    description: "Read a background task output, optionally blocking until it reaches a terminal state.",
+    description: "Read a background task output, optionally blocking until it reaches a terminal state. No need to block just to wait: a finished background task wakes you once your turn has ended.",
     inputSchema: {
       type: "object",
       properties: {
