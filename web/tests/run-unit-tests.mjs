@@ -59,6 +59,7 @@ const files = [
   'workspace-scope.test.mjs',
   'split-layout.test.mjs',
   'session-flag-sync.test.mjs',
+  'session-batch.test.mjs',
   'server-startup.test.mjs',
   'proxy-failure.test.mjs',
   'tool-settings.test.mjs',

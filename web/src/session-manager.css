@@ -1,5 +1,6 @@
 /* Session manager: the title, search and batch controls stay in place while the list scrolls under them. */
-:root[data-theme] .page-modal > .sessions-page { --sessions-top-pad: 26px; padding-top: 0; }
+/* No scroll anchoring: the header growing (batch bar) must not scroll the list away from its top. */
+:root[data-theme] .page-modal > .sessions-page { --sessions-top-pad: 26px; padding-top: 0; overflow-anchor: none; }
 :root[data-theme] .sessions-page-top {
   position: sticky; top: 0; z-index: 3;
   padding-top: var(--sessions-top-pad);
@@ -7,7 +8,9 @@
   box-shadow: 0 1px 0 transparent;
   transition: box-shadow .16s ease;
 }
-:root[data-theme] .sessions-page-top.scrolled { box-shadow: 0 1px 0 var(--chrome-line-soft); }
+:root[data-theme] .sessions-page-top.scrolled { box-shadow: 0 1px 0 var(--chrome-line); }
+/* The dialog's close button stays above the fixed header. */
+:root[data-theme] .page-modal.is-sessions > .page-modal-close { z-index: 5; }
 :root[data-window-material='on'] .sessions-page-top { background: var(--chrome-raised); backdrop-filter: blur(28px) saturate(1.15); }
 :root[data-theme] .panel-page .sessions-page-top .page-head { margin-bottom: 14px; }
 :root[data-theme] .panel-page .sessions-page-top .session-toolbar { padding: 0 0 14px; }

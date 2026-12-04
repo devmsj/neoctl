@@ -43,6 +43,7 @@ const files = [
   'reasoning-slider-browser.test.mjs',
   'session-loading-browser.test.mjs',
   'session-pagination-browser.test.mjs',
+  'session-batch-browser.test.mjs',
   'session-quick-list-browser.test.mjs',
   'session-live-list-browser.test.mjs',
   'sidebar-actions-browser.test.mjs',
