@@ -15,6 +15,8 @@ async function mount(current, api) {
     }
   })
   await fixture.page.reload()
+  // Writing in the composer keeps its actions out (an idle composer folds them away).
+  await fixture.page.locator('form.composer textarea').focus()
   await fixture.page.locator('.fast-mode-button:visible').waitFor()
   await fixture.page.waitForFunction(() => window.__sources?.some(source => !source.closed))
   return fixture
