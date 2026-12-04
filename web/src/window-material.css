@@ -71,18 +71,7 @@
 }
 :root[data-desktop='true'][data-window-material='on'] .terminal-text { --terminal-background: var(--glass-code); }
 :root[data-desktop='true'][data-window-material='on'] .appearance-editor .appearance-preview-input button { background: var(--chrome-accent-soft) !important; }
-/* Browser-native range tracks otherwise remain solid white even on glass. */
+/* Sliders are custom-drawn everywhere (appearance.css); on glass only the outer box must stay clear. */
 :root[data-desktop='true'][data-window-material='on'] .appearance-editor input[type='range'] {
-  appearance: none; -webkit-appearance: none; height: 20px;
-  /* The generic form rule is !important: only the track, not the input box, paints. */
   background: transparent !important; border: 0 !important; padding: 0 !important; box-shadow: none !important;
-}
-:root[data-desktop='true'][data-window-material='on'] .appearance-editor input[type='range']:focus-visible {
-  outline: 1px solid var(--chrome-accent) !important; outline-offset: 3px;
-}
-:root[data-desktop='true'][data-window-material='on'] .appearance-editor input[type='range']::-webkit-slider-runnable-track {
-  height: 5px; border-radius: 3px; background: var(--glass-control); border: 1px solid color-mix(in srgb, var(--chrome-accent) 30%, transparent);
-}
-:root[data-desktop='true'][data-window-material='on'] .appearance-editor input[type='range']::-webkit-slider-thumb {
-  appearance: none; -webkit-appearance: none; width: 13px; height: 13px; margin-top: -5px; border: 0; border-radius: 50%; background: var(--chrome-accent);
 }

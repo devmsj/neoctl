@@ -119,7 +119,7 @@ function preview(image) {
 <template>
   <div ref="root" class="compaction-model-view">
     <dl class="compaction-detail-stats">
-      <div><dt>压缩方式</dt><dd :title="compaction.fallbackReason || undefined">{{ modeText }}</dd></div>
+      <div><dt>压缩方式</dt><dd :data-tooltip="compaction.fallbackReason || undefined">{{ modeText }}</dd></div>
       <div><dt>发生时间</dt><dd>{{ formatTime(compaction.createdAt) }}</dd></div>
       <div><dt>新窗口消息</dt><dd>{{ windowFacts?.messages ?? compaction.newWindowMessages }}</dd></div>
       <div><dt>保留用户消息</dt><dd>{{ windowFacts?.userMessages ?? compaction.preservedUserMessages }}</dd></div>

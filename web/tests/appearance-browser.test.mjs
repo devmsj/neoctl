@@ -3,6 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createObservabilityBrowser, observabilitySnapshot } from './observability-browser-fixture.mjs'
 import { emptyAppearance } from '../shared/appearance.mjs'
+import { colorValue, pickColor } from './color-picker.mjs'
 
 test('personal customization: independent schemes, one accent, previews, cancel, persistence and compact controls', async () => {
  let config=emptyAppearance(),revision='0',saves=0;config.mode='dark'
@@ -21,7 +22,8 @@ test('personal customization: independent schemes, one accent, previews, cancel,
   await p.locator('[data-settings-page="appearance"]').click();await p.getByRole('button',{name:'设计外观',exact:true}).click()
   const editor=p.locator('.appearance-editor')
   await editor.getByRole('button',{name:'颜色',exact:true}).click()
-  assert.equal(await editor.locator('input[type=color]:visible').count(),1)
+  assert.equal(await editor.locator('.neo-color-trigger:visible').count(),1)
+  assert.equal(await p.locator('input[type=color]').count(),0,'no OS colour dialog')
   for (const name of ['代码配色']) {
    const trigger = editor.getByRole('button', {name, exact:true})
    await trigger.click()
@@ -33,13 +35,13 @@ test('personal customization: independent schemes, one accent, previews, cancel,
    await p.keyboard.press('Escape')
    assert.ok(await trigger.evaluate(el=>document.activeElement===el))
   }
-  await editor.locator('#appearance-accent').fill('#55aacc')
+  await pickColor(p, '.appearance-editor #appearance-accent', '#55aacc')
   await p.waitForFunction(()=>!!document.documentElement.style.getPropertyValue('--appearance-accent'))
   assert.equal(saves,0,'preview never writes')
   await p.waitForTimeout(250) // existing color transition finishes before computed-color assertions
   await editor.getByLabel('外观名称',{exact:true}).fill('测试方案')
   await editor.getByRole('button',{name:'日间',exact:true}).click()
-  await editor.locator('#appearance-accent').fill('#994422')
+  await pickColor(p, '.appearance-editor #appearance-accent', '#994422')
   await editor.getByRole('button',{name:'完成设计',exact:true}).click()
   await p.locator('.appearance-preset-grid').waitFor()
   await p.getByRole('button',{name:'应用测试方案',exact:true}).click()
@@ -68,7 +70,7 @@ test('personal customization: independent schemes, one accent, previews, cancel,
   }
   await p.setViewportSize({width:1440,height:1000})
   await p.getByRole('button',{name:'编辑测试方案',exact:true}).click()
-  await editor.getByRole('button',{name:'颜色',exact:true}).click();await editor.locator('#appearance-accent').fill('#cc66aa')
+  await editor.getByRole('button',{name:'颜色',exact:true}).click();await pickColor(p, '.appearance-editor #appearance-accent', '#cc66aa')
   revision='20'
   await editor.getByRole('button',{name:'完成设计',exact:true}).click()
   await editor.getByRole('alert').waitFor()

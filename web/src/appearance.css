@@ -79,7 +79,35 @@
 .appearance-editor input[type='color']::-webkit-color-swatch { border: 0; border-radius: 3px; }
 :root[data-theme] .appearance-editor .appearance-reset { flex: 0 0 28px; width: 28px; padding: 2px; color: var(--chrome-muted); }
 .appearance-slider { display: grid; grid-template-columns: 80px minmax(40px, 1fr) 40px 28px; gap: 8px; align-items: center; min-height: 44px; }
-:root[data-theme] .appearance-editor input[type='range'] { width: 100%; min-height: 20px; padding: 0; border: 0; background: transparent; accent-color: var(--chrome-accent); }
+/* Sliders draw their own track and thumb in every theme: never the browser's control. --fill is the value position. */
+:root[data-theme] .appearance-editor input[type='range'] {
+  -webkit-appearance: none; appearance: none; width: 100%; height: 20px; min-height: 20px; margin: 0; padding: 0;
+  border: 0; background: transparent; cursor: pointer; --range-track: color-mix(in srgb, var(--chrome-line) 80%, transparent);
+}
+/* The generic dialog input rule (!important) would paint a field box behind the track. */
+:root[data-theme] .appearance-editor .appearance-slider input[type='range'][min] {
+  border: 0 !important; border-radius: 0 !important; padding: 0 !important; background: transparent !important; box-shadow: none !important;
+}
+:root[data-theme] .appearance-editor input[type='range']::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 2px;
+  background: linear-gradient(to right, var(--chrome-accent) var(--fill, 0%), var(--range-track) var(--fill, 0%));
+}
+:root[data-theme] .appearance-editor input[type='range']::-moz-range-track { height: 4px; border-radius: 2px; background: var(--range-track); }
+:root[data-theme] .appearance-editor input[type='range']::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--chrome-accent); }
+:root[data-theme] .appearance-editor input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%;
+  border: 2px solid var(--chrome-accent); background: var(--chrome-raised); box-shadow: 0 1px 2px rgb(0 0 0 / 18%);
+  transition: transform .12s ease;
+}
+:root[data-theme] .appearance-editor input[type='range']::-moz-range-thumb {
+  width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--chrome-accent); background: var(--chrome-raised);
+}
+:root[data-theme] .appearance-editor input[type='range']:hover::-webkit-slider-thumb,
+:root[data-theme] .appearance-editor input[type='range']:active::-webkit-slider-thumb { transform: scale(1.15); }
+:root[data-theme] .appearance-editor input[type='range']:focus-visible { outline: none !important; }
+:root[data-theme] .appearance-editor input[type='range']:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px color-mix(in srgb, var(--chrome-accent) 30%, transparent); }
+:root[data-theme] .appearance-editor input[type='range']:disabled { cursor: default; opacity: .5; }
+@media (prefers-reduced-motion: reduce) { :root[data-theme] .appearance-editor input[type='range']::-webkit-slider-thumb { transition: none; } }
 .appearance-slider output { text-align: right; font: 11px/1.5 ui-monospace, monospace; color: var(--chrome-muted); }
 :root[data-theme] .appearance-editor .appearance-background-picker { display: grid; place-items: center; width: 100%; height: 120px; border: 1px dashed var(--chrome-line); overflow: hidden; position: relative; }
 .appearance-background-picker img { width: 100%; height: 100%; object-fit: cover; position: absolute; inset: 0; opacity: .55; }

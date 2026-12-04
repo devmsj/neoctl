@@ -43,7 +43,7 @@ function shortDir(dir) {
         <svg v-if="view.mode === 'entries'" class="fo-icon is-dir" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5h7l2 2h9v12H3z"/></svg>
         <svg v-else class="fo-icon" :class="{ 'is-new': section.created }" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h4"/><path v-if="section.created" d="M12 11v6M9 14h6"/></svg>
         <strong class="fo-name">{{ section.name }}</strong>
-        <span v-if="section.dir" class="fo-dir" :title="section.dir">{{ shortDir(section.dir) }}</span>
+        <span v-if="section.dir" class="fo-dir" :data-tooltip="section.dir">{{ shortDir(section.dir) }}</span>
         <span v-if="section.range" class="fo-meta">{{ section.range }}</span>
         <span v-else-if="section.hits" class="fo-meta">{{ section.hits }}</span>
         <span v-else-if="section.times" class="fo-meta">×{{ section.times }}</span>

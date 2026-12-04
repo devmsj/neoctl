@@ -1,0 +1,30 @@
+/* Form controls the browser would otherwise draw itself: checkboxes and number spinners. */
+
+/* Checkboxes: a quiet square that fills with the accent; the mark is drawn, not the OS glyph. */
+:root[data-theme] input[type='checkbox'] {
+  -webkit-appearance: none; appearance: none; box-sizing: border-box; flex: 0 0 auto;
+  display: inline-grid; place-content: center; width: 15px; height: 15px; min-width: 15px; min-height: 0; margin: 0; padding: 0;
+  vertical-align: middle; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--chrome-faint) 70%, transparent) !important;
+  border-radius: min(4px, var(--appearance-radius, 3px)) !important;
+  background: transparent !important; box-shadow: none !important;
+  transition: background-color .12s ease, border-color .12s ease !important;
+}
+:root[data-theme] input[type='checkbox']::before {
+  content: ''; box-sizing: border-box; width: 8px; height: 4.5px; margin-top: -2px;
+  border-left: 1.6px solid var(--chrome-bg); border-bottom: 1.6px solid var(--chrome-bg);
+  transform: rotate(-45deg) scale(0); transition: transform .12s ease;
+}
+:root[data-theme] input[type='checkbox']:is(:checked, :indeterminate) { border-color: var(--chrome-accent) !important; background: var(--chrome-accent) !important; }
+:root[data-theme] input[type='checkbox']:checked::before { transform: rotate(-45deg) scale(1); }
+:root[data-theme] input[type='checkbox']:indeterminate::before { width: 7px; height: 0; margin-top: 0; border-left: 0; transform: none; }
+:root[data-theme] input[type='checkbox']:hover:not(:disabled):not(:checked):not(:indeterminate) { border-color: var(--chrome-accent) !important; }
+:root[data-theme] input[type='checkbox']:focus-visible { outline: 2px solid var(--chrome-accent) !important; outline-offset: 2px; }
+:root[data-theme] input[type='checkbox']:disabled { opacity: .45; cursor: not-allowed; }
+@media (prefers-reduced-motion: reduce) { :root[data-theme] input[type='checkbox'], :root[data-theme] input[type='checkbox']::before { transition: none !important; } }
+@media (forced-colors: active) { :root[data-theme] input[type='checkbox'] { -webkit-appearance: auto; appearance: auto; } }
+
+/* Number fields: typed values only, no spinner arrows (validation stays with type=number). */
+:root[data-theme] input[type='number'] { -moz-appearance: textfield; appearance: textfield; }
+:root[data-theme] input[type='number']::-webkit-inner-spin-button,
+:root[data-theme] input[type='number']::-webkit-outer-spin-button { -webkit-appearance: none; appearance: none; margin: 0; }

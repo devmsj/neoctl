@@ -3,6 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {fileURLToPath} from 'node:url'
 import {createObservabilityBrowser,observabilitySnapshot} from './observability-browser-fixture.mjs'
+import { colorValue, pickColor } from './color-picker.mjs'
 
 test('settings and session manager entries return home without reopening or replacing the current session',async()=>{
  const f=await createObservabilityBrowser(observabilitySnapshot({lines:[{id:1,kind:'user',text:'保留当前对话'}]}),async route=>{if(new URL(route.request().url()).pathname==='/api/appearance'){await route.fulfill({json:{config:emptyAppearance(),revision:'0'}});return true}});const p=f.page
@@ -17,7 +18,7 @@ test('settings and session manager entries return home without reopening or repl
   await p.getByRole('button',{name:'外观',exact:true}).click()
   await p.getByRole('button',{name:'设计外观',exact:true}).click()
   await p.getByRole('button',{name:'颜色',exact:true}).click()
-  await p.locator('#appearance-accent').fill('#287b82')
+  await pickColor(p, '#appearance-accent', '#287b82')
   await chrome.getByRole('button',{name:'返回对话',exact:true}).click()
   await p.getByRole('alertdialog').waitFor()
   await p.getByRole('button',{name:'继续编辑',exact:true}).click()

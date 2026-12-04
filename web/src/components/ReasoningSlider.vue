@@ -89,7 +89,7 @@ watch(index, () => { hover.value = null })
           <span class="effort-head" aria-hidden="true"/>
           <input class="effort-input" type="range" min="0" :max="Math.max(1, options.length - 1)" step="0.01" :value="position" :disabled="locked" aria-label="推理强度" :aria-valuenow="Math.max(0,index)" :aria-valuetext="valid ? modelValue : '请选择推理强度'" @input="input" @keydown="keydown" @pointerdown="begin" @pointerup="release" @pointercancel="release" @lostpointercapture="release" @blur="release" @pointermove="pointermove" @pointerleave="hover = null" />
         </div>
-        <div class="effort-labels"><button v-for="(option, i) in options" :key="option" type="button" :class="{ selected: i === index }" :disabled="disabled" :aria-pressed="i === index" :title="option.length > 12 ? option : undefined" @click="release(); select(i)"><span class="effort-label-text">{{ option }}</span></button></div>
+        <div class="effort-labels"><button v-for="(option, i) in options" :key="option" type="button" :class="{ selected: i === index }" :disabled="disabled" :aria-pressed="i === index" :data-tooltip="option.length > 12 ? option : undefined" @click="release(); select(i)"><span class="effort-label-text">{{ option }}</span></button></div>
       </div>
     </div>
   </div>

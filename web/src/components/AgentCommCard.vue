@@ -83,8 +83,8 @@ function toggle(event, key) {
         <span class="agent-comm-route">
           <template v-for="(party, index) in part.route" :key="party.key">
             <span v-if="index" class="agent-comm-arrow" aria-label="发给">→</span>
-            <button v-if="party.key === 'agent' && canOpen" type="button" class="agent-comm-peer is-link" :title="`查看子代理：${party.label}`" @click="openPeer">{{ party.label }}</button>
-            <span v-else-if="party.key === 'agent'" :class="['agent-comm-peer', { 'is-generic': !party.named }]" :title="party.label">{{ party.label }}</span>
+            <button v-if="party.key === 'agent' && canOpen" type="button" class="agent-comm-peer is-link" :data-tooltip="`查看子代理：${party.label}`" @click="openPeer">{{ party.label }}</button>
+            <span v-else-if="party.key === 'agent'" :class="['agent-comm-peer', { 'is-generic': !party.named }]" :data-tooltip="party.label">{{ party.label }}</span>
             <span v-else class="agent-comm-main">{{ party.label }}</span>
           </template>
         </span>

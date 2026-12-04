@@ -8,6 +8,7 @@ import { appFetch, appUrl } from './app-url.mjs'
 import { isDesktop } from './local-resources.mjs'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import ChromeIcon from './components/ChromeIcon.vue'
+import NeoDatePicker from './components/NeoDatePicker.vue'
 import LoadingRing from './components/LoadingRing.vue'
 import SessionQuickList from './components/SessionQuickList.vue'
 import ControlVisibility from './components/ControlVisibility.vue'
@@ -1253,7 +1254,7 @@ provide(SESSION_HOST, createSessionHost({
                   <div class="session-batch-ranges" role="group" aria-label="更新早于">
                     <ChromeIcon name="clock" class="session-batch-clock" />
                     <button v-for="range in SESSION_BATCH_RANGES" :key="range.value" type="button" :class="{ active: sessionBatch.range === range.value }" :aria-pressed="sessionBatch.range === range.value" @click="setSessionBatchRange(range.value)">{{ range.label }}</button>
-                    <input type="date" class="session-batch-date" :class="{ active: sessionBatch.range === 'date' }" :value="sessionBatch.date" :max="sessionBatchToday" aria-label="早于日期" data-tooltip="早于日期" @change="setSessionBatchDate($event.target.value)" />
+                    <NeoDatePicker class="session-batch-date" :class="{ active: sessionBatch.range === 'date' }" data-tooltip="早于日期" :model-value="sessionBatch.date" :max="sessionBatchToday" aria-label="早于日期" placeholder="指定日期" @update:model-value="setSessionBatchDate" />
                   </div>
                   <span class="session-batch-count" aria-live="polite">{{ state.sessionsLoading ? '计算中' : `匹配 ${sessionTotal}` }}</span>
                 </template>

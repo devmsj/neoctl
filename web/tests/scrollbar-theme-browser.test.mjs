@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createObservabilityBrowser, observabilitySnapshot } from './observability-browser-fixture.mjs'
 import { emptyAppearance } from '../shared/appearance.mjs'
 import { openGlobalSettings } from './settings-navigation.mjs'
+import { colorValue, pickColor } from './color-picker.mjs'
 
 test('scrollbars follow persisted day/night accent, preview and cancel without changing scroll behavior', async () => {
   const config = emptyAppearance(); config.mode = 'light'
@@ -32,7 +33,7 @@ test('scrollbars follow persisted day/night accent, preview and cancel without c
     await openGlobalSettings(p); await p.locator('[data-settings-page="appearance"]').click()
     await p.getByRole('button',{name:'设计外观',exact:true}).click()
     await p.getByRole('button',{name:'颜色',exact:true}).click()
-    await p.locator('#appearance-accent').fill('#b84591')
+    await pickColor(p, '#appearance-accent', '#b84591')
     await p.waitForFunction(before => getComputedStyle(document.documentElement,'::-webkit-scrollbar-thumb').backgroundColor !== before, light.root)
     const preview=await colors();assert.ok([preview.expected,preview.hover].includes(preview.root));assert.notEqual(preview.expected,light.expected)
     await p.locator('.appearance-editor').getByRole('button',{name:'撤销修改',exact:true}).click()

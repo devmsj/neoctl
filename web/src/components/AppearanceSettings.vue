@@ -3,6 +3,7 @@ import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import LoadingRing from './LoadingRing.vue'
 import NeoSelect from './NeoSelect.vue'
 import ChromeIcon from './ChromeIcon.vue'
+import NeoColorPicker from './NeoColorPicker.vue'
 import AppearancePresetCard from './AppearancePresetCard.vue'
 import { APPEARANCE_PRESETS, availableAppearancePresets, matchesAppearancePreset } from '../appearance-presets.mjs'
 import { isDesktop } from '../local-resources.mjs'
@@ -28,6 +29,11 @@ const dirty = computed(() => designing.value
   ? JSON.stringify({ light: draft.value.light, dark: draft.value.dark, name: presetName.value }) !== designBaseline.value
   : JSON.stringify(draft.value) !== JSON.stringify(props.controller.state.config))
 const colors = [['background', '背景'], ['text', '正文'], ['muted', '次要文字'], ['border', '分割线'], ['userBackground', '用户消息'], ['userText', '用户文字'], ['codeBackground', '代码背景']]
+// Picker presets per edited mode: accents for the accent colour, neutrals for surfaces and text.
+const COLOR_PRESETS = {
+  light: { accent: ['#8c456e', '#b4536a', '#c0703a', '#a3832a', '#4f8a5b', '#3d7f8c', '#4a6fa5', '#6b5ca5'], neutral: ['#ffffff', '#f7f6f3', '#eef0f3', '#d5dae2', '#9aa4b2', '#626d7b', '#424c59', '#20252d'] },
+  dark: { accent: ['#bb8ea6', '#d08a9a', '#d9a06f', '#cdb46a', '#8fbf98', '#7fb5bf', '#8fa8d6', '#a99be0'], neutral: ['#0d0f12', '#111418', '#15191f', '#202630', '#2b323d', '#7f8a99', '#d7dce3', '#eef0f4'] },
+}
 const tabs = [{ value: 'background', label: '背景' }, { value: 'type', label: '字体' }, { value: 'color', label: '颜色' }, { value: 'layout', label: '布局' }]
 const defaults = { windowTransparency: 0, windowFrost: 0, uiSize: 13, textSize: 15, codeSize: 13, textWeight: 400, lineHeight: 1.6, letterSpacing: 0, paragraphSpacing: 12, radius: 5, borderWidth: 1, messageGap: 0, contentWidth: 960, sidebarWidth: 260, informationWidth: 260, backgroundOpacity: 25, backgroundBlur: 0, backgroundBrightness: 100, backgroundSaturation: 100, backgroundX: 50, backgroundY: 50 }
 const backgroundControls = [['backgroundOpacity', '浓度'], ['backgroundBlur', '模糊'], ['backgroundBrightness', '亮度'], ['backgroundSaturation', '饱和度'], ['backgroundX', '水平位置'], ['backgroundY', '垂直位置']]
@@ -91,6 +97,8 @@ watch(() => props.controller.state.config, () => {
 function number(key, event) { scheme.value[key] = Number(event.target.value) }
 function reset(key) { delete scheme.value[key] }
 function value(key) { return scheme.value[key] ?? defaults[key] }
+// Slider fill position, aligned with the 14px thumb centre.
+function fill(key, min = NUMBERS[key][0], max = NUMBERS[key][1]) { const f = Math.min(1, Math.max(0, (Number(value(key)) - min) / ((max - min) || 1))); return { '--fill': `calc(7px + (100% - 14px) * ${f.toFixed(4)})` } }
 async function task(fn) { if (busy.value) return; busy.value = true; error.value = ''; message.value = ''; try { await fn() } catch (e) { error.value = e.message || '操作失败' } finally { busy.value = false } }
 async function save() { await task(async () => { await props.controller.save(draft.value); draftStore.clear(); resetDraft(); message.value = '已保存' }) }
 async function back() {
@@ -229,29 +237,29 @@ defineExpose({ dirty, beforeLeave })
       <fieldset class="appearance-controls" :disabled="busy || !controller.state.loaded">
         <template v-if="tab === 'background'">
           <button type="button" class="appearance-background-picker" @click="backgroundInput.click()"><img v-if="scheme.backgroundAsset" :src="controller.assetUrl(scheme.backgroundAsset)" alt="当前背景" /><span>{{ scheme.backgroundAsset ? '更换背景' : '上传背景图' }}</span></button>
-          <div class="appearance-row"><label for="appearance-bg-color">背景色</label><input id="appearance-bg-color" type="color" :value="scheme.background || DEFAULT_COLORS[editing].background" @input="scheme.background = $event.target.value" /><button type="button" class="appearance-reset" data-tooltip="恢复背景色" @click="reset('background')">↺</button></div>
+          <div class="appearance-row"><label for="appearance-bg-color">背景色</label><NeoColorPicker id="appearance-bg-color" :model-value="scheme.background || DEFAULT_COLORS[editing].background" aria-label="背景色" :presets="COLOR_PRESETS[editing].neutral" @update:model-value="scheme.background = $event" /><button type="button" class="appearance-reset" data-tooltip="恢复背景色" @click="reset('background')">↺</button></div>
           <template v-if="desktopMaterial">
-            <div class="appearance-slider"><label for="appearance-windowTransparency">窗口透明度</label><input id="appearance-windowTransparency" type="range" min="0" max="100" :value="value('windowTransparency')" @input="number('windowTransparency',$event)" /><output>{{ value('windowTransparency') }}%</output><button type="button" class="appearance-reset" aria-label="恢复窗口透明度" @click="reset('windowTransparency')">↺</button></div>
+            <div class="appearance-slider"><label for="appearance-windowTransparency">窗口透明度</label><input id="appearance-windowTransparency" type="range" min="0" max="100" :value="value('windowTransparency')" :style="fill('windowTransparency', 0, 100)" @input="number('windowTransparency',$event)" /><output>{{ value('windowTransparency') }}%</output><button type="button" class="appearance-reset" aria-label="恢复窗口透明度" @click="reset('windowTransparency')">↺</button></div>
             <div class="appearance-row"><label for="appearance-windowFrost">磨砂度</label><NeoSelect input-id="appearance-windowFrost" :model-value="String(value('windowFrost'))" :options="[{value:'0',label:'关闭'},{value:'2',label:'Windows 磨砂'}]" aria-label="磨砂度" @update:model-value="scheme.windowFrost = Number($event)" /><button type="button" class="appearance-reset" aria-label="恢复磨砂度" @click="reset('windowFrost')">↺</button></div>
           </template>
           <template v-if="scheme.backgroundAsset">
             <div class="appearance-row"><span>范围</span><NeoSelect v-model="scheme.backgroundScope" :options="[{value:'workspace',label:'整个工作台'},{value:'chat',label:'仅聊天区'}]" placeholder="整个工作台" aria-label="背景范围" /></div>
             <div class="appearance-row"><span>填充</span><NeoSelect v-model="scheme.backgroundFit" :options="[{value:'cover',label:'铺满'},{value:'contain',label:'完整显示'},{value:'repeat',label:'平铺'}]" placeholder="铺满" aria-label="背景填充" /></div>
-            <div v-for="[key, label] in backgroundControls" :key="key" class="appearance-slider"><label :for="'appearance-'+key">{{ label }}</label><input :id="'appearance-'+key" type="range" :min="NUMBERS[key][0]" :max="NUMBERS[key][1]" :value="value(key)" @input="number(key,$event)" /><output>{{ value(key) }}</output><button type="button" class="appearance-reset" :aria-label="'恢复'+label" @click="reset(key)">↺</button></div>
+            <div v-for="[key, label] in backgroundControls" :key="key" class="appearance-slider"><label :for="'appearance-'+key">{{ label }}</label><input :id="'appearance-'+key" type="range" :min="NUMBERS[key][0]" :max="NUMBERS[key][1]" :style="fill(key)" :value="value(key)" @input="number(key,$event)" /><output>{{ value(key) }}</output><button type="button" class="appearance-reset" :aria-label="'恢复'+label" @click="reset(key)">↺</button></div>
             <button type="button" class="appearance-text-button" @click="reset('backgroundAsset')">移除背景</button>
           </template>
         </template>
         <template v-if="tab === 'color'">
-          <div class="appearance-row appearance-accent"><label for="appearance-accent">重点色</label><input id="appearance-accent" type="color" :value="scheme.accent || DEFAULT_COLORS[editing].accent" @input="scheme.accent = $event.target.value" /><button type="button" class="appearance-reset" data-tooltip="恢复重点色" @click="reset('accent')">↺</button></div>
+          <div class="appearance-row appearance-accent"><label for="appearance-accent">重点色</label><NeoColorPicker id="appearance-accent" :model-value="scheme.accent || DEFAULT_COLORS[editing].accent" aria-label="重点色" :presets="COLOR_PRESETS[editing].accent" @update:model-value="scheme.accent = $event" /><button type="button" class="appearance-reset" data-tooltip="恢复重点色" @click="reset('accent')">↺</button></div>
           <div class="appearance-derived" aria-label="自动配色预览"><i v-for="(color, index) in swatches" :key="index" :style="{background:color}"></i></div>
-          <details class="appearance-advanced"><summary>区域配色</summary><div v-for="[key,label] in colors" :key="key" class="appearance-row"><label :for="'appearance-color-'+key">{{label}}</label><input :id="'appearance-color-'+key" type="color" :value="scheme[key] || DEFAULT_COLORS[editing][key]" @input="scheme[key] = $event.target.value"/><button type="button" class="appearance-reset" :aria-label="'恢复'+label" @click="reset(key)">↺</button></div></details>
+          <details class="appearance-advanced"><summary>区域配色</summary><div v-for="[key,label] in colors" :key="key" class="appearance-row"><label :for="'appearance-color-'+key">{{label}}</label><NeoColorPicker :id="'appearance-color-'+key" :model-value="scheme[key] || DEFAULT_COLORS[editing][key]" :aria-label="label" :presets="COLOR_PRESETS[editing].neutral" @update:model-value="scheme[key] = $event"/><button type="button" class="appearance-reset" :aria-label="'恢复'+label" @click="reset(key)">↺</button></div></details>
           <div class="appearance-row"><span>代码配色</span><NeoSelect v-model="scheme.codeTheme" :options="[{value:'default',label:'跟随主题'},{value:'soft',label:'单色'},{value:'contrast',label:'多彩'}]" placeholder="跟随主题" aria-label="代码配色"/></div>
         </template>
         <template v-if="tab === 'type'">
           <div v-for="[role,label] in [['ui','界面'],['text','正文'],['code','代码']]" :key="role" class="appearance-font"><label :for="'appearance-font-'+role">{{label}}</label><div><NeoSelect :input-id="'appearance-font-'+role" editable :model-value="scheme[role+'Font'] || ''" :options="['Microsoft YaHei','Segoe UI','Noto Sans SC','SimSun','Georgia','Consolas','Cascadia Code','JetBrains Mono']" placeholder="系统默认" :aria-label="label+'字体'" @update:model-value="scheme[role+'Font']=$event; reset(role+'FontAsset')"/><button type="button" :data-tooltip="'导入'+label+'字体'" @click="fontRole=role; fontInput.click()">{{scheme[role+'FontAsset']?'已导入':'导入'}}</button><button type="button" class="appearance-reset" :aria-label="'恢复'+label+'字体'" @click="reset(role+'Font');reset(role+'FontAsset')">↺</button></div></div>
-          <div v-for="[key,label] in typeControls" :key="key" class="appearance-slider"><label :for="'appearance-'+key">{{label}}</label><input :id="'appearance-'+key" type="range" :min="NUMBERS[key][0]" :max="NUMBERS[key][1]" :step="key==='lineHeight'?.05:key==='letterSpacing'?.1:key==='textWeight'?100:1" :value="value(key)" @input="number(key,$event)"/><output>{{value(key)}}</output><button type="button" class="appearance-reset" :aria-label="'恢复'+label" @click="reset(key)">↺</button></div>
+          <div v-for="[key,label] in typeControls" :key="key" class="appearance-slider"><label :for="'appearance-'+key">{{label}}</label><input :id="'appearance-'+key" type="range" :min="NUMBERS[key][0]" :max="NUMBERS[key][1]" :style="fill(key)" :step="key==='lineHeight'?.05:key==='letterSpacing'?.1:key==='textWeight'?100:1" :value="value(key)" @input="number(key,$event)"/><output>{{value(key)}}</output><button type="button" class="appearance-reset" :aria-label="'恢复'+label" @click="reset(key)">↺</button></div>
         </template>
-        <template v-if="tab === 'layout'"><div v-for="[key,label] in layoutControls" :key="key" class="appearance-slider"><label :for="'appearance-'+key">{{label}}</label><input :id="'appearance-'+key" type="range" :min="NUMBERS[key][0]" :max="NUMBERS[key][1]" :step="key==='borderWidth'?.5:1" :value="value(key)" @input="number(key,$event)"/><output>{{value(key)}}</output><button type="button" class="appearance-reset" :aria-label="'恢复'+label" @click="reset(key)">↺</button></div></template>
+        <template v-if="tab === 'layout'"><div v-for="[key,label] in layoutControls" :key="key" class="appearance-slider"><label :for="'appearance-'+key">{{label}}</label><input :id="'appearance-'+key" type="range" :min="NUMBERS[key][0]" :max="NUMBERS[key][1]" :style="fill(key)" :step="key==='borderWidth'?.5:1" :value="value(key)" @input="number(key,$event)"/><output>{{value(key)}}</output><button type="button" class="appearance-reset" :aria-label="'恢复'+label" @click="reset(key)">↺</button></div></template>
         <button type="button" class="appearance-restore" @click="draft[editing] = {}">恢复{{editing==='light'?'日间':'夜间'}}默认</button>
       </fieldset>
       <aside class="appearance-preview" aria-label="外观实时预览">
