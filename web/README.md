@@ -17,7 +17,7 @@ neow
 
 ## 在自己的 Vue 项目里嵌入会话
 
-从 `neoctl-web@0.1.67` 起，主站与 SDK 使用同一份会话实现。在 Vue 3.5.13+（3.x）项目里安装 `npm install neoctl-web@0.1.67`，然后挂载面板：
+从 `neoctl-web@0.1.67` 起，主站与 SDK 使用同一份会话实现。在 Vue 3.5.13+（3.x）项目里安装 `npm install neoctl-web@0.1.68`，然后挂载面板：
 
 ```vue
 <script setup>
