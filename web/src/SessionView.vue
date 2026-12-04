@@ -578,7 +578,7 @@ async function toggleTranscriptMode() {
 }
 function projectActivityObservation(line){return agentObservation(terminalObservation(line,[...(state.backgroundTasks||[]),...(state.terminalTaskHistory||[]),...(state.observedBackgroundTasks||[]),...(state.observedTerminalTaskHistory||[])],activityLines.value),[...(state.backgroundTasks||[]),...(state.agentTaskHistory||[])])}
 const pinnedActivityLine=computed(()=>projectActivityObservation(activityPinnedLine.value))
-const compactionObservation = computed(() => state.status?.phase === 'compacting' ? { id: `compaction:${state.session?.sessionId}`, kind: 'system', text: state.status.compactionText || '', live: true } : null)
+const compactionObservation = computed(() => state.status?.phase === 'compacting' ? { id: `compaction:${state.session?.sessionId}`, kind: 'system', format: 'markdown', text: state.status.compactionText || '', live: true } : null)
 // The automatic preview belongs to live work: a run in progress in this view (the main agent, or the subagent
 // being viewed), or a subagent call whose task is still running. A finished run shows none, even when its last
 // step was a tool (a subagent ends on its final report).
@@ -1899,6 +1899,23 @@ function renderAgentCommMarkdown(text) {
   html = sanitizeMarkdown(marked.parse(key))
   if (agentCommHtmlCache.size >= 200) agentCommHtmlCache.delete(agentCommHtmlCache.keys().next().value)
   agentCommHtmlCache.set(key, html)
+  return html
+}
+
+/** Fragment of a compaction summary: transient while streaming, so never cached here. Summaries put one
+ *  fact per line (the checkpoint even drops heading markers), so single line breaks are kept. */
+function renderMarkdownFragment(text) {
+  return sanitizeMarkdown(marked.parse(String(text || ''), { breaks: true }))
+}
+const compactionHtmlCache = new Map()
+/** A finished compaction summary, parsed only when its dialog shows it and cached by text. */
+function renderCompactionMarkdown(text) {
+  const key = String(text || '')
+  let html = compactionHtmlCache.get(key)
+  if (html !== undefined) return html
+  html = renderMarkdownFragment(key)
+  if (compactionHtmlCache.size >= 16) compactionHtmlCache.delete(compactionHtmlCache.keys().next().value)
+  compactionHtmlCache.set(key, html)
   return html
 }
 
@@ -4335,7 +4352,7 @@ defineExpose(api)
             <Teleport v-if="historyView==='rows' && activityPinnedAnchor" :to="activityPinnedAnchor">
               <ToolObservation @height="measureObservationRow(activityPinnedAnchor)" :render-text="renderLine" v-if="pinnedActivityLine" variant="pinned" :line="pinnedActivityLine" :terminal-revision="terminalOutputRevisions.get(pinnedActivityLine?.observation?.session_id || pinnedActivityLine?.activity?.input?.session_id)||0" :owner-session-id="viewTerminalOwnerId" :images="observationImages(activityPinnedLine)" :paused="activityPaused" :comm-render="renderAgentCommMarkdown" :comm-open="observeAgent" @details="openToolDetail" />
             </Teleport>
-            <ToolObservation v-if="compactionObservation" class="compaction-observation" variant="main" :line="compactionObservation" :owner-session-id="state.session?.sessionId" :paused="activityPaused" />
+            <ToolObservation v-if="compactionObservation" class="compaction-observation" variant="main" :line="compactionObservation" :render-markdown="renderMarkdownFragment" :owner-session-id="state.session?.sessionId" :paused="activityPaused" />
             <!-- One persistent status row: the run state on the left changes while streaming, the agent switch on the right stays mounted. -->
             <div v-if="showTranscriptLoading || showFinishedClock || showAgentSwitch" class="message-loading" role="status" :aria-live="showTranscriptLoading ? 'polite' : undefined">
               <div class="message-loading-body">
@@ -4663,6 +4680,7 @@ defineExpose(api)
             :format-time="formatSessionTime"
             :compact-number="compactNumber"
             :mode-text="compactionModeText(compactionDetailLine)"
+            :render-markdown="renderCompactionMarkdown"
             @preview="openImagePreview"
           />
         </div>
