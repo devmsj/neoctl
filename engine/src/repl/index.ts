@@ -36,6 +36,7 @@ import { InMemorySecretRedactionRegistry } from "../secrets/secret-redaction.js"
 import type { SecretMetadata } from "../secrets/secret-types.js";
 import { createAgentTool, resumeAgentTask, type AgentToolRuntime } from "../agents/agent-tool.js";
 import { AgentActivityStore, type AgentActivity } from "../agents/agent-activity.js";
+import { ParentWakeController } from "../agents/parent-wake.js";
 import { createSubagentTools, type SubagentResumeHandler } from "../tasks/subagent-tools.js";
 import { TaskStore } from "../tasks/task-store.js";
 import { cliHelpText, isModelReasoningArgument, isValidReplCommandLine, parseCliReplCommandArgs, parseReplCommand, helpText, replCommandDefinitions, type ModelReasoningArgument, type ReplCommandArgumentSpec } from "./commands.js";
@@ -707,6 +708,7 @@ function InkRepl({ runtime, initialCommandLine }: { runtime: ReplRuntime; initia
   const suppressReattachedStreamingRef = useRef(new Set<QueryEngine>());
   const activePromptRunRef = useRef<Promise<void> | undefined>(undefined);
   const foregroundRunTokenRef = useRef(0);
+  const parentWakeRef = useRef<ParentWakeController | undefined>(undefined);
   const [animationTick, setAnimationTick] = useState(0);
   const [terminalTitlePrefix, setTerminalTitlePrefix] = useState(TERMINAL_TITLE_READY_PREFIX);
   const backgroundTaskCount = backgroundTasks.length;
@@ -1148,6 +1150,7 @@ function InkRepl({ runtime, initialCommandLine }: { runtime: ReplRuntime; initia
   const submitLine = async (text: string, submitAttachments = attachmentsForText(text, attachmentsRef.current)) => {
     const trimmed = text.trim();
     if (!trimmed) return;
+    parentWakeRef.current?.noteUserInput();
     const command = parseReplCommand(text);
     const detachedForCommand = busyRef.current && (command.type === "new" || command.type === "sessions");
     if (busyRef.current && !detachedForCommand) {
@@ -1377,6 +1380,11 @@ function InkRepl({ runtime, initialCommandLine }: { runtime: ReplRuntime; initia
 
     const promptPayload = buildPromptPayload(promptText, submitAttachments);
     append({ kind: "user", text });
+    await runForegroundTurn((engine, abortSignal) => engine.sendUserText(promptPayload.text, { abortSignal, blocks: promptPayload.blocks, displayText: text }));
+  };
+
+  /** One foreground engine turn (a user prompt or a subagent wake), streamed into the transcript. */
+  const runForegroundTurn = async (startStream: (engine: QueryEngine, abortSignal: AbortSignal) => AsyncGenerator<AgentEvent>) => {
     const runToken = ++foregroundRunTokenRef.current;
     const abortController = new AbortController();
     activeAbortController.current = abortController;
@@ -1394,7 +1402,7 @@ function InkRepl({ runtime, initialCommandLine }: { runtime: ReplRuntime; initia
     }));
     const engine = runtime.engine;
     const run = (async () => {
-      for await (const event of engine.sendUserText(promptPayload.text, { abortSignal: abortController.signal, blocks: promptPayload.blocks, displayText: text })) {
+      for await (const event of startStream(engine, abortController.signal)) {
         if (foregroundRunTokenRef.current !== runToken) continue;
         if (runtime.engine !== engine) continue;
         if (suppressReattachedStreamingRef.current.has(engine)) {
@@ -1436,9 +1444,43 @@ function InkRepl({ runtime, initialCommandLine }: { runtime: ReplRuntime; initia
           retryCooldownUntil: undefined,
         }));
         if (!terminalFocusedRef.current) playReadySound();
+        // Notifications that arrived after this turn's last model request wake the now idle session.
+        parentWakeRef.current?.poke();
       }
     }
   };
+
+  /** Idle in every sense: no run, stop or queued input, and the execution is neither paused nor interrupted. */
+  const canWakeForeground = () => !busyRef.current && !activePromptRunRef.current && !activeAbortController.current
+    && queuedInputRef.current === undefined && (runtime.engine.canWake?.() ?? false);
+
+  /** A runtime-originated turn: no user line; the task notifications render as they are delivered. */
+  const startWakeTurn = (): boolean => {
+    if (!canWakeForeground()) return false;
+    void runForegroundTurn((engine, abortSignal) => engine.wakeForTaskNotifications({ abortSignal }));
+    return true;
+  };
+  const startWakeTurnRef = useRef(startWakeTurn);
+  startWakeTurnRef.current = startWakeTurn;
+  const wakeLimitNoticeRef = useRef((limit: number) => append(systemLine(`Background subagents woke this session ${limit} times without user input; further wakes wait for your next message (AGENT_SUBAGENT_WAKE_LIMIT).`)));
+
+  useEffect(() => {
+    const controller = new ParentWakeController({
+      sessionKey: () => runtime.engine.snapshot().session?.sessionDir || undefined,
+      candidates: (sessionKey) => runtime.taskStore.wakeCandidates(sessionKey),
+      isIdle: () => canWakeForeground(),
+      startWake: () => startWakeTurnRef.current(),
+      onLimitReached: (limit) => wakeLimitNoticeRef.current(limit),
+    });
+    parentWakeRef.current = controller;
+    controller.markCurrentSeen();
+    const unsubscribe = runtime.taskStore.subscribe(() => controller.poke());
+    return () => {
+      unsubscribe();
+      controller.dispose();
+      if (parentWakeRef.current === controller) parentWakeRef.current = undefined;
+    };
+  }, [runtime]);
 
   useEffect(() => {
     setLines(initialLines(runtime, lineId));
@@ -1513,6 +1555,8 @@ function InkRepl({ runtime, initialCommandLine }: { runtime: ReplRuntime; initia
         setPromptPlaceholder(EMPTY_CTRL_C_EXIT_PLACEHOLDER);
         resetSlashCompletionSelection();
         if (busyRef.current) {
+          // A user stop also stops subagent wakes until the user sends again.
+          parentWakeRef.current?.suppress();
           stopForegroundRun("Interrupted by Ctrl+C");
         }
         return;

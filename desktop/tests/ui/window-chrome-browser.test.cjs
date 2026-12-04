@@ -45,6 +45,27 @@ const path = require('node:path');
       await page.setViewportSize({width,height:788});
       assert.ok(await page.evaluate(()=>{const s=document.querySelector('neo-window-chrome').shadowRoot,g=s.querySelector('[data-settings-action]').getBoundingClientRect(),m=s.querySelector('[data-window=minimize]').getBoundingClientRect(),d=s.querySelector('.drag').getBoundingClientRect();return g.right<=m.left && d.right<=g.left}));
     }
+    // The title-bar drag area starts where the session list (resized by the user) ends.
+    const geometry=()=>page.evaluate(()=>{const s=document.querySelector('neo-window-chrome').shadowRoot,r=e=>s.querySelector(e).getBoundingClientRect().toJSON();return {drag:r('.drag'),app:r('.app')}});
+    await page.setViewportSize({width:1250,height:788});
+    assert.equal((await geometry()).drag.left,Math.round(Math.min(280,Math.max(168,1250*.28-64))),'default list width');
+    assert.ok((await geometry()).app.top>700,'the app button rests in the list footer');
+    await page.evaluate(()=>document.documentElement.style.setProperty('--neo-navigation-width','336px'));
+    assert.equal((await geometry()).drag.left,336,'drag area follows a resized list');
+    // A folded or hidden list: the app button and its menu move to the title bar, clear of the chat.
+    for(const [name,value] of [['navigationCollapsed',''],['controlsLeft','false']]){
+      await page.evaluate(([n,v])=>{document.documentElement.dataset[n]=v},[name,value]);
+      const g=await geometry();
+      assert.ok(g.app.top<=6&&g.app.left<=10&&g.app.bottom<=34,`${name}: app button in the title bar ${JSON.stringify(g.app)}`);
+      assert.equal(g.drag.left,42,`${name}: drag area starts after the app button`);
+      await page.getByRole('button',{name:'应用菜单',exact:true}).click();
+      const box=await page.locator('neo-window-chrome .menu').boundingBox();
+      assert.ok(box.y>=g.app.bottom&&box.y<=48&&box.x<=10,`${name}: menu opens below the app button ${JSON.stringify(box)}`);
+      await page.keyboard.press('Escape');
+      await page.evaluate(n=>{delete document.documentElement.dataset[n]},name);
+      assert.ok((await geometry()).app.top>700,`${name}: the app button returns to the list footer`);
+    }
+    await page.evaluate(()=>document.documentElement.style.removeProperty('--neo-navigation-width'));
     await page.evaluate(()=>delete document.documentElement.dataset.neoThemeReady);
     await page.waitForFunction(()=>document.querySelector('neo-window-chrome').shadowRoot.querySelector('[data-settings-action]').hidden);
     // Native and WebView surfaces follow the page, without per-resize IPC.

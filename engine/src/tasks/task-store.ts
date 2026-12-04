@@ -394,6 +394,27 @@ export class TaskStore {
     return updates;
   }
 
+  /**
+   * Undelivered events that justify waking an idle main agent, as stable keys (each event wakes at most once):
+   * finished runs (completed, including a blocking incomplete report, or failed) and running agents with a new
+   * final/blocking report. Progress drafts, tool failures of running agents and stopped (killed) runs never wake:
+   * they still reach the main agent before its next model request. Read-only.
+   */
+  wakeCandidates(sessionDir?: string): string[] {
+    const owner = sessionDir ? resolve(sessionDir) : undefined;
+    const keys: string[] = [];
+    for (const task of this.tasks.values()) {
+      if (task.ownerSessionDir !== owner || task.type !== "agent") continue;
+      if (this.isTerminal(task)) {
+        if (!task.notified && (task.status === "completed" || task.status === "failed")) keys.push(`${task.taskId}:${task.runGeneration}:${task.status}`);
+        continue;
+      }
+      const blocking = progressDelta(task).milestones.filter((milestone) => milestone.status !== "draft").at(-1);
+      if (blocking) keys.push(`${task.taskId}:${task.runGeneration}:report:${blocking.seq}`);
+    }
+    return keys;
+  }
+
   /** Resolve when the task has a semantic update for the main agent (milestone, failure, status) or ends. */
   waitForProgress(taskId: string, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<LocalAgentTask | undefined> {
     const ready = (task: LocalAgentTask | undefined) => !task || this.isTerminal(task) || progressDelta(task).semantic;

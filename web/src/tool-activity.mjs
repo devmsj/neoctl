@@ -32,6 +32,8 @@ export function activityPurpose(line) {
 export function activityContent(line) {
   if (!line) return { mode: 'text', text: '' }
   if (line.kind === 'thinking') return { mode: 'thinking', text: line.text || '' }
+  // Streamed prose (the compaction summary) is Markdown, rendered incrementally by the observation.
+  if (line.format === 'markdown' && !line.toolName) return { mode: 'markdown', text: line.text || '' }
   const p = line.activity?.input || {}, phase = activityPhase(line), draft = phase === 'generating'
   // Image operations show only the model's prompt, never parameter/result JSON.
   if (line.toolName === 'image_create') return { mode: 'text', text: typeof p.prompt === 'string' ? p.prompt : '' }

@@ -21,10 +21,14 @@ test('compaction replaces old tool icons and streams summary in the observation 
     snapshot.status.compactionText='Summary first line'
     await emit()
     await page.locator('.compaction-observation').getByText('Summary first line',{exact:true}).waitFor()
-    snapshot.status.compactionText+='\nSecond line <script>safe text</script>'
+    snapshot.status.compactionText+='\nSecond line <script>safe text</script>\n\n- **Kept** `src/a.mjs`'
     await emit()
-    await page.waitForFunction(()=>document.querySelector('.compaction-observation pre')?.textContent.includes('Second line'))
-    assert.equal(await page.locator('.compaction-observation pre').textContent(),snapshot.status.compactionText)
+    // The summary is Markdown: rendered, sanitized, never shown as raw syntax.
+    const preview=page.locator('.compaction-observation .compaction-markdown')
+    await page.waitForFunction(()=>document.querySelector('.compaction-observation .compaction-markdown li strong')?.textContent==='Kept')
+    assert.equal(await preview.locator('li code').textContent(),'src/a.mjs')
+    assert.match(await preview.textContent(),/Second line safe text/)
+    assert.doesNotMatch(await preview.textContent(),/\*\*|`/)
     assert.equal(await page.locator('.compaction-observation script').count(),0)
     // Idle dims the progress in place (it keeps its space); new text wakes it.
     await page.waitForFunction(()=>document.querySelector('.compaction-observation')?.classList.contains('is-idle'),null,{timeout:8000})

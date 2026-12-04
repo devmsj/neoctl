@@ -1,0 +1,76 @@
+/* Compaction summary as Markdown, in the streamed preview and in the compaction dialog.
+   Same palette as assistant messages (rich-text.css), on a compact scale: headings stay small. */
+:root[data-theme] .compaction-markdown.markdown {
+  --md-h1-size: calc(14px * var(--appearance-ui-scale, 1));
+  --md-h2-size: calc(13.5px * var(--appearance-ui-scale, 1));
+  --md-h3-size: calc(13px * var(--appearance-ui-scale, 1));
+  --md-h4-size: calc(12.5px * var(--appearance-ui-scale, 1));
+  min-width: 0;
+  color: var(--chrome-text);
+  font-family: var(--appearance-text-font, var(--chrome-sans));
+  font-size: calc(12.5px * var(--appearance-ui-scale, 1));
+  font-weight: 400;
+  line-height: 1.7;
+  letter-spacing: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+:root[data-theme] .compaction-markdown :is(.compaction-markdown-blocks, .compaction-markdown-tail) { display: contents; }
+:root[data-theme] .compaction-markdown.markdown :is(h1, h2, h3, h4, h5, h6) {
+  display: block; margin: .95em 0 .3em; padding: 0;
+  color: var(--chrome-strong); font-family: inherit; font-weight: 600; line-height: 1.45;
+  letter-spacing: 0; text-transform: none;
+}
+:root[data-theme] .compaction-markdown.markdown h1 { font-size: var(--md-h1-size); }
+:root[data-theme] .compaction-markdown.markdown h2 { font-size: var(--md-h2-size); }
+:root[data-theme] .compaction-markdown.markdown h3 { font-size: var(--md-h3-size); }
+:root[data-theme] .compaction-markdown.markdown :is(h4, h5, h6) { font-size: var(--md-h4-size); }
+:root[data-theme] .compaction-markdown.markdown p { margin: 0 0 .5em; color: inherit; font-size: inherit; line-height: inherit; white-space: normal; }
+:root[data-theme] .compaction-markdown.markdown :is(ul, ol) { margin: .3em 0 .5em; padding-left: 1.45em; }
+/* The dialog nests the summary inside its own list; markers restart at the summary's top level. */
+:root[data-theme] .compaction-markdown.markdown ul { list-style-type: disc; }
+:root[data-theme] .compaction-markdown.markdown :is(ul, ol) ul { list-style-type: circle; }
+:root[data-theme] .compaction-markdown.markdown ol { list-style-type: decimal; }
+:root[data-theme] .compaction-markdown.markdown li { margin: .12em 0; padding-left: .1em; }
+:root[data-theme] .compaction-markdown.markdown li > :is(ul, ol) { margin: .12em 0; }
+:root[data-theme] .compaction-markdown.markdown li > p { margin-bottom: .2em; }
+:root[data-theme] .compaction-markdown.markdown strong { color: var(--chrome-strong); font-weight: 600; }
+:root[data-theme] .compaction-markdown.markdown blockquote { margin: .5em 0; padding: 2px 12px; }
+:root[data-theme] .compaction-markdown.markdown hr { margin: .9em 0; }
+:root[data-theme] .compaction-markdown.markdown :not(pre) > code { padding: 1px 4px; font-family: var(--appearance-code-font, var(--mono)); font-size: .86em; }
+/* Code blocks: assistant-message surface, not the dialog's plain-text panel. */
+:root[data-theme] .compaction-markdown.markdown pre,
+:root[data-theme] [role='dialog'] .runtime-context-detail-content .compaction-markdown.markdown pre {
+  max-height: none; margin: .55em 0; padding: 9px 12px;
+  border: var(--appearance-border-width, 1px) solid var(--rich-code-line) !important;
+  border-radius: var(--appearance-radius, 6px) !important;
+  background: var(--rich-code-bg) !important; color: var(--rich-code-text) !important;
+  font-family: var(--appearance-code-font, var(--mono)); font-size: calc(11.5px * var(--appearance-ui-scale, 1)); line-height: 1.6;
+  white-space: pre; overflow: auto; box-shadow: none !important;
+}
+:root[data-theme] .compaction-markdown.markdown pre[data-lang]::before { margin-bottom: 5px; }
+:root[data-theme] .compaction-markdown.markdown table { font-size: calc(12px * var(--appearance-ui-scale, 1)); }
+:root[data-theme] .compaction-markdown.markdown :is(th, td) { min-width: 5em; padding: 6px 10px; }
+:root[data-theme] .compaction-markdown.markdown .markdown-table-scroll { margin: .55em 0; }
+:root[data-theme] .compaction-markdown.markdown > :first-child,
+:root[data-theme] .compaction-markdown.markdown > .compaction-markdown-blocks > :first-child,
+:root[data-theme] .compaction-markdown.markdown > .compaction-markdown-blocks:empty + .compaction-markdown-tail > :first-child { margin-top: 0; }
+:root[data-theme] .compaction-markdown.markdown > :last-child,
+:root[data-theme] .compaction-markdown.markdown > .compaction-markdown-tail > :last-child { margin-bottom: 0; }
+
+/* Streamed preview: same quiet, bottom-following window as before; only the text becomes rich. */
+:root[data-theme] .tool-observation .compaction-markdown.markdown { font-size: calc(12px * var(--appearance-ui-scale, 1)); line-height: 1.65; color: inherit; }
+:root[data-theme] .tool-observation .compaction-markdown.markdown :is(h1, h2, h3, h4, h5, h6, strong) { color: inherit; }
+:root[data-theme] .tool-observation .compaction-markdown.markdown pre { font-size: calc(11px * var(--appearance-ui-scale, 1)); }
+
+/* Dialog: the checkpoint reads as a document panel with its own scroll, like the raw view. */
+:root[data-theme] .runtime-context-detail-content .compaction-checkpoint.compaction-markdown {
+  max-height: 420px; overflow: auto; padding: 14px 16px;
+  border: var(--appearance-border-width, 1px) solid var(--chrome-line-soft);
+  border-radius: var(--appearance-radius, 6px);
+  background: var(--chrome-surface);
+}
+:root[data-theme='dark'] .runtime-context-detail-content .compaction-checkpoint.compaction-markdown { border-color: var(--chrome-line, var(--chrome-line-soft)); }
+:root[data-theme] .runtime-context-detail-content .compaction-checkpoint.compaction-markdown:focus-visible { outline: 2px solid var(--chrome-accent); outline-offset: 2px; }
+.compaction-model-section-head > .compaction-facts { align-items: center; }

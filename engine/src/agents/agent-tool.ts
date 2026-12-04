@@ -16,14 +16,15 @@ import path from "node:path";
 import { AGENT_REPORT_TOOL_NAME } from "./agent-report-tool.js";
 
 export const AGENT_TOOL_NAME = "subagent_run";
+const SUBAGENT_WALL_TIMEOUT_PREFIX = "Subagent wall-clock timeout";
 
 export const AGENT_TOOL_PROMPT_RULES = [
   "Subagents do not inherit your conversation; the prompt must state goal, relevant files, constraints, allowed edits and expected output.",
   "Tools: a subagent has your tools; block the ones it must not use with disallowed_tools (e.g. [\"file_edit\",\"file_write\"] for read-only work). Unknown names are rejected. subagent_report is always available; subagent_run/subagent_resume never are.",
-  "Concurrency: parallel=true runs several sync calls of one turn concurrently; run_in_background (or mode=background) returns a task_id immediately. Otherwise calls run one after another. Each run has a wall-clock limit (AGENT_SUBAGENT_WALL_TIMEOUT_MS, default 10 min).",
+  "Concurrency: parallel=true runs several sync calls of one turn concurrently; run_in_background (or mode=background) returns a task_id immediately. Otherwise calls run one after another. Runs have no wall-clock limit unless AGENT_SUBAGENT_WALL_TIMEOUT_MS is set.",
   "Subagents cannot reach sibling agents; you relay every cross-agent question, decision and interface change. Give workers disjoint write scopes and settle shared contracts first.",
   "Workers report through subagent_report: draft for progress (does not pause), incomplete for a blocking question (ends the run; decide, then subagent_resume). Send additions with subagent_message; queued or delivered is not proof of implementation.",
-  "Background workers' reports, tool failures and completions are added to your context as task notifications before your next model request (including ones that arrived while you were idle); you are not woken for them. Use subagent_get for a worker's current state and what changed since your last check (wait_ms waits for the next change); never fabricate results before completion.",
+  "Background workers' reports, tool failures and completions are added to your context as task notifications before your next model request. When your turn has ended, a finished, failed or blocked (incomplete report) background worker wakes you with a new turn that carries its notification (drafts never wake you), so you need not poll or wait for background work: end your turn and act when woken. Use subagent_get for a worker's current state and what changed since your last check (wait_ms waits for the next change); never fabricate results before completion.",
 ].join("\n");
 
 export interface AgentToolInput {
@@ -481,6 +482,14 @@ async function runAsyncAgentLifecycle(input: {
       }
       return;
     }
+    if (completed.value.status === "aborted" && wallTimedOut(wall, input.abortController)) {
+      // An opt-in wall-clock limit is a failure the main agent should hear about, not a user stop.
+      const reason = String((wall!.signal.reason as Error | undefined)?.message ?? SUBAGENT_WALL_TIMEOUT_PREFIX);
+      input.taskStore.fail(input.taskId, reason, partial, runGeneration);
+      if (input.taskStore.get(input.taskId)?.runGeneration !== runGeneration) return;
+      activityStore.fail(input.agentId, reason);
+      return;
+    }
     if (completed.value.status === "aborted") {
       input.taskStore.kill(input.taskId, completed.value.terminalReason, partial, runGeneration);
       if (input.taskStore.get(input.taskId)?.runGeneration !== runGeneration) return;
@@ -499,7 +508,7 @@ async function runAsyncAgentLifecycle(input: {
   } catch (error) {
     if (!ownsRun()) return;
     const message = error instanceof Error ? error.message : String(error);
-    const stopped = input.abortController.signal.aborted || wall?.signal.aborted;
+    const stopped = input.abortController.signal.aborted;
     if (stopped) input.taskStore.kill(input.taskId, message, undefined, runGeneration);
     else input.taskStore.fail(input.taskId, message, undefined, runGeneration);
     if (input.taskStore.get(input.taskId)?.runGeneration !== runGeneration) return;
@@ -608,13 +617,17 @@ function resolveAgentWorkspaceCwd(inputCwd: string | undefined, parentContext: T
   return path.isAbsolute(trimmed) ? path.normalize(trimmed) : path.resolve(root, trimmed);
 }
 
-/** Wall-clock limit for a single subagent run. Default 10 minutes; set AGENT_SUBAGENT_WALL_TIMEOUT_MS=0 to disable. */
-function resolveSubagentWallTimeoutMs(): number {
-  const raw = process.env.AGENT_SUBAGENT_WALL_TIMEOUT_MS;
-  if (raw === undefined || raw === "") return 600000;
+/** Wall-clock limit for a single subagent run. Unlimited by default; AGENT_SUBAGENT_WALL_TIMEOUT_MS set to a
+ * positive number of milliseconds opts in to a limit. Other tools' timeouts are unrelated. */
+export function resolveSubagentWallTimeoutMs(): number {
+  const raw = process.env.AGENT_SUBAGENT_WALL_TIMEOUT_MS?.trim();
+  if (!raw) return 0;
   const n = Number(raw);
-  if (!Number.isFinite(n) || n < 0) return 600000;
-  return n === 0 ? 0 : Math.floor(n);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+function wallTimedOut(wall: { signal: AbortSignal } | undefined, own: AbortController): boolean {
+  return Boolean(wall?.signal.aborted && !own.signal.aborted);
 }
 
 function mergeAbortWithWallClock(
@@ -624,7 +637,7 @@ function mergeAbortWithWallClock(
   if (wallMs <= 0) return undefined;
   const controller = new AbortController();
   const tid = setTimeout(() => {
-    controller.abort(new Error(`Subagent wall-clock timeout after ${wallMs}ms (set AGENT_SUBAGENT_WALL_TIMEOUT_MS=0 to disable)`));
+    controller.abort(new Error(`${SUBAGENT_WALL_TIMEOUT_PREFIX} after ${wallMs}ms (AGENT_SUBAGENT_WALL_TIMEOUT_MS; unset it to remove the limit)`));
   }, wallMs);
   const onParentAbort = () => {
     clearTimeout(tid);

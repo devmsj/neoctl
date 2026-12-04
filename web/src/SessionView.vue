@@ -372,6 +372,18 @@ const currentContextWindowK = computed(() => {
 })
 const composerInputTokens = computed(() => compactNumber(state.composerMetrics.inputTokens.display))
 const composerOutputTokens = computed(() => compactNumber(state.composerMetrics.outputTokens.display))
+// The context ring draws the animated share; its hint carries the exact figures.
+const composerContextShare = computed(() => Math.min(100, Math.max(0, state.composerMetrics.context.display)))
+const composerContextLevel = computed(() => state.composerMetrics.context.target >= 90 ? 'full' : state.composerMetrics.context.target >= 75 ? 'high' : '')
+const exactTokens = value => Math.round(Number(value) || 0).toLocaleString('en-US')
+const composerContextHint = computed(() => {
+  const share = `上下文 ${state.composerMetrics.context.target.toFixed(1)}%`
+  const window = Number(state.status?.metrics?.contextWindowTokens)
+  if (!(window > 0)) return share
+  return `${share}\n${exactTokens(state.composerMetrics.context.target / 100 * window)} / ${exactTokens(window)} Token`
+})
+const composerInputHint = computed(() => `输入 ${exactTokens(state.composerMetrics.inputTokens.target)} Token`)
+const composerOutputHint = computed(() => `输出 ${exactTokens(state.composerMetrics.outputTokens.target)} Token`)
 const composerRunning = computed(() => !state.runControl.canResume && (active.value || state.busy))
 // Background tasks belong to the agent being viewed. Subagents are reached through the
 // agent switch, never listed here; observing one shows that agent's own terminals.
@@ -404,6 +416,44 @@ const composerAction = computed(() => composerRunAction({
   pending: composerActionPending.value, uploading: state.uploadingFiles, queueByDefault: isDesktop(),
 }))
 const composerActionLabel = computed(() => composerAction.value.label)
+// Idle composer: nothing typed, attached, queued or dropped, and no one writing in it. It folds to
+// one line and keeps its status; the actions return as soon as it is used. Writing means the text
+// field has focus, or keyboard focus is anywhere inside; a pointer press on a status control (model,
+// context) is not writing, so the controls never move under the pointer between press and release.
+const composerEngaged = ref(false)
+const composerDialogOpen = computed(() => !!(state.modelModalOpen || state.contextWindowModalOpen || state.workspaceScope.open || state.cwdPicker.open || agentView.menuOpen))
+const composerIdle = computed(() => !composerEngaged.value && !state.observing && !input.value && !state.attachments.length
+  && state.queuedInput === undefined && !state.queuedAttachments.length && !state.composerDropActive && !state.uploadingFiles
+  && !composerActionPending.value)
+// The run control stays reachable while folded: stop, pause or continue never hide behind focus.
+const composerRunVisible = computed(() => composerRunning.value || !!state.runControl.canResume || state.runControl.state === 'resuming')
+// Folding animates only while the state changes; typing growth stays immediate. Meanwhile a
+// followed transcript stays glued to the composer's top edge instead of easing after it.
+const composerFolding = ref(false)
+let composerFoldTimer = 0
+watch(composerIdle, () => {
+  composerFolding.value = true
+  clearTimeout(composerFoldTimer)
+  composerFoldTimer = setTimeout(() => { composerFolding.value = false; transcriptFollow.schedule() }, 320)
+})
+function handleComposerFocusIn(event) {
+  if (event.target === composer.value || event.target.matches?.(':focus-visible')) composerEngaged.value = true
+}
+function handleComposerFocusOut() {
+  // A dialog opened from the composer hands focus back on close: hold the state until then.
+  if (composerDialogOpen.value) return
+  setTimeout(() => {
+    const form = composerForm.value
+    if (!form || composerDialogOpen.value) return
+    if (!form.contains(document.activeElement)) composerEngaged.value = false
+  })
+}
+/** A press on the folded composer's empty surface starts writing, as on the text field itself. */
+function handleComposerSurfacePress(event) {
+  if (state.observing || event.button !== 0 || event.target.closest('button, a, input, textarea, [tabindex], figure')) return
+  event.preventDefault()
+  composer.value?.focus()
+}
 async function handleComposerAction() {
   if (composerAction.value.disabled) return
   if (composerAction.value.action === 'continue' || composerAction.value.action === 'pause') return toggleRunPause()
@@ -466,9 +516,12 @@ function placeAgentMenu() {
   const button = agentSwitchButton.value
   if (!button?.isConnected) return closeAgentMenu()
   const rect = button.getBoundingClientRect()
+  // A split panel's layer is contained (layout + paint): fixed children are placed and clipped by it, not the window.
+  const layer = props.teleportTo === 'body' ? null : document.querySelector(props.teleportTo)
+  const frame = layer ? layer.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
   const width = agentSwitchMenu.value?.offsetWidth || 220, height = agentSwitchMenu.value?.offsetHeight || 0
-  const x = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
-  const y = Math.max(8, Math.min(window.innerHeight - rect.top + 6, window.innerHeight - height - 8))
+  const x = Math.max(8, Math.min(rect.left - frame.left, frame.width - width - 8))
+  const y = Math.max(8, Math.min(frame.top + frame.height - rect.top + 6, frame.height - height - 8))
   if (x !== agentView.menuX) agentView.menuX = x
   if (y !== agentView.menuY) agentView.menuY = y
   agentMenuFrame = requestAnimationFrame(placeAgentMenu)
@@ -580,7 +633,7 @@ async function toggleTranscriptMode() {
 }
 function projectActivityObservation(line){return agentObservation(terminalObservation(line,[...(state.backgroundTasks||[]),...(state.terminalTaskHistory||[]),...(state.observedBackgroundTasks||[]),...(state.observedTerminalTaskHistory||[])],activityLines.value),[...(state.backgroundTasks||[]),...(state.agentTaskHistory||[])])}
 const pinnedActivityLine=computed(()=>projectActivityObservation(activityPinnedLine.value))
-const compactionObservation = computed(() => state.status?.phase === 'compacting' ? { id: `compaction:${state.session?.sessionId}`, kind: 'system', text: state.status.compactionText || '', live: true } : null)
+const compactionObservation = computed(() => state.status?.phase === 'compacting' ? { id: `compaction:${state.session?.sessionId}`, kind: 'system', format: 'markdown', text: state.status.compactionText || '', live: true } : null)
 // The automatic preview belongs to live work: a run in progress in this view (the main agent, or the subagent
 // being viewed), or a subagent call whose task is still running. A finished run shows none, even when its last
 // step was a tool (a subagent ends on its final report).
@@ -749,7 +802,8 @@ onMounted(async () => {
   if (typeof ResizeObserver !== 'undefined') {
     virtualLayoutResizeObserver = new ResizeObserver(() => {
       updateVirtualScrollMargin()
-      transcriptFollow.schedule()
+      if (composerFolding.value) transcriptFollow.snap()
+      else transcriptFollow.schedule()
     })
     observeVirtualLayout()
   }
@@ -770,7 +824,7 @@ onBeforeUnmount(() => {
   sessionOpenVersion++; sessionOpenController?.abort()
   disconnectDesktopFileDrops?.()
   sessionClient.dispose()
-  closeAgentMenu(); clearTimeout(agentSwitchTimer); clearTimeout(agentEnterTimer)
+  closeAgentMenu(); clearTimeout(agentSwitchTimer); clearTimeout(agentEnterTimer); clearTimeout(composerFoldTimer)
   transcriptFollow.dispose()
   transcriptHistory.reset()
   resetLineTextScheduler()
@@ -1901,6 +1955,23 @@ function renderAgentCommMarkdown(text) {
   html = sanitizeMarkdown(marked.parse(key))
   if (agentCommHtmlCache.size >= 200) agentCommHtmlCache.delete(agentCommHtmlCache.keys().next().value)
   agentCommHtmlCache.set(key, html)
+  return html
+}
+
+/** Fragment of a compaction summary: transient while streaming, so never cached here. Summaries put one
+ *  fact per line (the checkpoint even drops heading markers), so single line breaks are kept. */
+function renderMarkdownFragment(text) {
+  return sanitizeMarkdown(marked.parse(String(text || ''), { breaks: true }))
+}
+const compactionHtmlCache = new Map()
+/** A finished compaction summary, parsed only when its dialog shows it and cached by text. */
+function renderCompactionMarkdown(text) {
+  const key = String(text || '')
+  let html = compactionHtmlCache.get(key)
+  if (html !== undefined) return html
+  html = renderMarkdownFragment(key)
+  if (compactionHtmlCache.size >= 16) compactionHtmlCache.delete(compactionHtmlCache.keys().next().value)
+  compactionHtmlCache.set(key, html)
   return html
 }
 
@@ -4337,7 +4408,7 @@ defineExpose(api)
             <Teleport v-if="historyView==='rows' && activityPinnedAnchor" :to="activityPinnedAnchor">
               <ToolObservation @height="measureObservationRow(activityPinnedAnchor)" :render-text="renderLine" v-if="pinnedActivityLine" variant="pinned" :line="pinnedActivityLine" :terminal-revision="terminalOutputRevisions.get(pinnedActivityLine?.observation?.session_id || pinnedActivityLine?.activity?.input?.session_id)||0" :owner-session-id="viewTerminalOwnerId" :images="observationImages(activityPinnedLine)" :paused="activityPaused" :comm-render="renderAgentCommMarkdown" :comm-open="observeAgent" @details="openToolDetail" />
             </Teleport>
-            <ToolObservation v-if="compactionObservation" class="compaction-observation" variant="main" :line="compactionObservation" :owner-session-id="state.session?.sessionId" :paused="activityPaused" />
+            <ToolObservation v-if="compactionObservation" class="compaction-observation" variant="main" :line="compactionObservation" :render-markdown="renderMarkdownFragment" :owner-session-id="state.session?.sessionId" :paused="activityPaused" />
             <!-- One persistent status row: the run state on the left changes while streaming, the agent switch on the right stays mounted. -->
             <div v-if="showTranscriptLoading || showFinishedClock || showAgentSwitch" class="message-loading" role="status" :aria-live="showTranscriptLoading ? 'polite' : undefined">
               <div class="message-loading-body">
@@ -4386,9 +4457,12 @@ defineExpose(api)
             ref="composerForm"
             v-show="controls.composer"
             v-if="!adminViewing"
-            :class="['composer', { 'drop-active': state.composerDropActive, 'composer-observing': !!state.observing }]"
+            :class="['composer', { 'drop-active': state.composerDropActive, 'composer-observing': !!state.observing, 'is-idle': composerIdle, 'is-folding': composerFolding, 'run-visible': composerRunVisible }]"
             :aria-readonly="state.observing ? 'true' : undefined"
             @submit.prevent="!state.observing && submit()"
+            @focusin="handleComposerFocusIn"
+            @focusout="handleComposerFocusOut"
+            @pointerdown="composerIdle && handleComposerSurfacePress($event)"
           >
             <div v-if="state.appPrompt?.hasActivePrompt && !state.observing" class="composer-app-prompt">
               <span class="composer-app-prompt-label" data-tooltip="当前提示词" aria-label="当前提示词"><ChromeIcon name="prompts" /></span>
@@ -4417,9 +4491,13 @@ defineExpose(api)
               <div id="composer-session-metrics" class="composer-metrics" aria-label="运行状态指标">
                 <div class="composer-usage" role="group" aria-label="模型与用量">
                 <button type="button" class="metric-chip model-chip context-window-trigger model-trigger" :data-tooltip="modelName" :aria-label="state.observing ? `子代理模型 ${modelName}` : '选择模型'" :tabindex="state.observing ? -1 : undefined" @click="!state.observing && openModelModal()"><strong>{{ modelName }}</strong></button>
-                <button type="button" class="metric-chip numeric context-window-trigger" data-tooltip="上下文窗口" :tabindex="state.observing ? -1 : undefined" @click="!state.observing && openContextWindowModal()"><em>上下文</em><strong>{{ composerContextValue }}</strong></button>
-                <span class="metric-chip numeric" data-tooltip="输入 Token"><em>输入</em><strong>{{ composerInputTokens }}</strong></span>
-                <span class="metric-chip numeric" data-tooltip="输出 Token"><em>输出</em><strong>{{ composerOutputTokens }}</strong></span>
+                <button
+                  type="button" :class="['metric-chip', 'context-ring', 'context-window-trigger', composerContextLevel && `is-${composerContextLevel}`]"
+                  :data-tooltip="composerContextHint" :aria-label="state.observing ? composerContextHint : `${composerContextHint}，调整上下文窗口`"
+                  :data-context-share="composerContextValue" :tabindex="state.observing ? -1 : undefined" @click="!state.observing && openContextWindowModal()"
+                ><svg class="context-ring-meter" viewBox="0 0 20 20" aria-hidden="true"><circle class="context-ring-track" cx="10" cy="10" r="7" pathLength="100" /><circle class="context-ring-fill" cx="10" cy="10" r="7" pathLength="100" :stroke-dasharray="`${composerContextShare} 100`" /></svg></button>
+                <span class="metric-chip numeric token-chip token-input" role="img" :data-tooltip="composerInputHint" :aria-label="composerInputHint"><svg class="token-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V5m-4.5 4.5L10 5l4.5 4.5" /></svg><strong>{{ composerInputTokens }}</strong></span>
+                <span class="metric-chip numeric token-chip token-output" role="img" :data-tooltip="composerOutputHint" :aria-label="composerOutputHint"><svg class="token-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v11m-4.5-4.5L10 15l4.5-4.5" /></svg><strong>{{ composerOutputTokens }}</strong></span>
                 </div>
               </div>
               <div v-show="!state.observing" class="composer-actions">
@@ -4665,6 +4743,7 @@ defineExpose(api)
             :format-time="formatSessionTime"
             :compact-number="compactNumber"
             :mode-text="compactionModeText(compactionDetailLine)"
+            :render-markdown="renderCompactionMarkdown"
             @preview="openImagePreview"
           />
         </div>

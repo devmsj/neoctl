@@ -291,6 +291,16 @@ test('users cannot list, resume, delete or subscribe to another user session, ev
     assert.equal((await f.request(`${route}?sessionId=${idA}&tabId=shared`, b)).status, 404, route);
   }
   for (const route of ['/api/sessions/resume', '/api/sessions/delete']) assert.equal((await f.request(route + '?tabId=shared', b, { sessionId: idA })).status, 404);
+  // Batch deletion: another user's id fails per session, a time range only sees the caller's own sessions,
+  // and the caller's open session is never deleted.
+  const foreign = await (await f.request('/api/sessions/delete-batch?tabId=shared', b, { sessionIds: [idA] })).json();
+  assert.equal(foreign.ok, true, JSON.stringify(foreign));
+  assert.deepEqual(foreign.results.map(item => [item.sessionId, item.status, item.error]), [[idA, 'failed', '会话不存在']]);
+  const range = await (await f.request('/api/sessions/delete-batch?tabId=shared', b, { before: new Date(Date.now() + 60_000).toISOString() })).json();
+  assert.deepEqual([range.matched, range.deleted, range.skippedOpen], [1, 0, 1], JSON.stringify(range));
+  await fs.access(path.join(f.root, 'isolated-users', 'Alice', 'sessions', idA, 'transcript.jsonl'));
+  await fs.access(path.join(f.root, 'isolated-users', 'Bob', 'sessions', idB, 'transcript.jsonl'));
+  for (const body of [{ sessionIds: ['../Alice'] }, { sessionIds: 'x' }, { before: Date.now(), protectSessionIds: [1] }]) assert.equal((await f.request('/api/sessions/delete-batch?tabId=shared', b, body)).status, 400);
   assert.equal((await f.request('/api/state?sessionId=latest', b)).status, 404);
   assert.equal((await f.request(`/api/state?sessionId=${idB}&sessionId=${idA}`, b)).status, 400);
   assert.equal((await f.request('/api/state?sessionId=..%2F..%2Fother', b)).status, 400);

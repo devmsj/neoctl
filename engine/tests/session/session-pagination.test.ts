@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { paginateSessions, sessionPageOptions } from '../../src/session/session-pagination.js';
+import { filterSessions, paginateSessions, parseSessionBefore, sessionPageOptions } from '../../src/session/session-pagination.js';
 
 const sessions = Array.from({ length: 25 }, (_, i) => ({ sessionId: `s${i}`, title: `Title ${i}`, ownerUsername: i % 2 ? 'Alice' : 'Bob', updatedAt: new Date(1700000000000 + i * 1000).toISOString() }));
 test('server pagination sorts globally, slices one page and reports totals without mutating source', () => {
@@ -28,4 +28,14 @@ test('paging validates boundaries, handles empty/deleted last pages and preserve
   assert.equal(paginateSessions(sessions.slice(0, 20), { page: 3 }).page, 2);
   assert.equal(sessionPageOptions(new URLSearchParams('tabId=x')), undefined);
   assert.equal(sessionPageOptions(new URLSearchParams('page=2'))?.page, '2');
+});
+test('a time limit keeps sessions last updated strictly before it and combines with search', () => {
+  const limit = new Date(1700000000000 + 10 * 1000).toISOString();
+  assert.equal(paginateSessions(sessions, { before: limit }).total, 10);
+  assert.equal(paginateSessions(sessions, { before: String(1700000000000 + 10 * 1000) }).total, 10);
+  assert.equal(paginateSessions(sessions, { before: limit, q: 'alice' }).total, 5);
+  assert.equal(paginateSessions(sessions, { before: 'garbage' }).total, 25);
+  assert.equal(filterSessions(sessions, { before: 1700000000000 }).length, 0);
+  assert.equal(parseSessionBefore(''), undefined); assert.equal(parseSessionBefore('2026-01-01T00:00:00Z'), Date.parse('2026-01-01T00:00:00Z'));
+  assert.equal(sessionPageOptions(new URLSearchParams('before=123'))?.before, '123');
 });

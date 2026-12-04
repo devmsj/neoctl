@@ -7,7 +7,7 @@ import { isReasoningEffort } from "../model/model-gateway.js";
 import { ModelSettingsStore, routeModel, type SettingsState } from "../model/settings-store.js";
 import { registerCompositionTools, createCompositionGateway } from "../model/composition-runtime.js";
 import { handleModelSettingsRequest } from "./model-settings-api.js";
-import { paginateSessions, sessionPageOptions, type SessionPageOptions } from "../session/session-pagination.js";
+import { filterSessions, paginateSessions, parseSessionBefore, sessionPageOptions, type SessionPageOptions } from "../session/session-pagination.js";
 import { isSessionFlag, type SessionFlag } from "../session/session-flags.js";
 import {applyToolInputChanges, type ToolInputChange} from "../model/tool-input-stream.js";
 import { toolActivity, type ToolActivity } from "./tool-activity.js";
@@ -63,6 +63,7 @@ import { prewarmTokenWorkers } from "../core/token-count-pool.js";
 import { createSubagentTools, type SubagentResumeHandler } from "../tasks/subagent-tools.js";
 import { TaskStore } from "../tasks/task-store.js";
 import type { TaskNotificationSource } from "../core/query.js";
+import { ParentWakeController } from "../agents/parent-wake.js";
 import { isModelReasoningArgument, parseReplCommand, helpText, replCommandDefinitions, type ModelReasoningArgument } from "../repl/commands.js";
 import { writeSessionMarkdownExport } from "../session/session-export.js";
 import type { CompactionReason, CompactionReport, CompactionResult } from "../context/compaction.js";
@@ -346,6 +347,32 @@ interface UiLine {
 
 type WebActionFailure = { ok: false; error: string; errorCode: string };
 type WebActionResult<T extends object = object> = ({ ok: true } & T) | WebActionFailure;
+
+/** Explicit ids, or every listed session last updated before `before` (optionally narrowed by the list search `q`). */
+export interface WebSessionBatchDeleteRequest {
+  sessionIds?: unknown;
+  before?: unknown;
+  q?: unknown;
+  /** Sessions the client shows (focused and split panels); never deleted. */
+  protectSessionIds?: unknown;
+  /** Count only: nothing is deleted and no per-session results are returned. */
+  dryRun?: unknown;
+}
+export type WebSessionBatchDeleteStatus = "deleted" | "skipped-running" | "skipped-open" | "failed";
+export interface WebSessionBatchDeleteSummary {
+  dryRun: boolean;
+  /** Sessions selected by the request (unique ids, or list matches). */
+  matched: number;
+  /** Matches that are neither running nor open: deleted unless they fail. */
+  deletable: number;
+  deleted: number;
+  skippedRunning: number;
+  skippedOpen: number;
+  failed: number;
+  results?: { sessionId: string; status: WebSessionBatchDeleteStatus; errorCode?: string; error?: string }[];
+}
+/** Explicit selections come from list pages; a time range has no cap. */
+export const MAX_BATCH_DELETE_IDS = 1000;
 
 // UI actions report structured results to the client. They must not append UiLine
 // entries: the transcript is reserved for conversation, tool, and user-command events.
@@ -949,16 +976,19 @@ export class WebRuntimeRouter {
     }
   }
 
-  async deleteSession(scope: WebRuntimeScope, sessionId: string): Promise<WebActionResult<{ replacementSessionId?: string }>> {
+  /** `keepOpen` (batch deletion): a session someone is viewing is refused instead of being replaced. */
+  async deleteSession(scope: WebRuntimeScope, sessionId: string, options: { keepOpen?: boolean } = {}): Promise<WebActionResult<{ replacementSessionId?: string }>> {
     if (!sessionId) return actionFailure("INVALID_REQUEST", "sessionId is required");
     if (this.deletingSessions.has(sessionId)) return actionFailure("SESSION_DELETING", "会话正在删除");
     if (this.deletedSessions.has(sessionId)) return actionFailure("SESSION_NOT_FOUND", "会话已删除");
+    if (options.keepOpen && scope.sessionId === sessionId) return actionFailure("SESSION_OPEN", "会话正在打开");
     this.deletingSessions.add(sessionId);
     try {
       const entries = await Promise.all([...this.repls.entries()].map(async ([key, promise]) => ({ key, promise, repl: await promise.catch(() => undefined) })));
       const owners = [...new Set(entries.filter(entry => entry.repl?.currentSessionId() === sessionId).map(entry => entry.repl!))];
       // Shared hubs should have one owner. Never orphan a legacy second writer.
       if (owners.length > 1) return actionFailure("SESSION_IN_USE", "会话被多个运行实例占用，请先关闭其它窗口");
+      if (options.keepOpen && owners.some(owner => owner.hasViewers())) return actionFailure("SESSION_OPEN", "会话正在打开");
       // A cold current-session request must restore its owner without passing the deletion gate.
       if (!owners.length && scope.sessionId === sessionId) {
         const key = `session:${sessionId}`;
@@ -984,6 +1014,66 @@ export class WebRuntimeRouter {
       if (owners.length) repl.publishSessionDeletion(sessionId, result.replacementSessionId);
       return result;
     } finally { this.deletingSessions.delete(sessionId); }
+  }
+
+  /**
+   * Session manager batch deletion. Each session goes through deleteSession, so runtimes and aliases retire exactly
+   * as for a single delete (including per-session ownership checks wrapped around the runtime). Running sessions and
+   * sessions that are open (the caller's own, `protectSessionIds`, or one a connected view shows) are skipped.
+   * Deletions run one after another: a runtime deletes one session at a time and nothing blocks the event loop.
+   */
+  async deleteSessions(scope: WebRuntimeScope, request: WebSessionBatchDeleteRequest = {}): Promise<WebActionResult<WebSessionBatchDeleteSummary>> {
+    const ids = (value: unknown) => Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === "string" && id.length > 0))] : [];
+    const explicit = request.sessionIds !== undefined && request.sessionIds !== null;
+    const before = parseSessionBefore(request.before);
+    if (explicit === (before !== undefined)) return actionFailure("INVALID_REQUEST", "either sessionIds or before is required");
+    if (request.protectSessionIds !== undefined && !Array.isArray(request.protectSessionIds)) return actionFailure("INVALID_REQUEST", "protectSessionIds must be an array");
+    // The caller's own runtime shows its current session even before an event stream connects.
+    const own = await this.get(scope);
+    let targets: string[];
+    if (explicit) {
+      if (!Array.isArray(request.sessionIds) || request.sessionIds.some(id => typeof id !== "string" || !id)) return actionFailure("INVALID_REQUEST", "sessionIds must be session ids");
+      targets = ids(request.sessionIds);
+      if (!targets.length) return actionFailure("INVALID_REQUEST", "sessionIds is empty");
+      if (targets.length > MAX_BATCH_DELETE_IDS) return actionFailure("INVALID_REQUEST", `at most ${MAX_BATCH_DELETE_IDS} sessions per request`);
+    } else {
+      // The same filter the list pages use: a range deletes exactly what the list shows for it.
+      const { sessions } = await own.listSessions();
+      targets = filterSessions(sessions, { before, q: request.q }).map(session => session.sessionId);
+    }
+    const live = (await Promise.allSettled([...this.repls.values()])).flatMap(entry => entry.status === "fulfilled" ? [entry.value] : []);
+    const running = new Set(live.flatMap(repl => repl.runningSessionIds()));
+    const open = new Set([scope.sessionId, own.currentSessionId(), ...ids(request.protectSessionIds), ...live.filter(repl => repl.hasViewers()).map(repl => repl.currentSessionId())]);
+    const summary: WebSessionBatchDeleteSummary = { dryRun: request.dryRun === true, matched: targets.length, deletable: 0, deleted: 0, skippedRunning: 0, skippedOpen: 0, failed: 0 };
+    const plan = targets.map(sessionId => ({ sessionId, skip: running.has(sessionId) ? "skipped-running" as const : open.has(sessionId) ? "skipped-open" as const : undefined }));
+    for (const item of plan) {
+      if (item.skip === "skipped-running") summary.skippedRunning++;
+      else if (item.skip === "skipped-open") summary.skippedOpen++;
+      else summary.deletable++;
+    }
+    if (summary.dryRun) return { ok: true, ...summary };
+    summary.skippedRunning = 0; summary.skippedOpen = 0;
+    const results: NonNullable<WebSessionBatchDeleteSummary["results"]> = [];
+    for (const { sessionId, skip } of plan) {
+      let status: WebSessionBatchDeleteStatus | undefined = skip;
+      let failure: WebActionFailure | undefined;
+      if (!status) {
+        let result: WebActionResult<{ replacementSessionId?: string }>;
+        try { result = await this.deleteSession(scope, sessionId, { keepOpen: true }); }
+        catch (error) { result = actionFailure("SESSION_DELETE_FAILED", error instanceof Error ? error.message : String(error)); }
+        // State can change while earlier sessions are deleted: re-checks inside deleteSession win.
+        if (result.ok) status = "deleted";
+        else if (result.errorCode === "SESSION_RUNNING") status = "skipped-running";
+        else if (result.errorCode === "SESSION_OPEN") status = "skipped-open";
+        else { status = "failed"; failure = result; }
+      }
+      if (status === "deleted") summary.deleted++;
+      else if (status === "skipped-running") summary.skippedRunning++;
+      else if (status === "skipped-open") summary.skippedOpen++;
+      else summary.failed++;
+      results.push(failure ? { sessionId, status, errorCode: failure.errorCode, error: failure.error } : { sessionId, status });
+    }
+    return { ok: true, ...summary, results };
   }
   private readonly createRuntime: (options?: CreateWebRuntimeOptions) => Promise<WebRuntime>;
   private readonly createRepl: (runtime: WebRuntime) => WebRepl;
@@ -1083,6 +1173,8 @@ type SessionDisplayPageLike = import("../session/session-store.js").SessionDispl
 export class WebRepl {
   replCommandsEnabled = true;
   currentSessionId(): string | undefined { return this.runtime.engine.snapshot().session?.sessionId; }
+  /** A connected view (event stream) shows this runtime's session. */
+  hasViewers(): boolean { return [...this.subscribers].some(subscriber => !subscriber.response?.destroyed); }
   private deletingSession = false;
   private sessionMutations = 0;
   private pendingContinuation: { engine: QueryEngine; text: string; attachments: WebAttachmentPayload[] } | undefined;
@@ -1144,6 +1236,8 @@ export class WebRepl {
   private readonly runtimeContextWaiting = new Set<WebSubscriber>();
   private readonly backgroundSessionRuns = new Map<string, WebBackgroundSessionRun>();
   private readonly suppressReattachedStreaming = new Set<QueryEngine>();
+  /** Starts a turn of the idle foreground session when its background subagents finish, fail or block. */
+  private readonly parentWake: ParentWakeController;
 
   private readonly demoSessions = new WeakMap<QueryEngine, DemoMode | null>();
   private readonly demoStatus = new WeakMap<QueryEngine, { key: string; active: boolean }>();
@@ -1225,8 +1319,17 @@ export class WebRepl {
     this.lines = this.initialHistory(runtime, lineId);
     this.lineId = lineId.current;
     this.status = initialStatus(runtime);
+    this.parentWake = new ParentWakeController({
+      sessionKey: () => this.runtime.engine.snapshot().session?.sessionDir || undefined,
+      candidates: (sessionKey) => this.runtime.taskStore.wakeCandidates?.(sessionKey) ?? [],
+      isIdle: () => this.canWakeForeground(),
+      startWake: () => this.startWakeRun(),
+      onLimitReached: (limit) => this.append(systemLine(`Background subagents woke this session ${limit} times without user input; further wakes wait for your next message (AGENT_SUBAGENT_WAKE_LIMIT).`)),
+    });
+    this.parentWake.markCurrentSeen();
     runtime.taskStore.subscribe(() => {
       this.broadcastSync();
+      this.parentWake.poke();
     });
     runtime.execProcessManager.subscribe(() => {
       this.dropInactiveTerminalOutput();
@@ -1863,6 +1966,7 @@ export class WebRepl {
     if (this.stoppingRun || this.immediateSend) return { ok: false, error: "正在停止上一轮请求，请稍后发送" };
     const trimmed = text.trim();
     if (!trimmed && attachments.length === 0) return { ok: true };
+    this.parentWake.noteUserInput();
     const command: ReturnType<typeof parseReplCommand> = this.replCommandsEnabled ? parseReplCommand(text) : { type: "input", text };
     if (this.busy && command.type === "new") {
       await this.detachRunningForeground("new session");
@@ -1880,6 +1984,7 @@ export class WebRepl {
 
   async submitImmediately(text: string, attachments: WebAttachmentPayload[] = []): Promise<{ ok: true; interrupted: boolean } | { ok: false; error: string }> {
     if (this.deletingSession) return actionFailure("SESSION_DELETING", "会话正在删除");
+    this.parentWake.noteUserInput();
     if (this.runControl().canResume) { const result = this.continueRun(text, attachments); return result.ok ? { ok: true, interrupted: false } : result; }
     if (this.isDemo()) { const result = await this.recordDemoInput(text, attachments); return result.ok ? { ok: true, interrupted: false } : result; }
     if (this.immediateSend) return { ok: false, error: "正在发送，请勿重复提交" };
@@ -1913,6 +2018,32 @@ export class WebRepl {
     this.queuedAttachments = [...(this.queuedAttachments ?? []), ...attachments].slice(0, 20);
   }
 
+  /** Idle in every sense: nothing running, stopping, queued, continuing, compacting or switching, and the
+   * execution is neither paused nor interrupted (those wait for the user). */
+  private canWakeForeground(): boolean {
+    return !this.deletingSession && !this.busy && !this.foregroundRun && !this.stoppingRun && !this.immediateSend
+      && !this.pendingContinuation && this.queuedInput === undefined && !this.compactingSession && this.sessionMutations === 0
+      && !this.demoStarting && !this.activeAbortController && !this.isDemo()
+      && (this.runtime.engine.canWake?.() ?? false);
+  }
+
+  /** A runtime-originated turn: no user line; the task notifications render as they are delivered. */
+  private startWakeRun(): boolean {
+    if (!this.canWakeForeground()) return false;
+    const run = this.runEngineTurn("", [], "wake").catch((error) => {
+      this.append({ kind: "error", text: error instanceof Error ? error.message : String(error) });
+      this.setBusy(false);
+      this.setStatus({ ...this.status, phase: "ready", detail: undefined });
+    });
+    this.foregroundRun = run;
+    run.finally(() => {
+      if (this.foregroundRun === run) this.foregroundRun = undefined;
+      // A notification that arrived after the wake turn's last request wakes again (bounded by the cap).
+      this.parentWake.poke();
+    }).catch(() => undefined);
+    return true;
+  }
+
   private startRun(text: string, attachments: WebAttachmentPayload[] = [], continuationOnly = false): void {
     const run = this.handleCommandOrPrompt(text, attachments, continuationOnly).catch((error) => {
       this.append({ kind: "error", text: error instanceof Error ? error.message : String(error) });
@@ -1922,6 +2053,8 @@ export class WebRepl {
     this.foregroundRun = run;
     run.finally(() => {
       if (this.foregroundRun === run) this.foregroundRun = undefined;
+      // Notifications that arrived after this run's last model request: wake the now idle session.
+      this.parentWake.poke();
     }).catch(() => undefined);
   }
 
@@ -2404,6 +2537,7 @@ export class WebRepl {
   pauseRun(): WebActionResult {
     if (this.runControl().canResume) return { ok: true };
     if (!this.runControl().canPause) return actionFailure("INVALID_REQUEST", "当前没有可暂停的会话执行");
+    this.parentWake.suppress();
     this.runtime.engine.markExecutionPaused();
     const queuedText = this.queuedInput;
     const queuedAttachments = this.queuedAttachments;
@@ -2419,6 +2553,7 @@ export class WebRepl {
   continueRun(text = "", attachments: WebAttachmentPayload[] = []): WebActionResult {
     if (this.deletingSession) return actionFailure("SESSION_DELETING", "会话正在删除");
     if (!this.runControl().canResume) return actionFailure("INVALID_REQUEST", "没有可恢复的执行，或续接请求已经提交");
+    this.parentWake.noteUserInput();
     const useQueue = !text.trim() && attachments.length === 0 && this.queuedInput !== undefined;
     const request = { engine: this.runtime.engine,
       text: text || (useQueue ? this.queuedInput! : ""),
@@ -2445,6 +2580,8 @@ export class WebRepl {
 
   async interrupt(): Promise<{ ok: true; interrupted: boolean }> {
     if (this.immediateSend) await this.immediateSend;
+    // A user Stop also stops subagent wakes of this session until the user sends again.
+    this.parentWake.suppress();
     this.demoSessions.get(this.runtime.engine)?.stop();
     const interrupted = await this.stopForegroundRun("Interrupted from neo web");
     return { ok: true, interrupted };
@@ -3240,7 +3377,13 @@ export class WebRepl {
       return;
     }
 
-    const promptPayload = await buildWebPromptPayload(command.text, attachments, this.runtime.engine.getWorkspacePaths()[0] ?? process.cwd());
+    return this.runEngineTurn(command.text, attachments, continuationOnly ? "continue" : "prompt");
+  }
+
+  /** One engine turn: a user prompt, a continuation of a paused/interrupted run, or a subagent wake. */
+  private async runEngineTurn(text: string, attachments: WebAttachmentPayload[], mode: "prompt" | "continue" | "wake"): Promise<void> {
+    const continuationOnly = mode !== "prompt";
+    const promptPayload = await buildWebPromptPayload(text, attachments, this.runtime.engine.getWorkspacePaths()[0] ?? process.cwd());
     const optimisticMessageId = `web-user-${this.lineId + 1}`;
     if (!continuationOnly) this.append({ kind: "user", text: promptPayload.displayText, messageId: optimisticMessageId });
     const optimisticImageIds = (promptPayload.blocks ?? [])
@@ -3262,7 +3405,8 @@ export class WebRepl {
         displayText: promptPayload.displayText,
         stopAfterTurn: () => this.queuedInput !== undefined,
       };
-      const stream = continuationOnly ? engine.continueExecution(options) : engine.sendUserText(promptPayload.text, options);
+      const stream = mode === "wake" ? engine.wakeForTaskNotifications(options)
+        : continuationOnly ? engine.continueExecution(options) : engine.sendUserText(promptPayload.text, options);
       let attachedDisplay = false;
       for await (const event of stream) {
         if (!attachedDisplay && attachments.length && !continuationOnly && this.runtime.engine === engine) {
@@ -3614,6 +3758,10 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     if (req.method === "POST" && url.pathname === "/api/sessions/delete") {
       const body = await readJsonBody<{ sessionId?: string }>(req);
       return sendJson(res, await router.deleteSession(scope, String(body.sessionId ?? "")));
+    }
+    if (req.method === "POST" && url.pathname === "/api/sessions/delete-batch") {
+      const body = await readJsonBody<WebSessionBatchDeleteRequest>(req);
+      return sendJson(res, await router.deleteSessions(scope, body && typeof body === "object" ? body : {}));
     }
     const repl = await router.get(scope);
     const observeTaskId = optionalSearchParam(url, "observe");
