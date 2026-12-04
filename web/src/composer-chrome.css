@@ -12,34 +12,45 @@
 :root[data-theme] .composer .composer-cwd-icon { width: 14px; height: 14px; flex: 0 0 14px; margin-top: 1px; color: var(--chrome-faint); }
 :root[data-theme] .composer .composer-cwd span { white-space: normal; overflow: visible; overflow-wrap: anywhere; text-overflow: clip; font: 11px/1.6 var(--mono); }
 :root[data-theme] .composer .composer-footer {
-  display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
-  margin-top: 6px; padding-top: 8px; border-top: var(--appearance-border-width, 1px) solid var(--chrome-line-soft);
+  display: flex; flex-wrap: wrap; row-gap: 4px; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: 32px; margin-top: 4px; padding-top: 6px; border-top: 0;
 }
+/* Status reads as one quiet line: model, context ring, input and output. Spacing, not separators. */
 :root[data-theme] .composer .composer-metrics {
-  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline;
-  gap: 4px 24px; min-width: 0; padding: 0; margin: 0; border: 0;
+  display: flex; flex: 1 1 auto; align-items: center; min-width: 0; padding: 0; margin: 0; border: 0;
 }
+/* In use, a narrow footer keeps the status whole and moves the actions to their own row. */
+:root[data-theme] .composer:not(.is-idle) .composer-metrics { min-width: min(100%, 236px); }
 :root[data-theme] .composer .metric-chip {
-  display: inline-flex; align-items: baseline; flex: 0 1 auto; min-width: 0; max-width: 100%; min-height: 28px;
-  padding: 5px 6px; gap: 8px; overflow: visible; border: 0 !important; border-radius: var(--appearance-radius, 5px) !important;
+  display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; max-width: 100%; min-height: 26px;
+  padding: 3px 6px; gap: 4px; overflow: visible; border: 0 !important; border-radius: var(--appearance-radius, 5px) !important;
   background: transparent !important; box-shadow: none !important;
 }
 :root[data-theme] .composer .metric-chip::after { content: none; animation: none; }
-:root[data-theme] .composer .metric-chip em { flex: 0 0 auto; color: var(--chrome-faint); font: 11px/18px var(--chrome-sans); letter-spacing: 0; text-transform: none; }
-:root[data-theme] .composer .metric-chip strong { color: var(--chrome-muted); font: 12px/18px var(--mono); font-variant-numeric: tabular-nums; }
-:root[data-theme] .composer .model-chip { align-items: baseline; }
-:root[data-theme] .composer .model-chip strong { color: var(--chrome-text); max-width: 100%; white-space: normal; overflow: visible; overflow-wrap: anywhere; text-overflow: clip; }
-:root[data-theme] .composer .composer-usage { display: flex; flex-wrap: nowrap; align-items: baseline; gap: 0; min-width: 0; max-width: 100%; }
+:root[data-theme] .composer .metric-chip strong { color: var(--chrome-muted); font: calc(11.5px * var(--appearance-ui-scale, 1))/18px var(--mono); font-variant-numeric: tabular-nums; }
+:root[data-theme] .composer .model-chip strong { color: var(--chrome-text); max-width: 100%; }
+:root[data-theme] .composer .composer-usage { display: flex; flex-wrap: nowrap; align-items: center; gap: 2px; min-width: 0; max-width: 100%; }
 :root[data-theme] .composer .composer-usage .numeric { flex: 0 0 auto; }
+:root[data-theme] .composer .composer-usage .model-chip { flex: 0 1 auto; margin-right: 4px; }
 :root[data-theme] .composer .composer-usage .model-chip strong { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-:root[data-theme] .composer .composer-usage .metric-chip { position: relative; min-height: 26px; padding: 4px 6px; gap: 4px; white-space: nowrap; }
-:root[data-theme] .composer .composer-usage .metric-chip + .metric-chip::before {
-  content: ''; position: absolute; left: 0; top: 50%; width: 1px; height: 10px;
-  transform: translateY(-50%); background: color-mix(in srgb, var(--chrome-faint) 30%, transparent); pointer-events: none;
-}
+:root[data-theme] .composer .composer-usage .metric-chip { position: relative; white-space: nowrap; }
+:root[data-theme] .composer .composer-usage .metric-chip::before { content: none; }
 :root[data-theme] .composer .composer-usage strong { text-align: left; }
-:root[data-theme] .composer .composer-actions { display: flex; justify-self: end; flex-wrap: nowrap; align-items: center; gap: 4px; margin: 0; }
-:root[data-theme] .composer .compress-wrap { display: flex; margin: 0 8px 0 0; }
+/* Context share as a ring; the figures live in its hint, the click opens the window dialog. */
+:root[data-theme] .composer .context-ring { justify-content: center; width: 26px; min-width: 26px; padding: 0 !important; }
+:root[data-theme] .composer .context-ring-meter { width: 16px; height: 16px; flex: 0 0 16px; transform: rotate(-90deg); overflow: visible; }
+:root[data-theme] .composer .context-ring-meter circle { fill: none; stroke-width: 2.8; }
+:root[data-theme] .composer .context-ring-track { stroke: color-mix(in srgb, var(--chrome-faint) 30%, transparent); }
+:root[data-theme] .composer .context-ring-fill { stroke: var(--chrome-accent); transition: stroke .3s ease; }
+:root[data-theme] .composer .context-ring.is-high .context-ring-fill { stroke: color-mix(in srgb, var(--chrome-danger) 55%, var(--chrome-accent)); }
+:root[data-theme] .composer .context-ring.is-full .context-ring-fill { stroke: var(--chrome-danger); }
+/* Token counters: a direction arrow and a compact number; the hint has the exact count. */
+:root[data-theme] .composer .token-chip { gap: 2px; padding-inline: 4px; cursor: default; }
+:root[data-theme] .composer .token-arrow { width: 12px; height: 12px; flex: 0 0 12px; fill: none; stroke: var(--chrome-faint); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+:root[data-theme] .composer .composer-actions { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: 0; margin: 0 0 0 auto; }
+:root[data-theme] .composer .composer-actions > * + * { margin-left: 2px; }
+:root[data-theme] .composer .compress-wrap { display: flex; margin: 0 6px 0 2px; }
+:root[data-theme] .composer .composer-actions > .composer-action { margin-left: 4px; }
 :root[data-theme] .composer .composer-actions :is(button, .compact-button) {
   display: inline-flex; align-items: center; justify-content: center; flex: 0 0 32px;
   width: 32px; min-width: 32px; height: 32px; min-height: 32px; padding: 6px !important;
@@ -68,7 +79,43 @@
 :root[data-theme] .composer :is(.file-attachment, .image-attachment) button:hover { color: var(--chrome-danger) !important; background: var(--chrome-hover) !important; }
 :root[data-theme] .composer .image-attachment img { border-radius: 5px 5px 0 0; }
 :root[data-theme] .composer .image-attachment figcaption { font-size: calc(11px * var(--appearance-ui-scale, 1)); line-height: 1.5; }
+/* Idle fold: an unused composer keeps one line to write in and its status line; the actions step
+   aside (the run control stays while a run is live) and return as soon as it is used. */
+:root[data-theme] .composer { --composer-idle-line: 32px; --composer-fold: .24s cubic-bezier(.2, .7, .2, 1); }
+:root[data-theme] .composer.is-idle { cursor: text; padding-top: 6px; padding-bottom: 8px; }
+:root[data-theme] .composer.is-idle textarea { height: var(--composer-idle-line) !important; min-height: 0 !important; padding-top: 5px; padding-bottom: 5px; overflow: hidden; }
+:root[data-theme] .composer.is-idle .composer-footer { margin-top: 0; }
+:root[data-theme] .composer.is-folding { transition: padding var(--composer-fold), border-color .2s ease; }
+:root[data-theme] .composer.is-folding textarea { transition: height var(--composer-fold), padding var(--composer-fold); }
+:root[data-theme] .composer.is-folding .composer-footer { transition: margin var(--composer-fold); }
+:root[data-theme] .composer .compress-wrap { width: 32px; }
+:root[data-theme] .composer .composer-actions > * { transition: opacity .18s ease, width var(--composer-fold), min-width var(--composer-fold), flex-basis var(--composer-fold), margin var(--composer-fold), visibility 0s; }
+/* Session states stay in sight while folded (fast mode on, a compaction queued or running).
+   Pointing at the folded composer, or focus resting in it, brings the actions back in place: the
+   footer keeps its height, so nothing moves under the pointer. Only writing unfolds the text field. */
+:root[data-theme] .composer.is-idle .composer-footer { flex-wrap: nowrap; }
+@media (hover: hover) {
+  :root[data-theme] .composer.is-idle:not(:hover, :focus-within) .composer-actions > :not(.composer-action, .fast-mode-button.active, .compress-wrap:has(.is-pending, .is-compacting)),
+  :root[data-theme] .composer.is-idle:not(.run-visible, :hover, :focus-within) .composer-actions > .composer-action {
+    width: 0 !important; min-width: 0 !important; flex-basis: 0 !important; margin: 0 !important; padding: 0 !important;
+    overflow: hidden; opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity .12s ease, width var(--composer-fold), min-width var(--composer-fold), flex-basis var(--composer-fold), margin var(--composer-fold), visibility 0s linear .24s;
+  }
+}
+@media (hover: none) {
+  :root[data-theme] .composer.is-idle:not(:focus-within) .composer-actions > :not(.composer-action, .fast-mode-button.active, .compress-wrap:has(.is-pending, .is-compacting)),
+  :root[data-theme] .composer.is-idle:not(.run-visible, :focus-within) .composer-actions > .composer-action {
+    width: 0 !important; min-width: 0 !important; flex-basis: 0 !important; margin: 0 !important; padding: 0 !important;
+    overflow: hidden; opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity .12s ease, width var(--composer-fold), min-width var(--composer-fold), flex-basis var(--composer-fold), margin var(--composer-fold), visibility 0s linear .24s;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme] .composer:is(.is-folding, .is-idle), :root[data-theme] .composer :is(textarea, .composer-footer, .composer-actions > *) { transition: none !important; }
+}
 @media (max-width: 760px), (pointer: coarse) {
   :root[data-theme] .composer .composer-actions :is(button, .compact-button) { width: 36px; min-width: 36px; height: 36px; min-height: 36px; flex-basis: 36px; }
-  :root[data-theme] .composer { padding: 10px 12px; }
+  :root[data-theme] .composer .compress-wrap { width: 36px; }
+  :root[data-theme] .composer { padding: 10px 12px; --composer-idle-line: 36px; }
+  :root[data-theme] .composer .composer-footer { min-height: 36px; }
 }

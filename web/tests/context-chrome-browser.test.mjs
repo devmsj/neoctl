@@ -96,6 +96,7 @@ for (const isolation of [false, true]) test(`context chrome: icons, compaction d
       await page.keyboard.press('Escape')
     }
     await page.setViewportSize({ width: 1440, height: 1000 })
+    await page.locator('form.composer textarea').focus()
     assert.equal((await page.locator('.compact-button:visible').textContent()).trim(), '')
     assert.equal(await page.locator('.compact-button:visible').getAttribute('aria-label'), '压缩会话')
     assert.deepEqual(fixture.errors, [])

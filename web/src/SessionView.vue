@@ -370,6 +370,18 @@ const currentContextWindowK = computed(() => {
 })
 const composerInputTokens = computed(() => compactNumber(state.composerMetrics.inputTokens.display))
 const composerOutputTokens = computed(() => compactNumber(state.composerMetrics.outputTokens.display))
+// The context ring draws the animated share; its hint carries the exact figures.
+const composerContextShare = computed(() => Math.min(100, Math.max(0, state.composerMetrics.context.display)))
+const composerContextLevel = computed(() => state.composerMetrics.context.target >= 90 ? 'full' : state.composerMetrics.context.target >= 75 ? 'high' : '')
+const exactTokens = value => Math.round(Number(value) || 0).toLocaleString('en-US')
+const composerContextHint = computed(() => {
+  const share = `上下文 ${state.composerMetrics.context.target.toFixed(1)}%`
+  const window = Number(state.status?.metrics?.contextWindowTokens)
+  if (!(window > 0)) return share
+  return `${share}\n${exactTokens(state.composerMetrics.context.target / 100 * window)} / ${exactTokens(window)} Token`
+})
+const composerInputHint = computed(() => `输入 ${exactTokens(state.composerMetrics.inputTokens.target)} Token`)
+const composerOutputHint = computed(() => `输出 ${exactTokens(state.composerMetrics.outputTokens.target)} Token`)
 const composerRunning = computed(() => !state.runControl.canResume && (active.value || state.busy))
 // Background tasks belong to the agent being viewed. Subagents are reached through the
 // agent switch, never listed here; observing one shows that agent's own terminals.
@@ -402,6 +414,44 @@ const composerAction = computed(() => composerRunAction({
   pending: composerActionPending.value, uploading: state.uploadingFiles, queueByDefault: isDesktop(),
 }))
 const composerActionLabel = computed(() => composerAction.value.label)
+// Idle composer: nothing typed, attached, queued or dropped, and no one writing in it. It folds to
+// one line and keeps its status; the actions return as soon as it is used. Writing means the text
+// field has focus, or keyboard focus is anywhere inside; a pointer press on a status control (model,
+// context) is not writing, so the controls never move under the pointer between press and release.
+const composerEngaged = ref(false)
+const composerDialogOpen = computed(() => !!(state.modelModalOpen || state.contextWindowModalOpen || state.workspaceScope.open || state.cwdPicker.open || agentView.menuOpen))
+const composerIdle = computed(() => !composerEngaged.value && !state.observing && !input.value && !state.attachments.length
+  && state.queuedInput === undefined && !state.queuedAttachments.length && !state.composerDropActive && !state.uploadingFiles
+  && !composerActionPending.value)
+// The run control stays reachable while folded: stop, pause or continue never hide behind focus.
+const composerRunVisible = computed(() => composerRunning.value || !!state.runControl.canResume || state.runControl.state === 'resuming')
+// Folding animates only while the state changes; typing growth stays immediate. Meanwhile a
+// followed transcript stays glued to the composer's top edge instead of easing after it.
+const composerFolding = ref(false)
+let composerFoldTimer = 0
+watch(composerIdle, () => {
+  composerFolding.value = true
+  clearTimeout(composerFoldTimer)
+  composerFoldTimer = setTimeout(() => { composerFolding.value = false; transcriptFollow.schedule() }, 320)
+})
+function handleComposerFocusIn(event) {
+  if (event.target === composer.value || event.target.matches?.(':focus-visible')) composerEngaged.value = true
+}
+function handleComposerFocusOut() {
+  // A dialog opened from the composer hands focus back on close: hold the state until then.
+  if (composerDialogOpen.value) return
+  setTimeout(() => {
+    const form = composerForm.value
+    if (!form || composerDialogOpen.value) return
+    if (!form.contains(document.activeElement)) composerEngaged.value = false
+  })
+}
+/** A press on the folded composer's empty surface starts writing, as on the text field itself. */
+function handleComposerSurfacePress(event) {
+  if (state.observing || event.button !== 0 || event.target.closest('button, a, input, textarea, [tabindex], figure')) return
+  event.preventDefault()
+  composer.value?.focus()
+}
 async function handleComposerAction() {
   if (composerAction.value.disabled) return
   if (composerAction.value.action === 'continue' || composerAction.value.action === 'pause') return toggleRunPause()
@@ -750,7 +800,8 @@ onMounted(async () => {
   if (typeof ResizeObserver !== 'undefined') {
     virtualLayoutResizeObserver = new ResizeObserver(() => {
       updateVirtualScrollMargin()
-      transcriptFollow.schedule()
+      if (composerFolding.value) transcriptFollow.snap()
+      else transcriptFollow.schedule()
     })
     observeVirtualLayout()
   }
@@ -771,7 +822,7 @@ onBeforeUnmount(() => {
   sessionOpenVersion++; sessionOpenController?.abort()
   disconnectDesktopFileDrops?.()
   sessionClient.dispose()
-  closeAgentMenu(); clearTimeout(agentSwitchTimer); clearTimeout(agentEnterTimer)
+  closeAgentMenu(); clearTimeout(agentSwitchTimer); clearTimeout(agentEnterTimer); clearTimeout(composerFoldTimer)
   transcriptFollow.dispose()
   transcriptHistory.reset()
   resetLineTextScheduler()
@@ -4387,9 +4438,12 @@ defineExpose(api)
             ref="composerForm"
             v-show="controls.composer"
             v-if="!adminViewing"
-            :class="['composer', { 'drop-active': state.composerDropActive, 'composer-observing': !!state.observing }]"
+            :class="['composer', { 'drop-active': state.composerDropActive, 'composer-observing': !!state.observing, 'is-idle': composerIdle, 'is-folding': composerFolding, 'run-visible': composerRunVisible }]"
             :aria-readonly="state.observing ? 'true' : undefined"
             @submit.prevent="!state.observing && submit()"
+            @focusin="handleComposerFocusIn"
+            @focusout="handleComposerFocusOut"
+            @pointerdown="composerIdle && handleComposerSurfacePress($event)"
           >
             <div v-if="state.appPrompt?.hasActivePrompt && !state.observing" class="composer-app-prompt">
               <span class="composer-app-prompt-label" data-tooltip="当前提示词" aria-label="当前提示词"><ChromeIcon name="prompts" /></span>
@@ -4418,9 +4472,13 @@ defineExpose(api)
               <div id="composer-session-metrics" class="composer-metrics" aria-label="运行状态指标">
                 <div class="composer-usage" role="group" aria-label="模型与用量">
                 <button type="button" class="metric-chip model-chip context-window-trigger model-trigger" :data-tooltip="modelName" :aria-label="state.observing ? `子代理模型 ${modelName}` : '选择模型'" :tabindex="state.observing ? -1 : undefined" @click="!state.observing && openModelModal()"><strong>{{ modelName }}</strong></button>
-                <button type="button" class="metric-chip numeric context-window-trigger" data-tooltip="上下文窗口" :tabindex="state.observing ? -1 : undefined" @click="!state.observing && openContextWindowModal()"><em>上下文</em><strong>{{ composerContextValue }}</strong></button>
-                <span class="metric-chip numeric" data-tooltip="输入 Token"><em>输入</em><strong>{{ composerInputTokens }}</strong></span>
-                <span class="metric-chip numeric" data-tooltip="输出 Token"><em>输出</em><strong>{{ composerOutputTokens }}</strong></span>
+                <button
+                  type="button" :class="['metric-chip', 'context-ring', 'context-window-trigger', composerContextLevel && `is-${composerContextLevel}`]"
+                  :data-tooltip="composerContextHint" :aria-label="state.observing ? composerContextHint : `${composerContextHint}，调整上下文窗口`"
+                  :data-context-share="composerContextValue" :tabindex="state.observing ? -1 : undefined" @click="!state.observing && openContextWindowModal()"
+                ><svg class="context-ring-meter" viewBox="0 0 20 20" aria-hidden="true"><circle class="context-ring-track" cx="10" cy="10" r="7" pathLength="100" /><circle class="context-ring-fill" cx="10" cy="10" r="7" pathLength="100" :stroke-dasharray="`${composerContextShare} 100`" /></svg></button>
+                <span class="metric-chip numeric token-chip token-input" role="img" :data-tooltip="composerInputHint" :aria-label="composerInputHint"><svg class="token-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V5m-4.5 4.5L10 5l4.5 4.5" /></svg><strong>{{ composerInputTokens }}</strong></span>
+                <span class="metric-chip numeric token-chip token-output" role="img" :data-tooltip="composerOutputHint" :aria-label="composerOutputHint"><svg class="token-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v11m-4.5-4.5L10 15l4.5-4.5" /></svg><strong>{{ composerOutputTokens }}</strong></span>
                 </div>
               </div>
               <div v-show="!state.observing" class="composer-actions">

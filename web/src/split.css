@@ -74,11 +74,8 @@
    the composer keeps the model and context share, attach and send. */
 :root[data-theme] .split-panel.is-tiny .runtime-context-bar-actions { display: none; }
 :root[data-theme] .split-panel.is-tiny .split-panel-head { gap: 6px; padding-left: 10px; }
-:root[data-theme] .split-panel.is-tiny .composer-usage { flex-wrap: wrap; row-gap: 2px; min-width: 0; }
 :root[data-theme] .split-panel.is-tiny .composer-usage > span.metric-chip { display: none; }
-:root[data-theme] .split-panel.is-tiny .composer .composer-usage .metric-chip + .metric-chip::before { display: none; }
-:root[data-theme] .split-panel.is-tiny .composer-usage { flex-direction: column; align-items: flex-start; }
-:root[data-theme] .split-panel.is-tiny .composer-usage > .metric-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-theme] .split-panel.is-tiny .composer .composer-footer { gap: 4px; }
 :root[data-theme] .split-panel.is-tiny .composer-actions > :is(.workspace-scope-trigger, .fast-mode-button, .compress-wrap) { display: none; }
 
 .split-gutter { flex: 0 0 clamp(10px, 1.1vw, 16px); position: relative; cursor: col-resize; touch-action: none; }

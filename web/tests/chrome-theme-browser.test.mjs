@@ -109,6 +109,7 @@ try {
  await screenshot('dark-sessions')
  await page.getByRole('button',{name:'关闭会话管理',exact:true}).click()
  await page.locator('.quick-session[aria-current="true"]').click()
+ await page.locator('form.composer textarea').focus()
  await page.getByRole('button',{name:'工作区范围',exact:true}).click()
  await page.getByRole('dialog',{name:'工作区范围',exact:true}).getByRole('button',{name:'添加路径',exact:true}).click()
  await page.locator('.cwd-picker-modal').waitFor()
