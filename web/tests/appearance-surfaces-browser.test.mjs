@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {createObservabilityBrowser,observabilitySnapshot} from './observability-browser-fixture.mjs'
 import {emptyAppearance,deriveSurfaces} from '../shared/appearance.mjs'
 import {openGlobalSettings} from './settings-navigation.mjs'
+import { colorValue, pickColor } from './color-picker.mjs'
 
 test('sidebar and panels derive from day/night backgrounds; legacy controls and overrides disappear',async()=>{
  let config=emptyAppearance(),revision='1'
@@ -19,7 +20,7 @@ test('sidebar and panels derive from day/night backgrounds; legacy controls and 
   assert.equal(await editor.getByText('面板透明度',{exact:true}).count(),0)
   for(const [mode,label,background] of [['light','日间','#b7d4d0'],['dark','夜间','#182028']]){
    await editor.getByRole('button',{name:label,exact:true}).click()
-   await editor.locator('#appearance-bg-color').fill(background)
+   await pickColor(p, '.appearance-editor #appearance-bg-color', background)
    const expected=deriveSurfaces(background,mode)
    await p.waitForFunction(expected=>document.documentElement.style.getPropertyValue('--appearance-panel')===expected.panel&&document.documentElement.style.getPropertyValue('--appearance-surface')===expected.surface,expected)
   }

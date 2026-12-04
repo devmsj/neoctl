@@ -51,10 +51,55 @@
 :root[data-theme] .neo-date-popover .neo-date-day.today { color: var(--chrome-accent) !important; }
 :root[data-theme] .neo-date-popover .neo-date-day.today::after {
   content: ''; position: absolute; left: 50%; bottom: 4px; width: 3px; height: 3px; margin-left: -1.5px;
-  border-radius: 50%; background: currentColor;
+  border-radius: 50% !important; background: currentColor;
 }
 :root[data-theme] .neo-date-popover .neo-date-day.selected { background: var(--chrome-accent-soft) !important; color: var(--chrome-accent) !important; font-weight: 600 !important; opacity: 1; }
 :root[data-theme] .neo-date-popover .neo-date-day:disabled { opacity: .28 !important; }
+/* Colour: saturation/brightness square, hue strip, hex field and a few presets. */
+:root[data-theme] button.neo-color-trigger.neo-color-trigger {
+  display: inline-grid; place-items: center; flex: 0 0 auto; width: 40px; min-width: 40px; height: 28px; min-height: 28px; padding: 3px !important;
+  border: 1px solid var(--chrome-line) !important; border-radius: var(--appearance-radius, 5px) !important;
+  background: transparent !important; cursor: pointer; transform: none !important;
+}
+:root[data-theme] button.neo-color-trigger.neo-color-trigger:is(:hover, .open):not(:disabled) { border-color: color-mix(in srgb, var(--chrome-accent) 55%, var(--chrome-line)) !important; background: transparent !important; }
+:root[data-theme] button.neo-color-trigger.neo-color-trigger.open { border-color: var(--chrome-accent) !important; }
+.neo-color-sample { display: block; width: 100%; height: 100%; border-radius: max(2px, calc(var(--appearance-radius, 5px) - 2px)) !important; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 10%); }
+:root[data-theme='dark'] .neo-color-sample { box-shadow: inset 0 0 0 1px rgb(255 255 255 / 12%); }
+:root[data-theme] .neo-color-popover { width: 232px; display: grid; gap: 10px; }
+.neo-color-area {
+  position: relative; height: 140px; border-radius: max(2px, calc(var(--appearance-radius, 5px) - 1px)) !important; cursor: crosshair; touch-action: none;
+  --neo-surface-image: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, var(--hue));
+  outline: none;
+}
+.neo-color-hue {
+  position: relative; height: 10px; margin: 2px 6px; border-radius: 5px !important; cursor: pointer; touch-action: none; outline: none;
+  --neo-surface-image: linear-gradient(to right, #f00, #ff0 16.67%, #0f0 33.33%, #0ff 50%, #00f 66.67%, #f0f 83.33%, #f00);
+}
+.neo-color-hue::before { content: ''; position: absolute; inset: -6px -6px; --neo-surface-image: none; }
+.neo-color-thumb {
+  position: absolute; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; box-sizing: border-box; pointer-events: none;
+  --neo-surface-image: none; border: 2px solid #fff; border-radius: 50% !important; box-shadow: 0 0 0 1px rgb(0 0 0 / 28%), 0 1px 3px rgb(0 0 0 / 25%);
+}
+.neo-color-area .neo-color-thumb { margin-top: -7px; }
+:is(.neo-color-area, .neo-color-hue):focus-visible .neo-color-thumb { box-shadow: 0 0 0 1px rgb(0 0 0 / 28%), 0 0 0 4px color-mix(in srgb, var(--chrome-accent) 55%, transparent); }
+.neo-color-value { display: flex; align-items: center; gap: 8px; }
+.neo-color-value .neo-color-sample { flex: 0 0 28px; width: 28px; height: 28px; }
+:root[data-theme] .neo-color-popover input.neo-color-hex {
+  flex: 1; min-width: 0; height: 30px; min-height: 30px; padding: 4px 8px !important;
+  font: calc(12px * var(--appearance-ui-scale, 1))/20px var(--appearance-code-font, ui-monospace, 'Cascadia Code', Consolas, monospace) !important;
+  text-transform: lowercase; letter-spacing: .02em;
+}
+.neo-color-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+:root[data-theme] .neo-picker-popover .neo-color-preset {
+  width: 20px; height: 20px; padding: 0 !important; border-radius: 50% !important;
+  background: var(--swatch) !important; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 12%) !important;
+  transition: transform .12s ease !important;
+}
+:root[data-theme='dark'] .neo-picker-popover .neo-color-preset { box-shadow: inset 0 0 0 1px rgb(255 255 255 / 14%) !important; }
+:root[data-theme] .neo-picker-popover .neo-color-preset:hover:not(:disabled) { background: var(--swatch) !important; transform: scale(1.12) !important; }
+:root[data-theme] .neo-picker-popover .neo-color-preset.selected { box-shadow: 0 0 0 2px var(--chrome-raised), 0 0 0 3px var(--chrome-accent) !important; }
+:root[data-theme] .neo-picker-popover .neo-color-preset:focus-visible { outline: 1px solid var(--chrome-accent) !important; outline-offset: 2px !important; }
+@media (prefers-reduced-motion: reduce) { :root[data-theme] .neo-picker-popover .neo-color-preset { transition: none !important; } }
 @media (forced-colors: active) {
   .neo-picker-popover { border: 1px solid CanvasText !important; }
   :root[data-theme] .neo-date-popover .neo-date-day.selected { outline: 1px solid Highlight; }

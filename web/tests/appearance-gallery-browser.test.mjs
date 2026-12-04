@@ -5,6 +5,7 @@ import { createObservabilityBrowser, observabilitySnapshot } from './observabili
 import { openGlobalSettings } from './settings-navigation.mjs'
 import { emptyAppearance, normalizeAppearance } from '../shared/appearance.mjs'
 import { APPEARANCE_PRESETS, availableAppearancePresets, matchesAppearancePreset, withDefaultAppearance } from '../src/appearance-presets.mjs'
+import { colorValue, pickColor } from './color-picker.mjs'
 
 test('platform defaults and order never overwrite saved appearance',()=>{
  assert.equal(new Set(APPEARANCE_PRESETS.map(p=>p.id)).size,APPEARANCE_PRESETS.length)
@@ -56,18 +57,18 @@ test('named designs persist as independent cards; icon actions edit and apply se
   assert.equal(await p.locator('.appearance-tabs button').count(),4)
   assert.equal(await p.getByRole('button',{name:'导出',exact:true}).count(),0)
   await p.getByLabel('外观名称',{exact:true}).fill('我的新外观')
-  await p.getByRole('button',{name:'颜色',exact:true}).click();await p.locator('#appearance-accent').fill('#4477aa')
+  await p.getByRole('button',{name:'颜色',exact:true}).click();await pickColor(p, '#appearance-accent', '#4477aa')
   // Name and unpublished design survive a refresh without applying or writing.
   await p.reload();await openGlobalSettings(p);await p.locator('[data-settings-page="appearance"]').click()
   assert.equal(await p.getByLabel('外观名称',{exact:true}).inputValue(),'我的新外观')
-  await p.getByRole('button',{name:'颜色',exact:true}).click();assert.equal(await p.locator('#appearance-accent').inputValue(),'#4477aa');assert.equal(writes,1)
+  await p.getByRole('button',{name:'颜色',exact:true}).click();assert.equal(await colorValue(p, '#appearance-accent'),'#4477aa');assert.equal(writes,1)
   fail=true;await p.getByRole('button',{name:'完成设计',exact:true}).click();await p.getByRole('alert').waitFor()
   assert.equal(await p.getByLabel('外观名称',{exact:true}).inputValue(),'我的新外观');assert.equal(config.presets.length,0)
   fail=false;await p.getByRole('button',{name:'完成设计',exact:true}).click();await p.locator('.appearance-preset-grid').waitFor()
   assert.equal(writes,2);assert.equal(config.presets.length,1);assert.deepEqual({light:config.light,dark:config.dark},applied)
   assert.equal(await p.getByRole('button',{name:'应用我的新外观',exact:true}).getAttribute('aria-pressed'),'false')
   await p.getByRole('button',{name:'编辑我的新外观',exact:true}).click();assert.equal(await p.getByLabel('外观名称',{exact:true}).inputValue(),'我的新外观')
-  await p.getByRole('button',{name:'颜色',exact:true}).click();await p.locator('#appearance-accent').fill('#446655');await p.getByRole('button',{name:'完成设计',exact:true}).click();await p.locator('.appearance-preset-grid').waitFor()
+  await p.getByRole('button',{name:'颜色',exact:true}).click();await pickColor(p, '#appearance-accent', '#446655');await p.getByRole('button',{name:'完成设计',exact:true}).click();await p.locator('.appearance-preset-grid').waitFor()
   assert.equal(config.presets.length,1);assert.equal(config.presets[0].light.accent,'#446655');assert.deepEqual(config.light,applied.light)
   await p.getByRole('button',{name:'应用我的新外观',exact:true}).click();await p.waitForFunction(()=>document.querySelector('[aria-label="应用我的新外观"]').getAttribute('aria-pressed')==='true');assert.equal(config.light.accent,'#446655')
   assert.equal(await p.locator('.appearance-preset-card').last().getAttribute('aria-label'),'我的新外观')
@@ -75,7 +76,7 @@ test('named designs persist as independent cards; icon actions edit and apply se
   await p.getByRole('button',{name:'编辑雾玻璃',exact:true}).click()
   assert.equal(await p.getByLabel('外观名称',{exact:true}).inputValue(),'雾玻璃')
   assert.equal(await p.getByLabel('外观名称',{exact:true}).getAttribute('readonly'),'')
-  await p.locator('#appearance-bg-color').fill('#ddeeff')
+  await pickColor(p, '#appearance-bg-color', '#ddeeff')
   await p.reload();await openGlobalSettings(p);await p.locator('[data-settings-page="appearance"]').click()
   assert.equal(await p.getByLabel('外观名称',{exact:true}).getAttribute('readonly'),'')
   await p.getByRole('button',{name:'完成设计',exact:true}).click();await p.locator('.appearance-preset-grid').waitFor()
@@ -85,7 +86,7 @@ test('named designs persist as independent cards; icon actions edit and apply se
   assert.equal(await p.locator('.appearance-preset-card').last().getAttribute('aria-label'),'我的新外观')
   await p.getByRole('button',{name:'应用雾玻璃',exact:true}).click();await p.waitForFunction(()=>document.querySelector('[aria-label="应用雾玻璃"]').getAttribute('aria-pressed')==='true')
   assert.equal(config.light.background,'#ddeeff')
-  await p.getByRole('button',{name:'编辑雾玻璃',exact:true}).click();await p.locator('#appearance-bg-color').fill('#ccddee')
+  await p.getByRole('button',{name:'编辑雾玻璃',exact:true}).click();await pickColor(p, '#appearance-bg-color', '#ccddee')
   await p.getByRole('button',{name:'完成设计',exact:true}).click();await p.locator('.appearance-preset-grid').waitFor()
   assert.equal(config.light.background,'#ccddee')
   fail=true;await p.getByRole('button',{name:'重置雾玻璃',exact:true}).click();await p.getByRole('alert').waitFor();assert.equal(config.light.background,'#ccddee')
