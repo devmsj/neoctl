@@ -23,10 +23,10 @@
   transition: opacity .12s ease, color .12s ease !important;
 }
 .agent-switch-menu .agent-switch-split .chrome-icon { width: 15px; height: 15px; }
-.agent-switch-row:is(:hover, :focus-within) .agent-switch-split { opacity: 1; }
+:root[data-theme] .agent-switch-menu .agent-switch-row:is(:hover, :focus-within) .agent-switch-split { opacity: 1; }
 :root[data-theme] .agent-switch-menu .agent-switch-split:is(:hover, :focus-visible) { color: var(--chrome-accent) !important; background: var(--chrome-hover) !important; outline: none; }
 .agent-switch-row:has(.agent-switch-split) .session-menu-item { padding-right: 32px; }
-@media (hover: none) { .agent-switch-split { opacity: 1; } }
+@media (hover: none) { :root[data-theme] .agent-switch-menu .agent-switch-split { opacity: 1; } }
 /* Panels showing a subagent carry the glyph before their name. */
 .split-agent { flex: 0 0 13px; width: 13px; height: 13px; color: var(--chrome-faint); }
 .split-panel.is-focused .split-agent, .split-tab.is-active .split-agent { color: var(--chrome-accent); }

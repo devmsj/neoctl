@@ -304,6 +304,8 @@ test('a subagent opens beside the main agent in a split panel, live and read-onl
   assert.equal(await menu.locator('.agent-switch-row').filter({ hasText: '主代理' }).locator('.agent-switch-split').count(), 0, 'the agent in view has no open-beside action')
   const row = menu.locator('.agent-switch-row').filter({ hasText: '核对测试覆盖' })
   await row.hover()
+  // Visible on hover, not only clickable.
+  await until(async () => await row.locator('.agent-switch-split').evaluate(el => getComputedStyle(el).opacity) === '1', 'open-beside shows on row hover')
   await row.getByRole('menuitem', { name: '分屏打开' }).click()
   await until(async () => await page.locator('.split-panel').count() === 2, 'a second panel opens')
   const side = page.locator('.split-panel').nth(1)
