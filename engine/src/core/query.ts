@@ -544,7 +544,8 @@ async function* callModelForTurn(
       if (state.modelInputMessages) state.modelInputMessages = [...state.modelInputMessages, ...pending];
     }
     // Subagent notifications (completions and new reports/failures) that arrived since the last request,
-    // including while the main agent was idle. Never a wake-up: they ride on the next request of a run.
+    // including while the main agent was idle. They ride on the next request of a run; waking an idle session is
+    // the host's job (ParentWakeController starts a wake run, whose first request delivers them here).
     const notifications = collectTaskNotifications(dependencies.taskNotificationSource, dependencies.session?.sessionDir);
     // Persist before sending: later requests must replay these exact values in
     // the same positions, including across tool rounds, pause and session reload.
