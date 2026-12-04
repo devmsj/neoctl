@@ -8,7 +8,7 @@ import TerminalObservation from './TerminalObservation.vue'
 import SearchObservation from './SearchObservation.vue'
 import ToolActivityIcon from './ToolActivityIcon.vue'
 import { createObservationIdle } from '../observation-idle.mjs'
-import { appUrl } from '../app-url.mjs'
+import { useSessionTransport } from '../session-transport.mjs'
 const props=defineProps({renderText:Function,line:Object,images:{type:Array,default:()=>[]},paused:Boolean,ownerSessionId:String,terminalRevision:Number,variant:{type:String,default:'main'},commRender:Function,commOpen:Function,continued:Boolean})
 const emit=defineEmits(['height','details'])
 // An expanded main agent/subagent exchange shows the communication itself (who, what, status), not tool output.
@@ -60,6 +60,7 @@ watch(()=>[props.line?.id,contentKey.value,imagesKey.value,props.paused],async(v
  idle.check()
 },{immediate:true})
 onBeforeUnmount(cancel)
+const transport = useSessionTransport()
 </script>
 <template><Transition name="observation-idle" @after-leave="reportHeight" @after-enter="reportHeight"><section ref="root" class="tool-observation" :class="[ 'is-'+variant, {'is-rich':content.mode==='plan'||content.search||images.length||comm,'is-comm':comm,'is-paused':paused,'is-idle':idleHidden}]" :inert="variant==='main'" :data-phase="phase" :aria-label="content.draft?'生成草稿':'活动内容'">
 <div ref="viewport" class="tool-observation-viewport" :class="{'has-file':content.file||content.search,'has-terminal':content.terminal}" :tabindex="variant==='pinned'?0:undefined" @scroll="idle.check" @load.capture="idle.changed" @observation-output="followOutput"><div :key="line?.id" class="observation-swap">
@@ -70,7 +71,7 @@ onBeforeUnmount(cancel)
 <div v-else-if="content.mode==='entries'" class="observation-list"><div v-for="(entry,i) in content.entries" :key="i"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path v-if="entry.type==='directory'" d="M3 7V4h7l3 3h8v13H3z"/><path v-else d="M6 3h8l4 4v14H6zM14 3v5h4"/></svg><span>{{entry.name||entry.path}}</span></div></div>
 <SearchObservation v-else-if="content.search" :view="content" :clamp="variant==='main'"/>
 <div v-else-if="content.mode==='tasks'" class="observation-list"><div v-for="(task,i) in content.tasks" :key="i"><ToolActivityIcon name="subagent_run" :phase="task.status==='running'?'running':task.status==='failed'?'failed':task.status==='killed'?'interrupted':task.status==='pending'?'queued':'completed'" :paused="paused"/><span>{{task.description||task.name||task.task_id||task.agent_id}}</span></div></div>
-<div v-else-if="images.length" class="observation-thumbnails"><figure v-for="(image,i) in images" :key="image.imageId||i"><img v-if="image.previewUrl" :src="appUrl(image.previewUrl)" :alt="image.label||'图片'"/><figcaption v-if="image.label">{{image.label}}</figcaption></figure></div>
+<div v-else-if="images.length" class="observation-thumbnails"><figure v-for="(image,i) in images" :key="image.imageId||i"><img v-if="image.previewUrl" :src="transport.href(image.previewUrl)" :alt="image.label||'图片'"/><figcaption v-if="image.label">{{image.label}}</figcaption></figure></div>
 <TerminalObservation v-else-if="content.terminal" :view="content" :continued="continued" :autoscroll="variant==='main'" :paused="paused"/>
 <pre v-else-if="content.mode==='diff'" class="observation-diff" :class="{'is-draft':content.draft}"><span v-for="(text,i) in (content.text.trimEnd()?content.text.trimEnd().split('\n'):[])" :key="i" :class="text.startsWith('+')?'added':text.startsWith('-')?'removed':''">{{text}}</span></pre>
 <ToolActivityIcon v-else-if="line?.toolName==='image_create' && !content.text" name="image_create" :phase="phase" :paused="paused"/>

@@ -21,8 +21,8 @@ import { executionLabel } from './execution-label.mjs'
 import { retrySecondsRemaining } from './retry-countdown.mjs'
 import './retry-countdown.css'
 import { authState, authStorageSuffix, isIsolationAdmin } from './auth-state.mjs'
-import { appFetch, appUrl } from './app-url.mjs'
-import { createBrowserAdapter, createSessionClient } from './session-client.mjs'
+import { useSessionTransport } from './session-transport.mjs'
+import { createSessionClient } from './session-client.mjs'
 import { createDemoTrigger } from './demo-trigger.js'
 import { isDesktop, resourceActionTitle, openResource, openExternalLink } from './local-resources.mjs'
 import { imageFileType } from './attachment-input.mjs'
@@ -118,11 +118,13 @@ const LINE_TITLE_LABELS = {
   '文件下载': '文件下载',
 }
 
+// URLs, requests and streams come from the host (base path, auth owner); see session-transport.mjs.
+const transport = useSessionTransport()
 const RUNTIME_TAB_ID_KEY = 'neoctl-web.tabId' + authStorageSuffix()
 const RUNTIME_SESSION_ID_KEY = 'neoctl-web.sessionId' + authStorageSuffix()
 const MESSAGE_VIRTUAL_ESTIMATED_HEIGHT = 112
 const sessionClient = createSessionClient({
-  adapter: createBrowserAdapter({ resolve: appUrl, request: appFetch }),
+  adapter: transport,
   tabId: props.persistBinding ? getOrCreateRuntimeTabId() : '',
   sessionId: props.persistBinding ? sessionStorage.getItem(RUNTIME_SESSION_ID_KEY) || '' : props.sessionId,
   createTabId: randomRuntimeId,
@@ -197,10 +199,10 @@ const historyStatus = ref({ hasMore: false, loading: false, error: '' })
 const transcriptHistory = createTranscriptHistory({
   changed: value => { historyStatus.value = value },
   fetchPage: async ({ sessionId, before, epoch, signal }) => {
-    const url = new URL(runtimeUrl('/api/history'), location.href)
+    const url = new URL(runtimeUrl('/api/history'), transport.origin())
     url.searchParams.set('sessionId', sessionId)
     url.searchParams.set('before', String(before)); url.searchParams.set('epoch', epoch)
-    const response = await fetch(url, { signal })
+    const response = await transport.request(`${url.pathname}${url.search}`, { signal })
     const body = await response.json()
     if (!response.ok || body.error) throw new Error(body.error || '加载历史失败')
     return body
@@ -732,7 +734,7 @@ onMounted(async () => {
       for (const file of files) {
         if (isImage(file)) {
           const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(file.absolutePath))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-          const response = await appFetch(runtimeUrl('/api/local-images/' + encoded))
+          const response = await sessionClient.request('/api/local-images/' + encoded)
           if (!response.ok) throw new Error(file.name + '：图片内容无法读取')
           await uploadFiles([new File([await response.blob()], file.name, { type: response.headers.get('Content-Type') || '' })])
         }
@@ -785,7 +787,7 @@ onBeforeUnmount(() => {
 
 async function fetchState(options = {}) {
   try {
-    const res = await appFetch(runtimeUrl('/api/state'))
+    const res = await sessionClient.request('/api/state')
     if (!res.ok) throw new Error(`state ${res.status}`)
     applySync(await res.json())
     return true
@@ -798,7 +800,7 @@ async function fetchState(options = {}) {
 async function fetchRuntimeContext() {
   state.runtimeContextLoading = true
   try {
-    const res = await appFetch(runtimeUrl('/api/runtime-context'))
+    const res = await sessionClient.request('/api/runtime-context')
     const payload = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(payload.error || `runtime-context ${res.status}`)
     applyRuntimeContext(payload)
@@ -814,7 +816,7 @@ async function fetchRuntimeContext() {
 async function fetchSessionTools() {
   state.sessionTools.loading = true
   try {
-    const res = await appFetch(runtimeUrl('/api/session-tools'))
+    const res = await sessionClient.request('/api/session-tools')
     const body = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(body.error || `session-tools ${res.status}`)
     state.sessionTools = { ...body, items: Array.isArray(body.items) ? body.items : [], loading: false }
@@ -839,7 +841,7 @@ async function updateSessionTool(item, mode) {
 async function fetchSessionPlugins() {
   state.sessionPlugins.loading = true
   try {
-    const res = await appFetch(runtimeUrl('/api/session-plugins'))
+    const res = await sessionClient.request('/api/session-plugins')
     const body = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(body.error || `session-plugins ${res.status}`)
     state.sessionPlugins = { ...body, items: Array.isArray(body.items) ? body.items : [], loading: false }
@@ -1295,7 +1297,7 @@ async function onRuntimeContextClick() {
   demoStarting.value = true
   const url = runtimeUrl('/api/demo')
   try {
-    const response = await appFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    const response = await transport.request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
     const result = await response.json()
     if (!response.ok || !result.ok) throw new Error(result.error || '无法进入演示模式')
     if (state.session?.sessionId === sessionId) notify('已进入演示模式')
@@ -1323,7 +1325,7 @@ async function submit() {
   resetComposerHeight()
   composerActionPending.value = true
   try {
-    const res = await appFetch(runtimeUrl('/api/submit'), {
+    const res = await sessionClient.request('/api/submit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: submitText, attachments: [...imageAttachments, ...fileAttachments] }),
@@ -1423,9 +1425,9 @@ async function reconcileSessionSetting(request, isLatest = () => true) {
   // owner again rather than reviving an already-applied pending patch forever.
   const revision = sessionSettingsSyncRevision
   try {
-    const target = new URL(request.url, window.location.origin)
-    target.pathname = '/api/state'
-    const res = await appFetch(`${target.pathname}${target.search}`, { cache: 'no-store' })
+    const target = new URL(request.url, transport.origin())
+    // A bare path again: resolve it (base path) before the request.
+    const res = await transport.fetch(`/api/state${target.search}`, { cache: 'no-store' })
     const snapshot = await res.json()
     if (res.ok && request.isCurrent() && isLatest() && revision === sessionSettingsSyncRevision) applySync(snapshot)
   } catch {
@@ -1645,7 +1647,7 @@ function toggleFastMode() {
       notify('切换失败，已恢复原状态')
       // This refresh is also owner-bound; never apply an old session's response.
       try {
-        const res = await appFetch(request.url.replace('/api/fast-mode?', '/api/state?'))
+        const res = await transport.request(request.url.replace('/api/fast-mode?', '/api/state?'))
         const snapshot = await res.json()
         if (res.ok && request.isCurrent() && version === fastModeMutationVersion) applySync(snapshot)
       } catch {}
@@ -1672,11 +1674,11 @@ async function resumeSession(sessionOrId, { quick = false } = {}) {
   // Keep the current transcript visible while fetching a quick-switch target.
   state.sessionResumeLoading = !quick
   try {
-    const target = new URL(runtimeUrl('/api/state'), location.href)
+    const target = new URL(runtimeUrl('/api/state'), transport.origin())
     target.searchParams.set('sessionId', sessionId)
     if (owner) target.searchParams.set('ownerUsername', owner)
     // runtimeUrl already applies the app base; preserve the explicitly selected admin owner.
-    const response = await fetch(target.href, { signal: controller.signal })
+    const response = await transport.request(`${target.pathname}${target.search}`, { signal: controller.signal })
     if (response.status === 401) window.dispatchEvent(new Event('neo-auth-required'))
     const snapshot = await response.json()
     if (version !== sessionOpenVersion) return
@@ -1807,7 +1809,7 @@ async function onPromptConfigSaved(result) {
 }
 
 async function postJson(url, body, scoped = false) {
-  const res = await appFetch(scoped ? url : runtimeUrl(url), {
+  const res = await transport.request(scoped ? url : runtimeUrl(url), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -1936,14 +1938,14 @@ function openCompactionDetail(line) {
 /** One page of the model-visible window of the open compaction line; loaded only when the dialog is open. */
 async function fetchCompactionDetailPage(before, limit) {
   const compaction = compactionDetailLine.value?.compaction
-  const url = new URL(runtimeUrl('/api/compaction-detail'), location.href)
+  const url = new URL(runtimeUrl('/api/compaction-detail'), transport.origin())
   url.searchParams.set('sessionId', String(state.session?.sessionId || sessionClient.sessionId || ''))
   url.searchParams.set('offset', String(compaction?.transcriptOffset ?? -1))
   if (limit) url.searchParams.set('limit', String(limit))
   if (before !== undefined) url.searchParams.set('before', String(before))
   // Observed subagent lines locate records in the child transcript.
   if (agentView.taskId) url.searchParams.set('observe', agentView.taskId)
-  const res = await appFetch(url.pathname + url.search)
+  const res = await transport.request(url.pathname + url.search)
   const body = await res.json().catch(() => ({}))
   if (!res.ok || body?.error || !body?.users) throw new Error(body?.error || '压缩记录加载失败')
   return body
@@ -2080,7 +2082,7 @@ async function handleDocumentResourceClick(event) {
   const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null
   if (!(anchor instanceof HTMLAnchorElement) || event.defaultPrevented) return
   if (anchor.dataset.resourceDownload !== 'true') {
-    if (isDesktop() && /^https?:|^mailto:/i.test(anchor.href) && (anchor.target === '_blank' || new URL(anchor.href).origin !== location.origin)) {
+    if (isDesktop() && /^https?:|^mailto:/i.test(anchor.href) && (anchor.target === '_blank' || new URL(anchor.href).origin !== new URL(transport.origin()).origin)) {
       event.preventDefault()
       try { await openExternalLink(anchor.href) } catch (error) { notify(error.message || String(error)) }
     }
@@ -2089,7 +2091,7 @@ async function handleDocumentResourceClick(event) {
   event.preventDefault()
   event.stopPropagation()
   if (isDesktop()) {
-    try { await openResource(anchor.href, { fetch: appFetch }) }
+    try { await openResource(anchor.href, { fetch: transport.request }) }
     catch (error) { notify(error instanceof Error ? error.message : String(error || '无法打开文件')) }
     return // Never silently download a second copy after a native open failure.
   }
@@ -2099,7 +2101,7 @@ async function handleDocumentResourceClick(event) {
     return
   }
   try {
-    const response = await appFetch(anchor.href)
+    const response = await transport.request(anchor.href)
     if (!response.ok) {
       notify(response.status === 404 || response.status === 410 ? '下载链接已过期，请重新生成' : `下载失败（${response.status}）`)
       return
@@ -2481,7 +2483,7 @@ async function openWorkspaceScope() {
   nextTick(() => document.querySelector('.workspace-scope-modal')?.focus())
   const request = captureSessionSetting('/api/cwd/scope')
   try {
-    const res = await appFetch(request.url)
+    const res = await transport.request(request.url)
     const result = await res.json()
     if (!res.ok || result.ok === false) throw requestError(result, res.status)
     if (!Array.isArray(result.paths)) throw new Error('服务需更新后重启')
@@ -2535,11 +2537,11 @@ async function browseCwd(path = state.cwdPicker.input) {
   state.cwdPicker.loading = true
   state.cwdPicker.error = ''
   try {
-    const target = new URL('/api/cwd', window.location.origin)
+    const target = new URL('/api/cwd', transport.origin())
     if (String(path || '').trim()) target.searchParams.set('path', String(path).trim())
-    const url = new URL(request.url, window.location.origin)
+    const url = new URL(request.url, transport.origin())
     if (target.searchParams.has('path')) url.searchParams.set('path', target.searchParams.get('path'))
-    const res = await appFetch(url.pathname + url.search)
+    const res = await transport.request(url.pathname + url.search)
     const result = await res.json().catch(() => ({}))
     if (!res.ok || result?.error || result?.ok === false) throw requestError(result, res.status)
     if (request.isCurrent()) applyCwdBrowseResult(result)
@@ -2573,11 +2575,11 @@ function applyCwdBrowseResult(result) {
 
 async function fetchCwdBranch(path) {
   const request = captureSessionSetting('/api/cwd')
-  const target = new URL('/api/cwd', window.location.origin)
+  const target = new URL('/api/cwd', transport.origin())
   target.searchParams.set('path', path)
-  const url = new URL(request.url, window.location.origin)
+  const url = new URL(request.url, transport.origin())
   url.searchParams.set('path', path)
-  const res = await appFetch(url.pathname + url.search)
+  const res = await transport.request(url.pathname + url.search)
   const result = await res.json().catch(() => ({}))
   if (!request.isCurrent()) throw new Error('Session changed')
   if (!res.ok || result?.error || result?.ok === false) throw requestError(result, res.status)
@@ -2888,9 +2890,9 @@ function linkedLineResources(line) {
 }
 
 function pluginResourceUrl(item) {
-  const url = new URL(item.url, window.location.origin)
+  const url = new URL(item.url, transport.origin())
   url.searchParams.set('theme', theme.value)
-  return url.origin === window.location.origin ? appUrl(`${url.pathname}${url.search}${url.hash}`) : url.href
+  return url.origin === transport.origin() ? transport.href(`${url.pathname}${url.search}${url.hash}`) : url.href
 }
 
 function pluginResourceHeight(item) {
@@ -2903,7 +2905,7 @@ function renderLineResources(line) {
   if (!resources.length) return linkify(escapeHtml(stripAnsi(lineText(line))))
   const items = resources.map((item, index) => {
     const label = escapeHtml(item.label || item.downloadName || `资源 ${index + 1}`)
-    const href = escapeHtml(appUrl(item.url))
+    const href = escapeHtml(transport.href(item.url))
     const size = item.sizeBytes ? formatBytes(item.sizeBytes) : ''
     const expires = item.expiresAt ? formatDownloadExpiry(item.expiresAt) : ''
     const meta = [size, expires].filter(Boolean).join('  ')
@@ -2934,7 +2936,7 @@ function enhanceExposedResourceLinks(html, resources) {
     const item = allowed.get(href)
     if (!item) continue
     anchor.classList.add('inline-resource-link', `inline-resource-${item.kind || 'link'}`)
-    anchor.setAttribute('href', appUrl(item.url))
+    anchor.setAttribute('href', transport.href(item.url))
     if (item.kind === 'download' || item.downloadName) {
       anchor.setAttribute('download', item.downloadName || item.label || '')
       anchor.removeAttribute('target')
@@ -3059,7 +3061,7 @@ function renderImageCreateResult(line) {
   return `<div class="image2-result"><div class="image2-summary"><strong>${escapeHtml(status)}</strong>${chips.map((chip) => `<span>${escapeHtml(chip)}</span>`).join('')}</div></div>`
 }
 
-const originalDimensions = createOriginalDimensions()
+const originalDimensions = createOriginalDimensions({ request: transport.request })
 const imageDimensionResults = ref([])
 let imageDimensionEpoch = 0
 const imageDimensionTarget = computed(() => {
@@ -3377,7 +3379,7 @@ async function uploadFiles(files) {
         progress.complete(index)
         continue
       }
-      const result = await uploadFileChunks(uploadUrl, file, (fraction) => progress.update(index, fraction))
+      const result = await uploadFileChunks(uploadUrl, file, (fraction) => progress.update(index, fraction), { request: transport.request, origin: transport.origin() })
       if (!result?.file?.absolutePath) throw new Error('upload response missing path')
       uploaded.push({
         kind: 'file',
@@ -3998,7 +4000,7 @@ function stripAnsi(value) {
 
 function safeHref(value) {
   try {
-    const url = new URL(value, window.location.href)
+    const url = new URL(value, transport.origin())
     return ['http:', 'https:', 'mailto:'].includes(url.protocol)
   } catch {
     return false
@@ -4229,13 +4231,13 @@ defineExpose(api)
                   <template v-for="images in [lineImagePreviews(line)]" :key="`${line.id}-image2-images`">
                     <div v-if="images.length" class="message-image-attachments image2-output-images">
                       <figure v-for="(item, index) in images" :key="imagePreviewIdentity(item) || item.previewUrl || index" :class="['message-image-attachment', { 'image-unavailable': !item.available }]">
-                        <button v-if="item.available && item.previewUrl" type="button" class="image-preview-trigger" :data-preview-src="appUrl(item.originalUrl || item.previewUrl)" :aria-label="`预览 ${imageCaption(item, index)}`">
-                          <img :src="appUrl(item.previewUrl)" :alt="imageCaption(item, index)" loading="lazy" decoding="async" />
+                        <button v-if="item.available && item.previewUrl" type="button" class="image-preview-trigger" :data-preview-src="transport.href(item.originalUrl || item.previewUrl)" :aria-label="`预览 ${imageCaption(item, index)}`">
+                          <img :src="transport.href(item.previewUrl)" :alt="imageCaption(item, index)" loading="lazy" decoding="async" />
                         </button>
                         <div v-else class="image-unavailable-placeholder" role="status">图片不可用</div>
                         <figcaption>{{ imageCaption(item, index) }}</figcaption>
                         <div class="image-card-actions">
-                          <a v-if="item.available && item.previewUrl" class="image-download" :data-tooltip="resourceActionTitle(imageCaption(item, index))" :aria-label="resourceActionTitle(imageCaption(item, index))" :href="appUrl(item.originalUrl || item.previewUrl)" :download="imageDownloadName(item, index)" data-resource-download="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path :d="isDesktop() ? 'M3 7V5h6l2 2h10v13H3V7Zm0 3h18' : 'M12 3v12m-4-4 4 4 4-4M5 16v5h14v-5'" /></svg>{{ isDesktop() ? '' : '下载' }}<span v-if="item.sizeBytes !== undefined" class="attachment-size">{{ formatBytes(item.sizeBytes) }}</span></a>
+                          <a v-if="item.available && item.previewUrl" class="image-download" :data-tooltip="resourceActionTitle(imageCaption(item, index))" :aria-label="resourceActionTitle(imageCaption(item, index))" :href="transport.href(item.originalUrl || item.previewUrl)" :download="imageDownloadName(item, index)" data-resource-download="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path :d="isDesktop() ? 'M3 7V5h6l2 2h10v13H3V7Zm0 3h18' : 'M12 3v12m-4-4 4 4 4-4M5 16v5h14v-5'" /></svg>{{ isDesktop() ? '' : '下载' }}<span v-if="item.sizeBytes !== undefined" class="attachment-size">{{ formatBytes(item.sizeBytes) }}</span></a>
                           <button v-if="index === 0 && isImageCreateResultLine(line)" type="button" class="image2-detail-button" @click="openToolDetail(line)">详情</button>
                         </div>
                       </figure>
@@ -4313,8 +4315,8 @@ defineExpose(api)
                   <template v-for="images in [lineImagePreviews(line)]" :key="`${line.id}-images`">
                     <div v-if="images.length" class="message-image-attachments chat-image-thumbnails">
                       <figure v-for="(item, index) in images" :key="imagePreviewIdentity(item) || item.previewUrl || index" :class="['message-image-attachment', { 'image-unavailable': !item.available }]">
-                        <button v-if="item.available && item.previewUrl" type="button" class="image-preview-trigger" :data-preview-src="appUrl(item.originalUrl || item.previewUrl)" aria-label="放大预览图片">
-                          <img :src="appUrl(item.previewUrl)" alt="图片" loading="lazy" decoding="async" />
+                        <button v-if="item.available && item.previewUrl" type="button" class="image-preview-trigger" :data-preview-src="transport.href(item.originalUrl || item.previewUrl)" aria-label="放大预览图片">
+                          <img :src="transport.href(item.previewUrl)" alt="图片" loading="lazy" decoding="async" />
                         </button>
                         <div v-else class="image-unavailable-placeholder" role="status">图片不可用</div>
                       </figure>
@@ -4404,7 +4406,7 @@ defineExpose(api)
             </div>
             <div v-if="imageAttachments().length && !state.observing" class="attachments image-attachments">
               <figure v-for="(item, index) in imageAttachments()" :key="item.label" class="image-attachment">
-                <img :src="appUrl(item.previewUrl)" :alt="item.name || `图片 ${index + 1}`" />
+                <img :src="transport.href(item.previewUrl)" :alt="item.name || `图片 ${index + 1}`" />
                 <figcaption>图片 {{ index + 1 }}</figcaption>
                 <button type="button" aria-label="移除图片" data-tooltip="移除图片" @click="removeAttachment(item.label)"><ChromeIcon name="close" /></button>
               </figure>

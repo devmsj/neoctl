@@ -26,6 +26,7 @@ import PromptConfigEditor from './components/PromptConfigEditor.vue'
 
 import SplitWorkspace from './SplitWorkspace.vue'
 import { SESSION_HOST, createSessionHost, sessionStateView } from './session-host.mjs'
+import { SESSION_TRANSPORT, createSessionTransport } from './session-transport.mjs'
 import { createSessionState } from './session-state.mjs'
 import { ADMIN_OWNER_STORAGE_KEY, actionErrorMessage, formatSessionTime, requestError } from './app-actions.mjs'
 import { provide } from 'vue'
@@ -1005,6 +1006,8 @@ function createMobileSession() {
   return newSession()
 }
 
+// Session views reach the runtime through this transport: base path, admin owner and the auth-required signal.
+provide(SESSION_TRANSPORT, createSessionTransport({ resolve: appUrl, request: appFetch }))
 provide(SESSION_HOST, createSessionHost({
   notify,
   requestConfirmation,

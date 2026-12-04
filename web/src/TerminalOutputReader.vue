@@ -1,10 +1,11 @@
 <script setup>
-import { appFetch } from './app-url.mjs'
+import { useSessionTransport } from './session-transport.mjs'
 import TerminalText from './components/TerminalText.vue'
 import { createTerminalAnsi } from './terminal-ansi.mjs'
 import { reactive, watch, onBeforeUnmount, nextTick, ref } from 'vue'
 const props = defineProps({ ownerSessionId: String, runId: String, compact: Boolean, paused: Boolean, fallbackText: String, refreshKey: Number })
 const emit = defineEmits(['record'])
+const transport = useSessionTransport()
 const state = reactive({ record: null, stdout: '', stderr: '', offsets: { stdout: 0, stderr: 0 } })
 const root = ref(null)
 const segments = reactive({ stdout: [], stderr: [] })
@@ -21,7 +22,7 @@ async function load() {
         const offset = state.offsets[stream]
         const query = new URLSearchParams({ sessionId: props.ownerSessionId, runId: props.runId, stream, offset: String(offset), limitBytes: '65536' })
         if (props.compact) query.set('tail', 'true')
-        const response = await appFetch(`/api/terminal-output?${query}`, { signal, cache: 'no-store' })
+        const response = await transport.fetch(`/api/terminal-output?${query}`, { signal, cache: 'no-store' })
         if (token !== generation || !response.ok) return
         const data = await response.json()
         if (token !== generation) return

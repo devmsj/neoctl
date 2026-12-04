@@ -2,7 +2,7 @@
 import LoadingRing from './LoadingRing.vue'
 import ChromeIcon from './ChromeIcon.vue'
 import SettingsSaveButton from './SettingsSaveButton.vue'
-import { appFetch } from '../app-url.mjs'
+import { useSessionTransport } from '../session-transport.mjs'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 const props = defineProps({
@@ -11,6 +11,7 @@ const props = defineProps({
   runtimePrompt: { type: Object, default: undefined },
 })
 const emit = defineEmits(['saved'])
+const transport = useSessionTransport()
 const editorId = 'prompt-editor-' + Math.random().toString(36).slice(2, 10)
 const content = ref('')
 const savedContent = ref('')
@@ -62,7 +63,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const response = await appFetch(endpoint, { cache: 'no-store', signal: controller.signal })
+    const response = await transport.fetch(endpoint, { cache: 'no-store', signal: controller.signal })
     const body = await response.json()
     if (current !== generation || endpoint !== props.endpoint) return
     if (!response.ok || body?.ok === false || body?.error) {
@@ -84,7 +85,7 @@ async function save(reset = false) {
   saving.value = true
   error.value = ''
   try {
-    const response = await appFetch(endpoint, {
+    const response = await transport.fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(reset ? { reset: true, revision: revision.value } : { content: content.value, revision: revision.value, ...(props.session ? { mode: mode.value } : {}) }),
