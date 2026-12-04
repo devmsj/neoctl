@@ -47,6 +47,7 @@ const files = [
   'session-live-list-browser.test.mjs',
   'sidebar-actions-browser.test.mjs',
   'split-view-browser.test.mjs',
+  'side-columns-browser.test.mjs',
   'mobile-session-drawer-browser.test.mjs',
   'home-navigation-browser.test.mjs',
   'scrollbar-theme-browser.test.mjs',

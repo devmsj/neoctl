@@ -6,6 +6,8 @@ import { COLUMNS_STORAGE_KEY, COLUMN_LIMITS, RAIL_WIDTH, SIDES, columnTrack, dra
 
 const KEY_STEP = 16
 const CLICK_SLOP = 4
+// The click a browser sends right after a drag's pointerup; a deliberate click comes later.
+const CLICK_AFTER_DRAG_MS = 80
 // Folding and opening glide; the window resizing or a drag never animates.
 const SETTLE_MS = 200
 
@@ -105,7 +107,7 @@ export function useSideColumns({ shell, mobile, hidden = () => false, onLayout =
     stop()
     if (!finished?.moved) return
     // The click the browser delivers after a drag must not also open or fold anything.
-    suppressClickUntil = performance.now() + 400
+    suppressClickUntil = performance.now() + CLICK_AFTER_DRAG_MS
     persist()
     nextTick(onLayout)
   }
@@ -114,7 +116,7 @@ export function useSideColumns({ shell, mobile, hidden = () => false, onLayout =
     stop()
     if (!cancelled?.moved) return
     Object.assign(columns[cancelled.side], cancelled.before)
-    suppressClickUntil = performance.now() + 400
+    suppressClickUntil = performance.now() + CLICK_AFTER_DRAG_MS
     nextTick(onLayout)
   }
   function escape(event) {
