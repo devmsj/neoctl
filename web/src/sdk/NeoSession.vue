@@ -24,7 +24,6 @@ const props = defineProps({
   theme: { type: String, default: 'light', validator: value => value === 'light' || value === 'dark' },
   visible: { type: Boolean, default: true },
 })
-defineEmits([])
 
 const layerId = `neo-sdk-layer-${Math.random().toString(36).slice(2, 10)}`
 
@@ -43,11 +42,21 @@ const theme = computed(() => props.theme)
 provide(SESSION_HOST, createSessionHost({ ...(props.host || {}), theme }))
 
 const view = ref(null)
+// Non-primary views have no document listeners. Delegate only events inside this mount, including
+// its teleported dialogs, just as the app does for a secondary split panel.
+function handleClick(event) {
+  if (event.target.closest?.('.neo-sdk') !== event.currentTarget) return
+  view.value?.handleDocumentImageClick(event)
+  if (!event.defaultPrevented) void view.value?.handleDocumentResourceClick(event)
+}
+function handleKey(event) {
+  if (!event.defaultPrevented && event.target.closest?.('.neo-sdk') === event.currentTarget) view.value?.handleGlobalKeydown(event)
+}
 defineExpose({ view })
 </script>
 
 <template>
-  <div class="neo-sdk" :data-theme="theme" data-desktop="false">
+  <div class="neo-sdk" :data-theme="theme" :data-desktop="String(environment?.desktop?.available() ?? false)" @click="handleClick" @keydown="handleKey">
     <div class="session-embed neo-sdk-body">
       <SessionView
         ref="view"

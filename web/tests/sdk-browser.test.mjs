@@ -19,6 +19,7 @@ test('two SDK sessions render inside a host page, under a base path, without res
     session: { sessionId: id, title: `Title ${id}` },
     lines: [
       { id: 1, kind: 'user', text: `question for ${id}` },
+      { id: 3, kind: 'tool', toolName: 'image_create', toolUseId: `image-${id}`, titleStatus: 'success', text: 'Generated one image', images: [{ imageId: `image-${id}`, src: `/api/images/${id}`, label: `Figure ${id}`, mimeType: 'image/png', available: true }] },
       { id: 2, kind: 'assistant', text: `**Answer** for \`${id}\`\n\n- one\n- two` },
     ],
   })
@@ -62,6 +63,17 @@ test('two SDK sessions render inside a host page, under a base path, without res
     // Typing in one instance stays there.
     await composer.fill('only alpha')
     assert.equal(await panes.nth(1).locator('form.composer textarea').inputValue(), '')
+    // Open a tool result in the second instance, not in the first or on the host's body.
+    const image = panes.nth(1).locator('.activity-image-card .image-preview-trigger img')
+    await image.click()
+    const preview = panes.nth(1).getByRole('dialog', { name: 'Figure beta' })
+    await preview.waitFor()
+    assert.equal(await panes.nth(0).locator('.image-preview-modal').count(), 0)
+    assert.match(await preview.locator('img').getAttribute('src'), /^\/neo\/api\/images\/beta(?:\?|$)/)
+    // The host routes the key event locally, including events in the teleported preview.
+    await preview.getByRole('button', { name: '关闭图片预览' }).press('Escape')
+    await preview.waitFor({ state: 'detached' })
+    assert.equal(await composer.inputValue(), 'only alpha')
     // Theme follows the host.
     const light = await panes.nth(0).locator('.neo-sdk').evaluate(el => getComputedStyle(el).getPropertyValue('--chrome-text').trim())
     await page.locator('.host-theme').click()
