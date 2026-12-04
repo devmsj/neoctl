@@ -29,6 +29,7 @@ import { SESSION_HOST, createSessionHost, sessionStateView } from './session-hos
 import { createSessionState } from './session-state.mjs'
 import { ADMIN_OWNER_STORAGE_KEY, actionErrorMessage, formatSessionTime, requestError } from './app-actions.mjs'
 import { provide } from 'vue'
+import { useSideColumns } from './use-side-columns.mjs'
 import { applyTheme, resolveInitialTheme } from './theme.mjs'
 import { cleanSessionTitle } from './session-title.mjs'
 import { isSessionFlag } from './session-flags.mjs'
@@ -367,6 +368,20 @@ function remeasureAppearance() {
   return Promise.all(Object.values(workspace.value?.views || {}).map(view => view.remeasure()))
 }
 const allViews = () => Object.values(workspace.value?.views || {})
+// Session list and information column: drag to resize on wide screens; too narrow folds them into a rail.
+const sideColumns = useSideColumns({
+  shell: shellElement, mobile: mobileViewport, onLayout: remeasureAppearance,
+  hidden: side => side === 'navigation' ? !controls.sessions : !rightPanelCards.value.length,
+})
+const { columns: sideColumnState, active: sideColumnsActive, shellClass: sideColumnClass, shellStyle: sideColumnStyle } = sideColumns
+// A width saved in the appearance settings takes over from a dragged one (double-click also restores it).
+const appearanceWidths = () => ['light', 'dark'].map(mode => [appearance.state.config?.[mode]?.sidebarWidth, appearance.state.config?.[mode]?.informationWidth])
+watch(() => appearance.state.loaded && JSON.stringify(appearanceWidths()), (now, before) => {
+  if (!now || !before) return
+  const [next, previous] = [JSON.parse(now), JSON.parse(before)]
+  if (next.some((pair, i) => pair[0] !== previous[i][0])) sideColumns.forget('navigation')
+  if (next.some((pair, i) => pair[1] !== previous[i][1])) sideColumns.forget('information')
+})
 
 watch([composerRunning, isDarkTheme], ([running, dark]) => {
   const fill = running ? (dark ? '#bef264' : '#a3e635') : (dark ? '#38bdf8' : '#7dd3fc')
@@ -408,6 +423,7 @@ onMounted(async () => {
   mobileQuery = matchMedia('(max-width: 820px)')
   updateMobileViewport()
   mobileQuery.addEventListener('change', updateMobileViewport)
+  sideColumns.observe()
   void appearance.load()
   await Promise.all([fetchClientInfo(), fetchCpaState(), fetchMemoryState()])
   runningStatusTimer = setInterval(refreshRunningSessions, 3000)
@@ -1020,7 +1036,7 @@ provide(SESSION_HOST, createSessionHost({
 </script>
 
 <template>
-  <div ref="shellElement" class="shell" :class="{ 'controls-no-left': !controls.sessions, 'controls-no-right': !rightPanelCards.length, 'controls-no-composer': !controls.composer, 'drawer-open': drawerOpen, 'drawer-motion': drawerMotion }" @touchstart.passive="drawerTouchStart" @touchmove.passive="drawerTouchMove" @touchend="drawerTouchEnd" @touchcancel="drawerTouchEnd">
+  <div ref="shellElement" class="shell" :class="[{ 'controls-no-left': !controls.sessions, 'controls-no-right': !rightPanelCards.length, 'controls-no-composer': !controls.composer, 'drawer-open': drawerOpen, 'drawer-motion': drawerMotion }, sideColumnClass]" :style="sideColumnStyle" @touchstart.passive="drawerTouchStart" @touchmove.passive="drawerTouchMove" @touchend="drawerTouchEnd" @touchcancel="drawerTouchEnd">
     <aside v-show="controls.sessions" class="sidebar" :inert="mobileViewport && !drawerOpen" :aria-hidden="mobileViewport && !drawerOpen ? 'true' : undefined">
       <nav v-if="adminViewing" class="sidebar-top" aria-label="全局导航">
         <button v-if="adminViewing" type="button" class="sidebar-top-action" :class="{ active: state.activePanel === 'users' }" aria-label="用户管理" data-tooltip="用户管理" @click="openUserManagement">
@@ -1046,6 +1062,10 @@ provide(SESSION_HOST, createSessionHost({
           </svg>
         </button>
       </div>
+      <template v-if="sideColumnsActive">
+        <button v-if="sideColumnState.navigation.collapsed" type="button" class="column-rail column-rail-navigation" data-column-control="navigation" aria-label="展开会话列表" data-tooltip="展开会话列表" @pointerdown="sideColumns.begin('navigation', $event)" @click="sideColumns.expand('navigation')"><ChromeIcon name="right" /></button>
+        <div v-else class="column-resize column-resize-navigation" data-column-control="navigation" role="separator" aria-orientation="vertical" aria-label="会话列表宽度" :aria-valuenow="sideColumns.valueOf('navigation')" :aria-valuemin="sideColumns.limits.navigation.min" :aria-valuemax="sideColumns.limits.navigation.max" tabindex="0" @pointerdown="sideColumns.begin('navigation', $event)" @dblclick="sideColumns.reset('navigation')" @keydown="sideColumns.keydown('navigation', $event)"></div>
+      </template>
     </aside>
 
     <div v-if="!controls.sessions && !isDesktop()" class="controls-recovery">
@@ -1094,6 +1114,10 @@ provide(SESSION_HOST, createSessionHost({
       <section class="content-grid chat-grid split-grid">
         <SplitWorkspace ref="workspace" visible :flags="sessionFlags" :splittable="!adminViewing && !mobileViewport" />
         <RightPanel :mobile-card="mobileCard" :show-tasks="controls.tasks" :show-memory="controls.memory" :show-speed="controls.speed" :tasks-title="rightPanelTitle('tasks')" :memory-title="rightPanelTitle('memory')" :speed-title="rightPanelTitle('speed')" :tasks="mainView?.rightPanelTasks || EMPTY_TASKS" :quota="rightPanelQuota" :memory="state.memory" :speed="mainView?.state.modelSpeed || []" :speed-live="mainView?.state.modelSpeedLive || []" @close-card="closeMobileCard" @open-task="task => mainView?.openRightPanelTask(task)" @rotate-quota="rotateCpaQuota" />
+        <template v-if="sideColumnsActive && rightPanelCards.length">
+          <button v-if="sideColumnState.information.collapsed" type="button" class="column-rail column-rail-information" data-column-control="information" aria-label="展开信息栏" data-tooltip="展开信息栏" @pointerdown="sideColumns.begin('information', $event)" @click="sideColumns.expand('information')"><ChromeIcon name="left" /></button>
+          <div v-else class="column-resize column-resize-information" data-column-control="information" role="separator" aria-orientation="vertical" aria-label="信息栏宽度" :aria-valuenow="sideColumns.valueOf('information')" :aria-valuemin="sideColumns.limits.information.min" :aria-valuemax="sideColumns.limits.information.max" tabindex="0" @pointerdown="sideColumns.begin('information', $event)" @dblclick="sideColumns.reset('information')" @keydown="sideColumns.keydown('information', $event)"></div>
+        </template>
       </section>
 
     </main>
