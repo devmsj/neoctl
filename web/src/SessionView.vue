@@ -464,9 +464,12 @@ function placeAgentMenu() {
   const button = agentSwitchButton.value
   if (!button?.isConnected) return closeAgentMenu()
   const rect = button.getBoundingClientRect()
+  // A split panel's layer is contained (layout + paint): fixed children are placed and clipped by it, not the window.
+  const layer = props.teleportTo === 'body' ? null : document.querySelector(props.teleportTo)
+  const frame = layer ? layer.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
   const width = agentSwitchMenu.value?.offsetWidth || 220, height = agentSwitchMenu.value?.offsetHeight || 0
-  const x = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
-  const y = Math.max(8, Math.min(window.innerHeight - rect.top + 6, window.innerHeight - height - 8))
+  const x = Math.max(8, Math.min(rect.left - frame.left, frame.width - width - 8))
+  const y = Math.max(8, Math.min(frame.top + frame.height - rect.top + 6, frame.height - height - 8))
   if (x !== agentView.menuX) agentView.menuX = x
   if (y !== agentView.menuY) agentView.menuY = y
   agentMenuFrame = requestAnimationFrame(placeAgentMenu)

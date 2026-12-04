@@ -324,5 +324,19 @@ test('a subagent opens beside the main agent in a split panel, live and read-onl
   assert.equal(await page.locator('.split-panel').count(), 2)
   assert.equal(await page.locator('.split-panel.is-focused').count(), 1)
   assert.equal(await side.evaluate(el => el.classList.contains('is-focused')), true)
+  // The side panel's own switch: its menu lives in the panel's contained layer and must open inside it.
+  await side.locator('.agent-switch-button').click()
+  const sideMenu = side.locator('.agent-switch-menu')
+  await sideMenu.waitFor()
+  const [menuBox, panelBox, buttonBox] = await Promise.all([sideMenu.boundingBox(), side.boundingBox(), side.locator('.agent-switch-button').boundingBox()])
+  assert.ok(menuBox.x >= panelBox.x && menuBox.x + menuBox.width <= panelBox.x + panelBox.width + 1, 'menu inside the panel horizontally')
+  assert.ok(menuBox.y >= panelBox.y && menuBox.y + menuBox.height <= buttonBox.y + 1, 'menu above its button, inside the panel')
+  // On top of the panel's transcript, not under it.
+  const center = { x: menuBox.x + menuBox.width / 2, y: menuBox.y + menuBox.height / 2 }
+  await sleep(300)
+  assert.equal(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.agent-switch-menu'), center), true, 'menu is the topmost layer')
+  if (shots) await page.screenshot({ path: join(shots, 'agent-split-menu.png') })
+  await page.keyboard.press('Escape')
+  await sideMenu.waitFor({ state: 'detached' })
   if (shots) await page.screenshot({ path: join(shots, 'agent-split.png') })
 })
