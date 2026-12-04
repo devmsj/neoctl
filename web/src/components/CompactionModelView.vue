@@ -2,6 +2,7 @@
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import ChromeIcon from './ChromeIcon.vue'
 import { normalizeBlockMarkdown, splitContinuationState } from '../incremental-markdown.mjs'
+import { checkpointPages } from '../checkpoint-pages.mjs'
 
 /**
  * What the model sees after one compaction, in the order it receives it: preserved user messages, then the
@@ -33,11 +34,18 @@ const checkpointText = computed(() => view.detail?.checkpoint?.text || props.com
 const checkpointRaw = ref(false)
 // The organized view shows the summary inside the model-facing wrapper as Markdown; the raw view is the
 // exact text. Parsed only while shown, and memoized: unrelated updates of the dialog never re-parse.
+const pages = computed(() => checkpointPages(splitContinuationState(checkpointText.value).body))
+const pageIndex = ref(0)
+const page = computed(() => pages.value[pageIndex.value])
 const checkpointHtml = computed(() => {
-  if (checkpointRaw.value || !props.renderMarkdown || !checkpointText.value.trim()) return ''
-  const { body } = splitContinuationState(checkpointText.value)
-  return body.trim() ? props.renderMarkdown(normalizeBlockMarkdown(body)) : ''
+  if (checkpointRaw.value || !props.renderMarkdown || !page.value || page.value.literal) return ''
+  return props.renderMarkdown(normalizeBlockMarkdown(page.value.text))
 })
+watch(checkpointText, () => { pageIndex.value = 0 }, { flush: 'sync' })
+function changePage(by) {
+  pageIndex.value = Math.max(0, Math.min(pages.value.length - 1, pageIndex.value + by))
+  nextTick(() => { const box = root.value?.querySelector('.compaction-checkpoint'); if (box) box.scrollTop = 0 })
+}
 
 watch(offset, () => { void loadLatest() }, { immediate: true })
 
@@ -211,7 +219,7 @@ function preview(image) {
           </span>
         </header>
         <div v-if="checkpointHtml" class="compaction-checkpoint compaction-markdown markdown" tabindex="0" role="region" aria-label="续接检查点" v-html="checkpointHtml"></div>
-        <pre v-else class="compaction-checkpoint" tabindex="0" aria-label="续接检查点">{{ checkpointText || '无' }}</pre>
+        <pre v-else class="compaction-checkpoint" tabindex="0" aria-label="续接检查点">{{ checkpointRaw || !renderMarkdown ? (checkpointText || '无') : (page?.text || '无') }}</pre>
       </li>
     </ol>
 
@@ -226,8 +234,13 @@ function preview(image) {
         </span>
       </header>
       <div v-if="checkpointHtml" class="compaction-checkpoint compaction-markdown markdown" tabindex="0" role="region" aria-label="续接检查点" v-html="checkpointHtml"></div>
-      <pre v-else class="compaction-checkpoint" tabindex="0">{{ checkpointText || '无' }}</pre>
+      <pre v-else class="compaction-checkpoint" tabindex="0">{{ checkpointRaw || !renderMarkdown ? (checkpointText || '无') : (page?.text || '无') }}</pre>
     </section>
+    <nav v-if="renderMarkdown && !checkpointRaw && pages.length > 1 && !view.loading && !view.error" class="checkpoint-pages" aria-label="检查点分页">
+      <button type="button" aria-label="上一页" :disabled="pageIndex === 0" @click="changePage(-1)"><ChromeIcon name="left" /></button>
+      <span aria-live="polite">{{ pageIndex + 1 }} / {{ pages.length }}</span>
+      <button type="button" aria-label="下一页" :disabled="pageIndex === pages.length - 1" @click="changePage(1)"><ChromeIcon name="right" /></button>
+    </nav>
   </div>
 </template>
 

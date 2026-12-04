@@ -255,7 +255,7 @@ async function loadEarlierHistory() {
     }
     void transcriptHistory.prefetch().then(() => {
       const el = transcript.value
-      if (el && el.scrollHeight <= el.clientHeight + 1 && historyStatus.value.hasMore && !historyStatus.value.error) void loadEarlierHistory()
+      if (historyStatus.value.hasMore && !historyStatus.value.error && el && el.scrollHeight <= el.clientHeight + 1) void loadEarlierHistory()
     })
   } finally { historyInserting = false }
 }
@@ -1199,10 +1199,11 @@ function applySync(payload) {
   const snapshotLines = transcriptHistory.sync(incomingSessionId, payload.history, payload.lines || [])
   runtimeLines.replace(incomingSessionId === previousSessionId && !viewChanged ? reconcileActivitySnapshot(snapshotLines, state.lines) : snapshotLines)
   if (viewChanged) finishAgentViewSwitch()
-  void transcriptHistory.prefetch().then(async () => {
+  // A status-only SSE update must not force transcript layout just to discover there is no older page.
+  if (historyStatus.value.hasMore) void transcriptHistory.prefetch().then(async () => {
     await nextTick()
     const el = transcript.value
-    if (el && el.scrollHeight <= el.clientHeight + 1 && historyStatus.value.hasMore && !historyStatus.value.error) void loadEarlierHistory()
+    if (historyStatus.value.hasMore && !historyStatus.value.error && el && el.scrollHeight <= el.clientHeight + 1) void loadEarlierHistory()
   })
   if (state.toolDetailLineId !== undefined && !state.lines.some((line) => String(line.id) === String(state.toolDetailLineId))) closeToolDetail()
   if (state.compactionDetailLineId !== undefined && !state.lines.some((line) => String(line.id) === String(state.compactionDetailLineId))) closeCompactionDetail()

@@ -14,7 +14,7 @@ const WRAPPER_TAG = /^[ \t]*<\/?[A-Za-z][\w-]*>[ \t]*$/
  * of the latest boundary between top-level blocks that is safe to split at: never
  * inside a fence or display formula, never between items of one (loose) list.
  */
-export function createBlockScanner() {
+export function createBlockScanner(onBoundary) {
   let offset = 0, boundary = 0, fence = null, math = false, blank = false, inList = false
   return {
     get boundary() { return boundary },
@@ -37,7 +37,10 @@ export function createBlockScanner() {
         const wrapper = WRAPPER_TAG.test(line)
         if (!indented && start > 0) {
           const listItem = LIST_ITEM.test(line)
-          if (HEADING.test(line) || wrapper || (blank && !(listItem && inList))) boundary = start
+          if (HEADING.test(line) || wrapper || (blank && !(listItem && inList))) {
+            boundary = start
+            onBoundary?.(start)
+          }
         }
         if (!indented) {
           if (LIST_ITEM.test(line)) inList = true
@@ -82,10 +85,24 @@ export function splitContinuationState(text) {
  * { reset, append, tail } — `append` is html for newly completed blocks (append once),
  * `tail` replaces the trailing block. Non-append edits start over.
  */
-export function createIncrementalMarkdown(render) {
-  let source = '', committed = 0, scanner = createBlockScanner()
+export function createIncrementalMarkdown(render, { liveWindow = false } = {}) {
+  // Only the inert live preview may discard offscreen text. A restored snapshot or coalesced
+  // update can contain a whole long summary: do not parse all its invisible blocks first.
+  const recent = []
+  const scan = () => createBlockScanner(liveWindow ? at => {
+    recent.push(at)
+    if (recent.length > 13) recent.shift()
+  } : undefined)
+  let source = '', committed = 0, scanner = scan()
   const metrics = { updates: 0, resets: 0, parsedChars: 0, stableChars: 0 }
   const parse = text => {
+    // An unclosed fence or one very long list/line has no safe Markdown split. Show its last
+    // few lines as literal text in the live window; the checkpoint retains the original in full.
+    if (liveWindow && text.length > 4096) {
+      const end = text.slice(-1536)
+      metrics.parsedChars += end.length
+      return '<pre>' + end.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</pre>'
+    }
     metrics.parsedChars += text.length
     return text.trim() ? render(normalizeBlockMarkdown(text)) : ''
   }
@@ -98,13 +115,14 @@ export function createIncrementalMarkdown(render) {
       let reset = false
       if (!text.startsWith(source)) {
         reset = true; metrics.resets++
-        committed = 0; scanner = createBlockScanner()
+        committed = 0; recent.length = 0; scanner = scan()
       }
       source = text
       const boundary = scanner.scan(text)
       let append = ''
       if (boundary > committed) {
-        append = parse(text.slice(committed, boundary))
+        const from = liveWindow && recent.length === 13 ? Math.max(committed, recent[0]) : committed
+        append = parse(text.slice(from, boundary))
         metrics.stableChars += boundary - committed
         committed = boundary
       }

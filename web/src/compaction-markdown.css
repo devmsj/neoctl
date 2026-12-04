@@ -64,6 +64,15 @@
 :root[data-theme] .tool-observation .compaction-markdown.markdown :is(h1, h2, h3, h4, h5, h6, strong) { color: inherit; }
 :root[data-theme] .tool-observation .compaction-markdown.markdown pre { font-size: calc(11px * var(--appearance-ui-scale, 1)); }
 
+/* Bottom-follow a short live viewport in CSS: no scrollHeight/scrollTop read-write loop per append. */
+.compaction-observation .tool-observation-viewport.is-bottom-anchored { display: flex; flex-direction: column-reverse; overflow-anchor: none; }
+.compaction-observation .is-bottom-anchored > .observation-swap { flex: 0 0 auto; min-width: 0; }
+:root[data-theme] .checkpoint-pages { display: flex; align-items: center; gap: 8px; padding-top: 7px; color: var(--chrome-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+:root[data-theme] .checkpoint-pages button { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: none; color: inherit; background: transparent; }
+:root[data-theme] .checkpoint-pages button:hover:not(:disabled) { color: var(--chrome-accent); background: var(--chrome-hover); }
+:root[data-theme] .checkpoint-pages button:disabled { opacity: .35; }
+:root[data-theme] .checkpoint-pages .chrome-icon { width: 14px; height: 14px; }
+
 /* Dialog: the checkpoint reads as a document panel with its own scroll, like the raw view. */
 :root[data-theme] .runtime-context-detail-content .compaction-checkpoint.compaction-markdown {
   max-height: 420px; overflow: auto; padding: 14px 16px;

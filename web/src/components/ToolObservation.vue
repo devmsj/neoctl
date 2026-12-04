@@ -20,18 +20,21 @@ let sizeObserver, lastReportedHeight = -1
 // Report Vue content height before paint, avoiding a second frame of
 // virtual row measurement when an observation grows or shrinks.
 function reportHeight(){const height=Math.ceil(root.value?.getBoundingClientRect().height||0);if(height!==lastReportedHeight){lastReportedHeight=height;emit('height',height)}}
-onUpdated(reportHeight)
+onUpdated(() => { if (!bottomAnchored.value) reportHeight() })
 onMounted(()=>{sizeObserver=new ResizeObserver(reportHeight);if(root.value)sizeObserver.observe(root.value);reportHeight()})
 onBeforeUnmount(()=>sizeObserver?.disconnect())
 const content=computed(()=>activityContent(props.line)),phase=computed(()=>activityPhase(props.line)),viewport=ref(null)
 // Only the automatic preview follows output and hides when idle. An observation the user expanded is theirs:
 // it opens at its start, never scrolls by itself and stays open until they collapse it.
 const automatic=computed(()=>props.variant==='main')
-function followOutput(){if(viewport.value&&automatic.value&&!props.paused)viewport.value.scrollTop=viewport.value.scrollHeight;idle.changed();nextTick(idle.check)}
+// Reversed flex pins the bottom of this inert window natively (no synchronous scrollHeight
+// after a Markdown append). Expanded, user-scrollable observations keep their normal order.
+const bottomAnchored=computed(()=>automatic.value && content.value.mode==='markdown')
+function followOutput(){if(viewport.value&&automatic.value&&!props.paused&&!bottomAnchored.value)viewport.value.scrollTop=viewport.value.scrollHeight;idle.changed();nextTick(idle.check)}
 let frame=0,scrollGeneration=0
 function cancel(){scrollGeneration++;cancelAnimationFrame(frame);frame=0}
 const idle=createObservationIdle({
- atBottom:()=>{if(!automatic.value)return false;const el=viewport.value;return !!el && !props.paused && el.scrollHeight-el.clientHeight-el.scrollTop<=2},
+ atBottom:()=>{if(!automatic.value)return false;const el=viewport.value;return !!el && !props.paused && (bottomAnchored.value || el.scrollHeight-el.clientHeight-el.scrollTop<=2)},
  onHidden:value=>{idleHidden.value=value;nextTick(reportHeight)},
 })
 let contentObserver
@@ -57,17 +60,17 @@ watch(()=>[props.line?.id,contentKey.value,imagesKey.value,props.paused],async(v
  const c=content.value,fresh=!old||old[0]!==values[0]
  const glide=c.file||c.search?!c.pending&&!c.draft:c.terminal?fresh&&!c.live:false
  if(glide&&!matchMedia('(prefers-reduced-motion: reduce)').matches){const start=performance.now(),distance=Math.max(0,el.scrollHeight-el.clientHeight),duration=Math.min(3000,Math.max(1200,distance*1.6));el.scrollTop=0;const scroll=now=>{const t=Math.min(1,(now-start)/duration);el.scrollTop=(el.scrollHeight-el.clientHeight)*(t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2);if(t<1)frame=requestAnimationFrame(scroll);else idle.check()};frame=requestAnimationFrame(scroll)}
- else if(content.value.mode!=='plan')el.scrollTop=el.scrollHeight
+ else if(content.value.mode!=='plan'&&!bottomAnchored.value)el.scrollTop=el.scrollHeight
  idle.check()
 },{immediate:true})
 onBeforeUnmount(cancel)
 const transport = useSessionTransport()
 </script>
 <template><Transition name="observation-idle" @after-leave="reportHeight" @after-enter="reportHeight"><section ref="root" class="tool-observation" :class="[ 'is-'+variant, {'is-rich':content.mode==='plan'||content.search||images.length||comm,'is-comm':comm,'is-paused':paused,'is-idle':idleHidden}]" :inert="variant==='main'" :data-phase="phase" :aria-label="content.draft?'生成草稿':'活动内容'">
-<div ref="viewport" class="tool-observation-viewport" :class="{'has-file':content.file||content.search,'has-terminal':content.terminal}" :tabindex="variant==='pinned'?0:undefined" @scroll="idle.check" @load.capture="idle.changed" @observation-output="followOutput"><div :key="line?.id" class="observation-swap">
+<div ref="viewport" class="tool-observation-viewport" :class="{'has-file':content.file||content.search,'has-terminal':content.terminal,'is-bottom-anchored':bottomAnchored}" :tabindex="variant==='pinned'?0:undefined" @scroll="idle.check" @load.capture="idle.changed" @observation-output="followOutput"><div :key="line?.id" class="observation-swap">
 <AgentCommCard v-if="comm" :comm="comm" :live="line.live===true" :render="commRender" :open-agent="commOpen" :clamp="false" :has-detail="Boolean(line.toolUseId)" @detail="emit('details',line)"/>
 <div v-else-if="content.mode==='thinking' && renderText" class="observation-thinking" v-html="renderText(line)"></div>
-<CompactionMarkdown v-else-if="content.mode==='markdown' && renderMarkdown" :text="content.text" :render="renderMarkdown"/>
+<CompactionMarkdown v-else-if="content.mode==='markdown' && renderMarkdown" :text="content.text" :render="renderMarkdown" :live-window="automatic"/>
 <ActivityPlan v-else-if="content.mode==='plan'" :items="content.items"/>
 <FileObservation v-else-if="content.file" :view="content" :input="line?.activity?.input"/>
 <div v-else-if="content.mode==='entries'" class="observation-list"><div v-for="(entry,i) in content.entries" :key="i"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path v-if="entry.type==='directory'" d="M3 7V4h7l3 3h8v13H3z"/><path v-else d="M6 3h8l4 4v14H6zM14 3v5h4"/></svg><span>{{entry.name||entry.path}}</span></div></div>

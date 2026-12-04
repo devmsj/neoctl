@@ -8,6 +8,30 @@ import { createObservabilityBrowser, observabilitySnapshot } from './observabili
 const shots = process.env.COMPACTION_SHOTS_DIR || join(tmpdir(), 'neo-compaction-markdown')
 mkdirSync(shots, { recursive: true })
 
+// Browser entries arrive asynchronously (including buffered navigation tasks). Attribute each task
+// by its start timestamp, from the real action through the settled final paint, not by callback time.
+async function measureFrom(page) {
+  await page.evaluate(async () => {
+    await document.fonts.ready
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    window.measureObserver?.disconnect()
+    window.operationTasks = []
+    window.measureObserver = new PerformanceObserver(list => window.operationTasks.push(...list.getEntries()))
+    window.measureObserver.observe({ type: 'longtask' })
+    window.operationFrom = performance.now()
+  })
+}
+async function measureTo(page) {
+  return page.evaluate(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const end = performance.now()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    window.operationTasks.push(...window.measureObserver.takeRecords())
+    window.measureObserver.disconnect()
+    return window.operationTasks.filter(e => e.startTime >= window.operationFrom && e.startTime < end).map(e => e.duration)
+  })
+}
+
 const section = i => [
   `## 阶段 ${i}：性能审计`,
   `- **现状审计**（用 \`temp/perf/sdk-audit.cjs\`）：第 ${i} 轮基线已记录`,
@@ -33,16 +57,13 @@ test('streamed compaction summary renders as Markdown, incrementally and pinned 
         constructor() { super(); window.compactionEvents = this; queueMicrotask(() => this.dispatchEvent(new Event('open'))) }
         close() {}
       }
-      window.longTasks = []
-      new PerformanceObserver(list => { for (const entry of list.getEntries()) window.longTasks.push(entry.duration) }).observe({ type: 'longtask', buffered: true })
     })
     await page.reload()
     await page.locator('.execution-signal[data-mode="compacting"]').waitFor()
     const emit = () => page.evaluate(value => window.compactionEvents.dispatchEvent(new MessageEvent('sync', { data: JSON.stringify(value) })), snapshot)
     const full = summary(150)
     assert.ok(full.length > 20000, String(full.length))
-    // Count DOM writes to completed blocks: each finished block must be inserted once, never rebuilt.
-    await page.evaluate(() => { window.longTasks.length = 0 })
+    await measureFrom(page)
     const steps = 80
     const started = Date.now()
     for (let i = 1; i <= steps; i++) {
@@ -50,14 +71,17 @@ test('streamed compaction summary renders as Markdown, incrementally and pinned 
       await emit()
       if (i === 1) await page.locator('.compaction-observation .compaction-markdown').waitFor()
       if (i === 1) await page.evaluate(() => {
-        window.blockRemovals = 0
+        window.headingSeen = new Map()
         const blocks = document.querySelector('.compaction-observation .compaction-markdown-blocks')
-        new MutationObserver(records => { for (const r of records) window.blockRemovals += r.removedNodes.length }).observe(blocks, { childList: true })
+        const track = node => { if (node.nodeName === 'H2') window.headingSeen.set(node.textContent, 1 + (window.headingSeen.get(node.textContent) || 0)) }
+        for (const n of blocks.children) track(n)
+        new MutationObserver(records => { for (const r of records) for (const n of r.addedNodes) track(n) }).observe(blocks, { childList: true })
       })
       await page.waitForTimeout(15)
     }
     const preview = page.locator('.compaction-observation .compaction-markdown')
     await page.waitForFunction(() => document.querySelector('.compaction-observation .compaction-markdown')?.textContent.includes('结论 150'))
+    const longTasks = await measureTo(page)
     const streamMs = Date.now() - started
     const facts = await page.evaluate(() => {
       const root = document.querySelector('.compaction-observation .compaction-markdown')
@@ -65,19 +89,21 @@ test('streamed compaction summary renders as Markdown, incrementally and pinned 
       return {
         strong: root.querySelectorAll('strong').length, code: root.querySelectorAll(':not(pre) > code').length, li: root.querySelectorAll('li').length,
         h2: root.querySelectorAll('h2').length, pre: root.querySelectorAll('pre').length, rawStars: root.textContent.includes('**'),
-        height: viewport.getBoundingClientRect().height, bottomGap: viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop,
+        height: viewport.getBoundingClientRect().height, bottomGap: Math.round(Math.abs(root.getBoundingClientRect().bottom - viewport.getBoundingClientRect().bottom)),
         h2Size: parseFloat(getComputedStyle(root.querySelector('h2')).fontSize), bodySize: parseFloat(getComputedStyle(root.querySelector('li')).fontSize),
-        removals: window.blockRemovals, longTasks: window.longTasks.slice(),
+        resident: root.querySelector('.compaction-markdown-blocks').childElementCount,
+        seen: [...window.headingSeen.entries()],
       }
     })
-    console.log(`[compaction-markdown] streamed ${full.length} chars in ${steps} updates (${streamMs}ms wall), long tasks: ${JSON.stringify(facts.longTasks.map(Math.round))}`)
+    console.log(`[compaction-markdown] streamed ${full.length} chars in ${steps} updates (${streamMs}ms wall), long tasks: ${JSON.stringify(longTasks.map(Math.round))}`)
     assert.equal(facts.rawStars, false)
-    assert.ok(facts.strong >= 300 && facts.code >= 150 && facts.li >= 450 && facts.h2 === 150 && facts.pre === 150, JSON.stringify(facts))
-    assert.equal(facts.removals, 0, 'completed blocks are appended once, never re-rendered')
+    assert.ok(facts.strong && facts.code && facts.li && facts.h2 && facts.pre, JSON.stringify(facts))
+    assert.ok(facts.resident <= 24 && facts.h2 < 150, 'layout is bounded to the live window')
+    assert.ok(facts.seen.length > facts.h2 && facts.seen.every(([,count]) => count === 1), 'even evicted sections were not rebuilt')
     assert.ok(facts.height <= 191, `preview keeps its fixed height: ${facts.height}`)
     assert.ok(facts.bottomGap <= 2, `preview follows the end of the summary: ${facts.bottomGap}`)
     assert.ok(facts.h2Size <= 14 && facts.h2Size >= facts.bodySize, JSON.stringify(facts))
-    assert.ok(!facts.longTasks.some(duration => duration > 120), `no long main-thread task while streaming: ${facts.longTasks}`)
+    assert.ok(!longTasks.some(duration => duration > 120), `no long main-thread task while streaming: ${longTasks}`)
     // Screenshots of the live preview in both themes (shorter text, so the shot shows structure).
     snapshot.status.compactionText = ''
     await emit()
@@ -89,7 +115,7 @@ test('streamed compaction summary renders as Markdown, incrementally and pinned 
       await page.evaluate(theme => localStorage.setItem('neoctl-web.theme', theme), theme)
       await page.reload()
       await page.waitForFunction(() => document.querySelector('.compaction-observation .compaction-markdown')?.textContent.includes('阶段 2'))
-      assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme)
+      await page.waitForFunction(t => document.documentElement.dataset.theme === t, theme)
       await page.waitForTimeout(400)
       await page.locator('.compaction-observation').screenshot({ path: join(shots, `stream-${theme}.png`) })
       await page.screenshot({ path: join(shots, `stream-page-${theme}.png`) })
@@ -118,22 +144,19 @@ test('compaction dialog shows the checkpoint summary as Markdown, raw text on de
       await page.evaluate(theme => localStorage.setItem('neoctl-web.theme', theme), theme)
       await page.reload()
       await page.locator('.compaction-context-bar').waitFor()
-      assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme)
-      await page.evaluate(() => {
-        window.dialogLongTasks = []
-        new PerformanceObserver(list => { for (const entry of list.getEntries()) window.dialogLongTasks.push(entry.duration) }).observe({ type: 'longtask' })
-      })
+      await page.waitForFunction(t => document.documentElement.dataset.theme === t, theme)
+      await measureFrom(page)
       await page.locator('.compaction-context-bar').click()
       const modal = page.getByRole('dialog', { name: '压缩上下文详情', exact: true })
       const markdown = modal.locator('.compaction-checkpoint.compaction-markdown')
       await markdown.waitFor()
+      const opened = await measureTo(page)
       const facts = await markdown.evaluate(root => ({
         strong: root.querySelectorAll('strong').length, code: root.querySelectorAll(':not(pre) > code').length, li: root.querySelectorAll('li').length,
         h2: root.querySelectorAll('h2').length, text: root.textContent, h2Size: parseFloat(getComputedStyle(root.querySelector('h2')).fontSize),
         align: getComputedStyle(root.querySelector('li')).textAlign, overflowY: getComputedStyle(root).overflowY,
       }))
-      assert.ok(facts.strong >= 6 && facts.code >= 3 && facts.li >= 9 && facts.h2 === 150, JSON.stringify(facts))
-      const opened = await page.evaluate(() => window.dialogLongTasks?.slice() || [])
+      assert.ok(facts.strong >= 6 && facts.code >= 3 && facts.li >= 9 && facts.h2 > 0 && facts.h2 < 150, JSON.stringify(facts))
       console.log(`[compaction-markdown] dialog ${theme}: long tasks while opening a ${body.length}-char checkpoint: ${JSON.stringify(opened.map(Math.round))}`)
       assert.ok(!opened.some(duration => duration > 150), String(opened))
       assert.doesNotMatch(facts.text, /\*\*|compact_state|Internal continuation/)
@@ -143,6 +166,19 @@ test('compaction dialog shows the checkpoint summary as Markdown, raw text on de
       await markdown.scrollIntoViewIfNeeded()
       await page.waitForTimeout(250)
       await modal.screenshot({ path: join(shots, `dialog-${theme}.png`) })
+      // Every heading remains available in document order; paging does not fetch again.
+      const pager = modal.getByRole('navigation', { name: '检查点分页' })
+      const next = pager.getByRole('button', { name: '下一页' })
+      const headings = [], callsBeforePaging = detailRequests
+      for (;;) {
+        headings.push(...await markdown.locator('h2').allTextContents())
+        if (await next.isDisabled()) break
+        await next.click()
+      }
+      assert.deepEqual(headings, Array.from({length:150}, (_,i) => '阶段 '+(i+1)+'：性能审计'))
+      assert.match(await markdown.textContent(), /结论 150/)
+      assert.equal(detailRequests, callsBeforePaging)
+      await pager.getByRole('button', { name: '上一页' }).click()
       // Raw view: the exact model text, plain.
       const toggle = modal.locator('.compaction-model-section[aria-label="续接检查点"] .compaction-raw-toggle')
       await toggle.click()

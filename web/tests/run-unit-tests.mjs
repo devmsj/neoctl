@@ -45,6 +45,7 @@ const files = [
   'local-resources.test.mjs',
   'markdown-render.test.mjs',
   'incremental-markdown.test.mjs',
+  'checkpoint-pages.test.mjs',
   'session-transport.test.mjs',
   'session-environment.test.mjs',
   'postcss-neo-scope.test.mjs',
