@@ -53,6 +53,7 @@ export class ParentWakeController {
   private readonly sessions = new Map<string, SessionWakeState>();
   private timer: NodeJS.Timeout | undefined;
   private disposed = false;
+  private foregroundKey: string | undefined;
   readonly limit: number;
   private readonly debounceMs: number;
 
@@ -88,9 +89,12 @@ export class ParentWakeController {
     this.state().suppressed = true;
   }
 
-  /** A session became foreground: what is pending now reaches its next request instead of waking it. */
+  /** A session became foreground: what is pending now reaches its next request instead of waking it.
+   * check() does this itself on the first look at a session; hosts may call it eagerly at a switch. */
   markCurrentSeen(): void {
     const key = this.host.sessionKey();
+    if (key === undefined) return;
+    this.foregroundKey = key;
     const state = this.state(key);
     for (const candidate of this.host.candidates(key)) state.seen.add(candidate);
   }
@@ -102,6 +106,12 @@ export class ParentWakeController {
     if (key === undefined) return false;
     const state = this.state(key);
     const candidates = this.host.candidates(key);
+    if (key !== this.foregroundKey) {
+      // First look at this session (startup or a session switch): pending work waits for its next request.
+      this.foregroundKey = key;
+      for (const candidate of candidates) state.seen.add(candidate);
+      return false;
+    }
     // Delivered candidates never come back (keys carry the run generation): forget them.
     for (const seen of [...state.seen]) if (!candidates.includes(seen)) state.seen.delete(seen);
     const fresh = candidates.filter((candidate) => !state.seen.has(candidate));
