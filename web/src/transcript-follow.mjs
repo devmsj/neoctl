@@ -182,8 +182,15 @@ export function createTranscriptFollow({
     }
     schedule()
   }
+  /** While following, land on the bottom now (the viewport itself is resizing, not the content). */
+  function snap() {
+    if (disposed || !following || !getElement()) return
+    cancel()
+    instant = true
+    tick(now())
+  }
   return {
-    schedule, pause, reset, attach,
+    schedule, pause, reset, attach, snap,
     get following() { return following },
     get interacting() { return held || now() < quietUntil },
     dispose() { disposed = true; pause(); detach() },
