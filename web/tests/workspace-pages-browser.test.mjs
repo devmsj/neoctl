@@ -24,7 +24,7 @@ test('scope manager keeps absolute paths, icon actions and minimal session/promp
   const {page}=fixture;await page.locator('.composer').waitFor();
   for(const theme of ['dark','light'])for(const width of [1440,390,320]){
    await page.setViewportSize({width,height:950});await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
-   await page.getByRole('button',{name:'工作区范围',exact:true}).click();let modal=page.getByRole('dialog',{name:'工作区范围',exact:true});
+   await page.locator('form.composer textarea').focus();await page.getByRole('button',{name:'工作区范围',exact:true}).click();let modal=page.getByRole('dialog',{name:'工作区范围',exact:true});
    await modal.locator('.workspace-scope-path').first().waitFor();
    assert.deepEqual(await modal.locator('.workspace-scope-path > span').allTextContents(),paths);
    assert.ok(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
@@ -49,7 +49,7 @@ test('scope manager keeps absolute paths, icon actions and minimal session/promp
     await page.locator('.quick-session[aria-current="true"]').click();
    }
   }
-  await page.getByRole('button',{name:'工作区范围',exact:true}).click();let modal=page.getByRole('dialog',{name:'工作区范围',exact:true});await modal.locator('.workspace-scope-path').first().waitFor();
+  await page.locator('form.composer textarea').focus();await page.getByRole('button',{name:'工作区范围',exact:true}).click();let modal=page.getByRole('dialog',{name:'工作区范围',exact:true});await modal.locator('.workspace-scope-path').first().waitFor();
   await modal.getByRole('button',{name:'移除 '+cwd,exact:true}).click();await page.waitForTimeout(100);assert.deepEqual(await modal.locator('.workspace-scope-path > span').allTextContents(),['D:\\projects\\neoctl']);
   await modal.getByRole('button',{name:'添加路径',exact:true}).click();const picker=page.getByRole('dialog',{name:'选择工作目录',exact:true});await picker.locator('.cwd-tree-row').first().waitFor();await picker.getByRole('button',{name:'new-project',exact:true}).click();await picker.getByRole('button',{name:'选择',exact:true}).click();await modal.waitFor();assert.deepEqual(await modal.locator('.workspace-scope-path > span').allTextContents(),['D:\\projects\\neoctl','D:\\projects\\new-project']);
   assert.deepEqual(fixture.errors,[]);assert.ok(!fixture.requests.some(r=>/cwd\/(change|delete)/.test(r.url)));
