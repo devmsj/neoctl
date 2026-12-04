@@ -59,6 +59,8 @@ test('background and fonts persist through service recreation; malformed input s
   assert.equal(saved.config[mode].textSize, 21)
   assert.ok(saved.config[mode].backgroundAsset.endsWith('.png'))
   await editor.getByRole('button',{name:'返回外观',exact:true}).click();await editor.getByRole('button', { name: '返回全局配置', exact: true }).click()
+  // Settings is a dialog over the chat: close it before using the list underneath.
+  await p.locator('.page-modal-close').click(); await p.locator('.page-modal').waitFor({ state: 'detached' })
   await p.getByRole('button', { name: '新建会话', exact: true }).first().click()
   // Fixture retains its sample transcript after a reload; no model calls needed.
   route = makeRoute()

@@ -47,6 +47,8 @@ test("incremental list summaries equal a full rescan across appends, partial tai
   store.reset(); store.recordTitle("after reset");
   assert.deepEqual(await incremental(), await fresh(file));
   // A replaced transcript (new identity) is rescanned, never continued from the old prefix.
+  // Appends fsync in the background through their own handle; Windows refuses to replace an open file.
+  await store.flushDurable(); await other.flushDurable();
   const text = await fs.readFile(file, "utf8");
   await fs.writeFile(`${file}.new`, text.replace("after reset", "replaced!!!")); await fs.rename(`${file}.new`, file);
   assert.equal((await incremental()).title, "replaced!!!");
