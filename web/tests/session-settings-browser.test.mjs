@@ -288,6 +288,7 @@ test('queued fast toggles and modal responses keep their originating session acr
   })
   try {
     const { page } = fixture
+    await page.locator('form.composer textarea').focus()
     await page.locator('.fast-mode-button:visible').click()
     await page.locator('.fast-mode-button:visible').click()
     await page.waitForFunction(() => document.querySelector('.fast-mode-button.syncing'))
@@ -308,6 +309,7 @@ test('queued fast toggles and modal responses keep their originating session acr
     await page.waitForTimeout(350)
     assert.equal(writes.filter(({ url }) => url.pathname === '/api/fast-mode').length, 2)
     for (const { url } of writes) assert.equal(url.searchParams.get('sessionId'), 'session-a')
+    await page.locator('form.composer textarea').focus()
     assert.equal(await page.locator('.fast-mode-button:visible').getAttribute('aria-pressed'), 'false')
     assert.match(await page.locator('.model-trigger:visible').textContent(), /private-model/)
     assert.equal(await page.locator('.toast').textContent(), postNavigationToast)
@@ -348,6 +350,7 @@ test('compaction stays outside folded process groups and uses explicit live sema
     await bar.click()
     await page.getByRole('dialog', { name: '压缩上下文详情' }).waitFor()
     await page.keyboard.press('Escape')
+    await page.locator('form.composer textarea').focus()
     await page.locator('.compact-button:visible').click()
     await page.locator('.compact-button.is-compacting .loading-ring').waitFor()
     assert.equal(posted, true)
