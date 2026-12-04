@@ -15,6 +15,26 @@ neow
 
 `neow` 自动打开浏览器，默认地址为 `http://127.0.0.1:5173`，端口占用时自动顺延。在页面中填写模型 API 地址、密钥和模型名称即可开始对话。
 
+## 在自己的 Vue 项目里嵌入会话
+
+从 `neoctl-web@0.1.67` 起，主站与 SDK 使用同一份会话实现。在 Vue 3.5.13+（3.x）项目里安装 `npm install neoctl-web@0.1.67`，然后挂载面板：
+
+```vue
+<script setup>
+import { NeoSession } from 'neoctl-web/sdk'
+import 'neoctl-web/sdk/style.css'
+defineProps({ sessionId: String })
+</script>
+
+<template>
+  <section style="height: 70vh">
+    <NeoSession v-if="sessionId" :key="sessionId" :session-id="sessionId" base-url="/neo" />
+  </section>
+</template>
+```
+
+`sessionId` 是后端分配的真实会话 ID。`/neo` 是同源路径前缀：网关移除这个前缀后，将 `/api/...` 和 `/events` 转发给有相应访问权限的 Neo Web 服务。SSE 不能缓冲。面板不会启动 Agent 或后端；也不应将模型凭据交给前端。切换绑定时更换 `key`；用 `observe` 传入子代理任务 ID 可只读观察。若要渲染数学公式，另引入 `katex/dist/katex.min.css`。Vite 开发时可将 `neoctl-web` 与 `neoctl-web/sdk` 加入 `optimizeDeps.exclude`，让高亮 worker 保持相对路径。
+
 ## 源码开发
 
 在仓库根目录执行：

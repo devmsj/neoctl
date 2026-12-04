@@ -1,16 +1,10 @@
-# Neo Desktop 0.1.47
+# Neo Desktop 0.1.48
 
-Includes Web 0.1.66 and Core 0.2.85. Desktop 0.1.44 to 0.1.46 were not published (their release checks stopped on test-environment issues); this release carries their changes.
+本版配套 Neo Web **0.1.67**、Core **0.2.86**。
 
-- Split view in the chat area: open sessions side by side, drag them between panels, resize, maximize and close; closing a panel keeps its unsent drafts.
-- Files dropped anywhere on a session panel go to that panel's session; in a split, each panel takes its own drops, marked with a light wash.
-- Two panels stay side by side down to 240 px each, so a window around 1000 px wide no longer stacks them as tabs. Dragging the divider can narrow a panel to 150 px; its controls compact to fit.
-- A subagent can open in its own split panel from the agent menu: it shows live and read-only, named after the agent. The agent menu and its icon match the rest of the interface again.
-- Session flags, a phone session drawer, settings and the session manager as a centred dialog, and a calmer session list.
-- The desktop window can be resized down to 360 px wide (was 520 px); narrow windows use the phone layout.
-- Plugin players and other embedded frames no longer show the desktop window controls, app menu or title-bar inset.
-- The title-bar light/dark entry shows the current mode ("当前：日间 / 夜间 / 跟随系统") with its icon; a click still moves to the next.
+- **会话面板可嵌入其他 Vue 项目**。从 `neoctl-web/sdk` 导入 `NeoSession`，从 `neoctl-web/sdk/style.css` 导入面板样式。正式主站和 SDK 共用会话渲染、流式工具活动、历史分页与输入逻辑。可在同页挂载多个面板，每个面板独立连接自己的会话。
+- **会话和草稿**。侧栏可按旗帜筛选，先筛选再分页。会话管理支持按页或按时间批量删除；会话标题不再露出模型控制标记。未发送的新会话切走后，点「新会话草稿」或 `+` 可找回文字和附件。
+- **面板与编辑器**。左右栏可拖动调宽或收成窄栏。分屏中的子代理菜单会在所属面板内打开。空闲输入框自动收矮，保留模型、上下文用量环和输入/输出计数；会话管理日历和外观取色器使用应用自己的样式。
+- **长会话和子代理**。压缩中的摘要增量渲染 Markdown，详情保留整理与原文两种视图。子代理需要父代理处理时可以唤醒空闲父代理；子代理默认不设墙钟超时，仍可显式配置上限。
 
-The window minimum width, native file-drop routing and title-bar fixes are part of the desktop application. Updating Web / Core alone does not update them; install this desktop release to receive them.
-
-Windows x64 installer, SHA-256 checksum, source commit, and payload/version manifests are attached to this release.
+附件包含 Windows x64 安装程序、SHA-256 校验文件、源码提交号和版本清单。
