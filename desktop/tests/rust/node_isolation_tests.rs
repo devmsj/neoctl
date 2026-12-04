@@ -137,12 +137,26 @@ impl Drop for Fixture {
     }
 }
 
+/// Windows can keep a handle in a directory for a moment after the node/npm children that used it exit
+/// (or while a scanner reads the files they wrote); a CI runner then refuses the rename. Retry briefly.
+fn rename_settled(from: &std::path::Path, to: &std::path::Path) {
+    for attempt in 0.. {
+        match fs::rename(from, to) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied && attempt < 40 => {
+                std::thread::sleep(std::time::Duration::from_millis(250))
+            }
+            Err(error) => panic!("rename {} -> {}: {error}", from.display(), to.display()),
+        }
+    }
+}
+
 #[test]
 fn polluted_children_and_npm_configs_survive_staging_rename() {
     let f = Fixture::new();
     f.verify(&f.staging, &f.staging, Phase::Install);
     let runtime = f.root.join("runtime");
-    fs::rename(&f.staging, &runtime).unwrap();
+    rename_settled(&f.staging, &runtime);
     f.verify(&runtime, &f.root.join("data"), Phase::Runtime);
     for tool in ["git", "python"] {
         fs::write(
