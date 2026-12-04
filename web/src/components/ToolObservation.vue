@@ -7,9 +7,10 @@ import FileObservation from './FileObservation.vue'
 import TerminalObservation from './TerminalObservation.vue'
 import SearchObservation from './SearchObservation.vue'
 import ToolActivityIcon from './ToolActivityIcon.vue'
+import CompactionMarkdown from './CompactionMarkdown.vue'
 import { createObservationIdle } from '../observation-idle.mjs'
 import { appUrl } from '../app-url.mjs'
-const props=defineProps({renderText:Function,line:Object,images:{type:Array,default:()=>[]},paused:Boolean,ownerSessionId:String,terminalRevision:Number,variant:{type:String,default:'main'},commRender:Function,commOpen:Function,continued:Boolean})
+const props=defineProps({renderText:Function,renderMarkdown:Function,line:Object,images:{type:Array,default:()=>[]},paused:Boolean,ownerSessionId:String,terminalRevision:Number,variant:{type:String,default:'main'},commRender:Function,commOpen:Function,continued:Boolean})
 const emit=defineEmits(['height','details'])
 // An expanded main agent/subagent exchange shows the communication itself (who, what, status), not tool output.
 const comm=computed(()=>props.variant==='pinned'&&props.commRender&&props.line?.agentComm&&props.line.kind!=='error'?props.line.agentComm:null)
@@ -65,6 +66,7 @@ onBeforeUnmount(cancel)
 <div ref="viewport" class="tool-observation-viewport" :class="{'has-file':content.file||content.search,'has-terminal':content.terminal}" :tabindex="variant==='pinned'?0:undefined" @scroll="idle.check" @load.capture="idle.changed" @observation-output="followOutput"><div :key="line?.id" class="observation-swap">
 <AgentCommCard v-if="comm" :comm="comm" :live="line.live===true" :render="commRender" :open-agent="commOpen" :clamp="false" :has-detail="Boolean(line.toolUseId)" @detail="emit('details',line)"/>
 <div v-else-if="content.mode==='thinking' && renderText" class="observation-thinking" v-html="renderText(line)"></div>
+<CompactionMarkdown v-else-if="content.mode==='markdown' && renderMarkdown" :text="content.text" :render="renderMarkdown"/>
 <ActivityPlan v-else-if="content.mode==='plan'" :items="content.items"/>
 <FileObservation v-else-if="content.file" :view="content" :input="line?.activity?.input"/>
 <div v-else-if="content.mode==='entries'" class="observation-list"><div v-for="(entry,i) in content.entries" :key="i"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path v-if="entry.type==='directory'" d="M3 7V4h7l3 3h8v13H3z"/><path v-else d="M6 3h8l4 4v14H6zM14 3v5h4"/></svg><span>{{entry.name||entry.path}}</span></div></div>

@@ -43,6 +43,7 @@ const files = [
   'memory-monitor.test.mjs',
   'local-resources.test.mjs',
   'markdown-render.test.mjs',
+  'incremental-markdown.test.mjs',
   'math-markdown.test.mjs',
   'neow.test.mjs',
   'observability-preservation.test.mjs',

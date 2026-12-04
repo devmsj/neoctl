@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import ChromeIcon from './ChromeIcon.vue'
+import { normalizeBlockMarkdown, splitContinuationState } from '../incremental-markdown.mjs'
 
 /**
  * What the model sees after one compaction, in the order it receives it: preserved user messages, then the
@@ -15,6 +16,8 @@ const props = defineProps({
   formatTime: { type: Function, default: (value) => value || '' },
   compactNumber: { type: Function, default: (value) => String(value ?? 0) },
   modeText: { type: String, default: '' },
+  /** (markdown: string) => sanitized html, cached by text by the caller. Without it the checkpoint stays plain text. */
+  renderMarkdown: { type: Function, default: undefined },
 })
 const emit = defineEmits(['preview'])
 
@@ -27,12 +30,21 @@ let request = 0
 const offset = computed(() => Number.isSafeInteger(props.compaction?.transcriptOffset) ? props.compaction.transcriptOffset : undefined)
 const windowFacts = computed(() => view.detail?.window)
 const checkpointText = computed(() => view.detail?.checkpoint?.text || props.compaction?.continuationState || props.compaction?.summary || '')
+const checkpointRaw = ref(false)
+// The organized view shows the summary inside the model-facing wrapper as Markdown; the raw view is the
+// exact text. Parsed only while shown, and memoized: unrelated updates of the dialog never re-parse.
+const checkpointHtml = computed(() => {
+  if (checkpointRaw.value || !props.renderMarkdown || !checkpointText.value.trim()) return ''
+  const { body } = splitContinuationState(checkpointText.value)
+  return body.trim() ? props.renderMarkdown(normalizeBlockMarkdown(body)) : ''
+})
 
 watch(offset, () => { void loadLatest() }, { immediate: true })
 
 async function loadLatest() {
   const token = ++request
   rawIds.clear()
+  checkpointRaw.value = false
   Object.assign(view, { loading: offset.value !== undefined, loadingEarlier: false, error: '', detail: null, users: [], start: 0, total: 0 })
   if (offset.value === undefined) return
   try {
@@ -191,18 +203,30 @@ function preview(image) {
       <li class="compaction-model-section" aria-label="续接检查点">
         <header class="compaction-model-section-head">
           <h3><span class="compaction-step">{{ steps.checkpoint }}</span>续接检查点</h3>
-          <span class="compaction-tag">{{ compactNumber(windowFacts.checkpointChars) }} 字符</span>
+          <span class="compaction-facts">
+            <span class="compaction-tag">{{ compactNumber(windowFacts.checkpointChars) }} 字符</span>
+            <button v-if="renderMarkdown && checkpointText.trim()" type="button" class="compaction-raw-toggle" :aria-pressed="checkpointRaw" :aria-label="checkpointRaw ? '切换到整理视图' : '查看模型原文'" @click="checkpointRaw = !checkpointRaw">
+              <ChromeIcon :name="checkpointRaw ? 'document' : 'context'" />{{ checkpointRaw ? '整理' : '原文' }}
+            </button>
+          </span>
         </header>
-        <pre class="compaction-checkpoint" tabindex="0" aria-label="续接检查点">{{ checkpointText || '无' }}</pre>
+        <div v-if="checkpointHtml" class="compaction-checkpoint compaction-markdown markdown" tabindex="0" role="region" aria-label="续接检查点" v-html="checkpointHtml"></div>
+        <pre v-else class="compaction-checkpoint" tabindex="0" aria-label="续接检查点">{{ checkpointText || '无' }}</pre>
       </li>
     </ol>
 
     <section v-else-if="!view.loading && offset === undefined" class="compaction-model-section" aria-label="续接检查点">
       <header class="compaction-model-section-head">
         <h3>续接检查点</h3>
-        <span class="compaction-tag">仅摘要</span>
+        <span class="compaction-facts">
+          <span class="compaction-tag">仅摘要</span>
+          <button v-if="renderMarkdown && checkpointText.trim()" type="button" class="compaction-raw-toggle" :aria-pressed="checkpointRaw" :aria-label="checkpointRaw ? '切换到整理视图' : '查看模型原文'" @click="checkpointRaw = !checkpointRaw">
+            <ChromeIcon :name="checkpointRaw ? 'document' : 'context'" />{{ checkpointRaw ? '整理' : '原文' }}
+          </button>
+        </span>
       </header>
-      <pre class="compaction-checkpoint" tabindex="0">{{ checkpointText || '无' }}</pre>
+      <div v-if="checkpointHtml" class="compaction-checkpoint compaction-markdown markdown" tabindex="0" role="region" aria-label="续接检查点" v-html="checkpointHtml"></div>
+      <pre v-else class="compaction-checkpoint" tabindex="0">{{ checkpointText || '无' }}</pre>
     </section>
   </div>
 </template>
