@@ -13,6 +13,9 @@ async function open(viewport = { width: 1600, height: 900 }) {
     if (url.pathname === '/api/sessions') { await route.fulfill({ json: { sessions: [{ sessionId: 'obs-session', title: 'Current', updatedAt: new Date(now).toISOString() }, ...sessions], total: 5, totalPages: 1, page: 1 } }); return true }
     if (url.pathname === '/api/sessions/flag') { flagWrites.push(route.request().postDataJSON()); await route.fulfill({ json: { ok: true } }); return true }
     if (url.pathname === '/api/state') { await route.fulfill({ json: snapshot(url.searchParams.get('sessionId') || 'obs-session') }); return true }
+    if (url.pathname === '/api/uploads/chunks') { await route.fulfill({ json: { uploadId: 'u1', chunkBytes: 1 << 20 } }); return true }
+    if (url.pathname === '/api/uploads/chunks/u1') { await route.fulfill({ json: { offset: Number(route.request().headers()['x-upload-offset']) + (route.request().postDataBuffer()?.length || 0) } }); return true }
+    if (url.pathname === '/api/uploads/chunks/u1/complete') { await route.fulfill({ json: { file: { name: 'dropped.txt', absolutePath: 'C:/uploads/dropped.txt', size: 5 } } }); return true }
     return false
   }, { viewport })
   await f.page.locator('.quick-session').nth(4).waitFor()
@@ -70,21 +73,28 @@ test('without room for readable panels they stack as tabs; width coming back put
     await beside.hover(); await beside.getByRole('button', { name: '分屏打开' }).click()
     await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 2)
     assert.equal(await page.locator('.split-workspace.is-stacked').count(), 0)
+    // A window about 1100 wide still shows two panels side by side.
     await page.setViewportSize({ width: 1100, height: 860 })
+    await page.waitForTimeout(200)
+    assert.equal(await page.locator('.split-workspace.is-stacked').count(), 0)
+    assert.equal(await page.locator('.split-panel:visible').count(), 2)
+    // A third panel there would be too narrow to read: they stack as tabs.
+    const third = page.locator('.quick-session').filter({ hasText: 'Beta' })
+    await third.hover(); await third.getByRole('button', { name: '分屏打开' }).click()
     await page.locator('.split-workspace.is-stacked').waitFor()
     const tabs = page.getByRole('tab')
-    assert.equal(await tabs.count(), 2)
+    assert.equal(await tabs.count(), 3)
     assert.equal(await page.locator('.split-panel:visible').count(), 1)
     assert.equal(await page.locator('.split-panel-head:visible, .split-gutter:visible').count(), 0)
-    assert.equal(await tabs.nth(1).getAttribute('aria-selected'), 'true')
+    assert.equal(await tabs.nth(2).getAttribute('aria-selected'), 'true')
     await tabs.nth(0).click()
     assert.equal(await tabs.nth(0).getAttribute('aria-selected'), 'true')
     assert.equal(await page.locator('.split-panel:visible').getAttribute('data-panel-key'), 'main')
     await page.waitForFunction(() => document.querySelector('.quick-session[aria-current="true"]')?.textContent.includes('Current'))
-    // Width coming back shows both panels again.
+    // Width coming back shows the panels side by side again.
     await page.setViewportSize({ width: 1600, height: 900 })
     await page.waitForFunction(() => !document.querySelector('.split-workspace.is-stacked'))
-    assert.equal(await page.locator('.split-panel:visible').count(), 2)
+    assert.equal(await page.locator('.split-panel:visible').count(), 3)
     // A phone does not split: the focused panel stays, the other closes, and a wide window keeps the one.
     await page.locator('.split-panel').nth(1).click({ position: { x: 40, y: 200 } })
     await page.waitForFunction(() => document.querySelector('.split-panel.is-focused')?.dataset.sessionId === 'alpha')
@@ -103,7 +113,8 @@ test('without room for readable panels they stack as tabs; width coming back put
     await beta.hover(); await beta.getByRole('button', { name: '分屏打开' }).click()
     await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 2)
     // Closing a tab closes that panel; one panel left is the plain chat.
-    await page.setViewportSize({ width: 1100, height: 860 })
+    await page.setViewportSize({ width: 840, height: 860 })
+    await page.locator('.split-workspace.is-stacked').waitFor()
     await page.getByRole('tab').nth(1).hover()
     await page.getByRole('tab').nth(1).getByRole('button', { name: '关闭面板' }).click()
     await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 1)
@@ -115,7 +126,8 @@ test('without room for readable panels they stack as tabs; width coming back put
       await row.hover(); await row.getByRole('button', { name: '分屏打开' }).click()
     }
     await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 3)
-    await page.setViewportSize({ width: 900, height: 860 })
+    // Narrow enough that even two panels stack, so the tabs stay through both closes below.
+    await page.setViewportSize({ width: 840, height: 860 })
     await page.locator('.split-workspace.is-stacked').waitFor()
     assert.equal(await page.getByRole('button', { name: '退出分屏' }).count(), 0)
     await page.getByRole('tab').filter({ hasText: 'Beta' }).click()
@@ -288,6 +300,48 @@ test('a new session shows a caret, then its draft, instead of a placeholder titl
     await page.waitForFunction(() => document.querySelector('.quick-session[aria-current="true"] .quick-title')?.dataset.state === 'draft')
     assert.equal(await current.innerText(), 'Find why cold sessions open slowly')
     assert.equal(await page.getByText('未命名会话').count(), 0)
+    assert.deepEqual(f.errors, [])
+  } finally { await f.close() }
+})
+
+test('files dropped on a panel go to that panel\'s session, wherever on the panel they land; a panel can be dragged very narrow', async () => {
+  const f = await open({ width: 1065, height: 744 })
+  try {
+    const { page } = f
+    const row = page.locator('.quick-session').filter({ hasText: 'Alpha' })
+    await row.hover(); await row.getByRole('button', { name: '分屏打开' }).click()
+    await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 2)
+    assert.equal(await page.locator('.split-workspace.is-stacked').count(), 0, 'two panels fit side by side at this width')
+    const dropped = () => page.locator('.split-panel').evaluateAll(els => els.map(el => el.querySelectorAll('.composer .file-attachment').length))
+    const transfer = () => page.evaluateHandle(() => { const dt = new DataTransfer(); dt.items.add(new File(['hello'], 'dropped.txt', { type: 'text/plain' })); return dt })
+    // Over the second panel's transcript, not its composer: that panel shows the mark and takes the file.
+    const target = '.split-panel[data-session-id="alpha"] .transcript'
+    const dt = await transfer()
+    await page.dispatchEvent(target, 'dragenter', { dataTransfer: dt })
+    await page.dispatchEvent(target, 'dragover', { dataTransfer: dt })
+    assert.deepEqual(await page.locator('.split-panel').evaluateAll(els => els.map(el => Boolean(el.querySelector('.file-drop')))), [false, true])
+    await page.dispatchEvent(target, 'drop', { dataTransfer: dt })
+    await page.waitForFunction(() => document.querySelectorAll('.split-panel')[1].querySelectorAll('.composer .file-attachment').length === 1)
+    assert.deepEqual(await dropped(), [0, 1])
+    assert.equal(await page.locator('.file-drop').count(), 0)
+    await page.dispatchEvent('.split-panel[data-panel-key="main"] .transcript', 'drop', { dataTransfer: await transfer() })
+    await page.waitForFunction(() => document.querySelectorAll('.split-panel')[0].querySelectorAll('.composer .file-attachment').length === 1)
+    assert.deepEqual(await dropped(), [1, 1])
+
+    // The gutter lets a panel go very narrow; it stays a panel (not a tab) and compacts its controls.
+    const gutter = await page.locator('.split-gutter').boundingBox()
+    const x = gutter.x + gutter.width / 2, y = gutter.y + 200
+    await page.mouse.move(x, y); await page.mouse.down()
+    for (let i = 1; i <= 20; i++) await page.mouse.move(x - i * 30, y)
+    await page.mouse.up()
+    const narrow = page.locator('.split-panel').first()
+    const width = (await narrow.boundingBox()).width
+    assert.ok(width < 170, `narrow panel is ${width}px`)
+    assert.equal(await page.locator('.split-workspace.is-stacked').count(), 0)
+    assert.ok(await narrow.evaluate(el => el.classList.contains('is-tiny')))
+    assert.equal(await narrow.locator('.composer textarea').isVisible(), true)
+    assert.equal(await narrow.locator('.composer-action').isVisible(), true)
+    assert.equal(await narrow.evaluate(el => [...el.querySelectorAll('.composer *')].filter(child => child.getClientRects().length && child.getBoundingClientRect().right > el.getBoundingClientRect().right + 1).length), 0)
     assert.deepEqual(f.errors, [])
   } finally { await f.close() }
 })

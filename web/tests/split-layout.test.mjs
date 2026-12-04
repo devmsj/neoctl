@@ -103,3 +103,31 @@ test('gutter resizing keeps the pair width and a minimum; view-side session chan
   assert.equal(assignSession(layout, PRIMARY_KEY, 'n'), right, 'the primary view keeps its panel')
   assert.deepEqual(ids(layout), ['n'])
 })
+
+test('a session and its subagents open side by side; one agent per panel; a reused subagent panel is created again', () => {
+  const layout = layoutWith('s')
+  const sub = openBeside(layout, 's', { observe: 'task-1', now: 3 })
+  assert.equal(sub.action, 'add')
+  assert.deepEqual(layout.panels.map(panel => [panel.sessionId, panel.observe || '']), [['s', ''], ['s', 'task-1']])
+  assert.equal(panelOf(layout, 's').key, PRIMARY_KEY, 'the main agent panel stays the session panel')
+  assert.equal(panelOf(layout, 's', 'task-1').key, sub.key)
+  assert.equal(openBeside(layout, 's', { observe: 'task-1', now: 4 }).action, 'focus')
+  // A panel switching to an agent another panel already shows gives way.
+  const other = openBeside(layout, 's', { observe: 'task-2', now: 5 })
+  assert.equal(assignSession(layout, other.key, 's', 'task-1'), other.key)
+  assert.equal(layout.panels.length, 2)
+  // A subagent that is gone falls back to the main agent: that panel duplicates the primary and closes.
+  assert.equal(assignSession(layout, sub.key, 's', ''), sub.key)
+  assert.equal(isSplit(layout), false)
+  // Full: a subagent panel that is reused gets a new key so its view is created for the new content.
+  const full = layoutWith('a', 'b', 'c')
+  openBeside(full, 'a', { observe: 't', now: 9 })
+  focusPanel(full, PRIMARY_KEY, 10)
+  const replaced = openBeside(full, 'd', { now: 11 })
+  assert.equal(replaced.action, 'replace')
+  assert.ok(full.panels.some(panel => panel.sessionId === 'd' && panel.key === replaced.key))
+  const again = openBeside(full, 'a', { observe: 'u', now: 12 })
+  assert.equal(again.action, 'replace')
+  assert.notEqual(again.key, again.previousKey)
+  assert.ok(full.panels.every(panel => panel.key !== PRIMARY_KEY || !panel.observe), 'the primary view is never turned into a subagent panel')
+})

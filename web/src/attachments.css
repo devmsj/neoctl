@@ -83,3 +83,18 @@
 :root[data-theme] .queued-images .message-image-attachment { width: auto; margin: 0; }
 :root[data-theme] .queued-images img { max-height: 64px; max-width: 96px; }
 :root[data-theme] .queued-message .message-file-attachments { margin-top: 3px; }
+
+/* Files dragged over a session: the whole view is the target, marked with the same wash as panel drops. */
+.file-drop { position: absolute; inset: 0; z-index: 70; pointer-events: none; animation: file-drop-in .14s ease-out; }
+.file-drop-area {
+  position: absolute; inset: 6px; display: grid; place-items: center;
+  border: 1px solid var(--chrome-accent); border-radius: var(--appearance-radius, 7px) !important;
+  background: color-mix(in srgb, var(--chrome-accent) 10%, transparent);
+}
+.file-drop-area svg {
+  box-sizing: border-box; width: 40px; height: 40px; padding: 10px; border-radius: 50% !important;
+  background: var(--chrome-accent); color: var(--chrome-surface);
+  fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+}
+@keyframes file-drop-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .file-drop { animation: none; } }

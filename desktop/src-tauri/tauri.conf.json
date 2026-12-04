@@ -15,7 +15,7 @@
         "title": "Neo Desktop",
         "width": 1180,
         "height": 760,
-        "minWidth": 520,
+        "minWidth": 360,
         "minHeight": 420,
         "center": true,
         "resizable": true,

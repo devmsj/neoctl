@@ -2,9 +2,11 @@
 // The chat area: one session, or up to four side by side. With one panel it renders exactly the plain
 // chat; panels, heads and gutters appear only once a second session is opened beside it. Rules for what
 // goes where live in split-layout.mjs; this component only measures, renders and routes pointer input.
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, provide, reactive, ref, shallowReactive, watch } from 'vue'
 import SessionView from './SessionView.vue'
 import ChromeIcon from './components/ChromeIcon.vue'
+import AgentTreeIcon from './components/AgentTreeIcon.vue'
+import { SESSION_HOST, createSessionHost } from './session-host.mjs'
 import { cleanSessionTitle } from './session-title.mjs'
 import { flagColor, flagName } from './session-flags.mjs'
 import {
@@ -22,7 +24,8 @@ const props = defineProps({
 const emit = defineEmits(['changed'])
 
 const SLOW_OPEN_MS = 260
-const MIN_PANEL_WIDTH = 300
+// A panel can be dragged very narrow (a session kept in view at a glance); its content compacts to fit.
+const MIN_PANEL_WIDTH = 150
 const layout = reactive(createLayout())
 /** Mounted views by panel key: each is a SessionView's exposed API. */
 const views = shallowReactive({})
@@ -40,7 +43,8 @@ const focusedView = computed(() => views[layout.focusedKey] || views[PRIMARY_KEY
 
 // Panels stay side by side only while each gets a readable width. Narrower (a small window, a phone, the
 // information column taking room) they stack: one panel shows, the others wait as tabs above it.
-const STACK_BELOW_PANEL_WIDTH = 320
+// A panel stays readable down to about a phone's width: the transcript wraps and the composer compacts.
+const STACK_BELOW_PANEL_WIDTH = 240
 const root = ref(null)
 const width = ref(0)
 const narrowViewport = ref(false)
@@ -60,13 +64,22 @@ function panelShown(panel) {
   return !layout.maximizedKey || layout.maximizedKey === panel.key
 }
 /** sessionId -> panel number, only while split (a single panel needs no numbers). */
-const panelNumbers = computed(() => split.value ? Object.fromEntries(layout.panels.filter(panel => panel.sessionId).map((panel, index) => [panel.sessionId, index + 1])) : {})
+// A session shown in several panels (its main agent and subagents) is numbered by its main-agent panel.
+const panelNumbers = computed(() => {
+  if (!split.value) return {}
+  const numbers = {}
+  const numbered = layout.panels.map((panel, index) => [panel, index + 1]).filter(([panel]) => panel.sessionId)
+  for (const [panel, number] of [...numbered.filter(([panel]) => !panel.observe), ...numbered.filter(([panel]) => panel.observe)]) {
+    if (!(panel.sessionId in numbers)) numbers[panel.sessionId] = number
+  }
+  return numbers
+})
 const panelNumber = key => layout.panels.findIndex(panel => panel.key === key) + 1
 
 // A view can switch session by itself (new session, server replacement): the layout follows it.
-watch(() => layout.panels.map(panel => [panel.key, views[panel.key]?.state.session?.sessionId || '']), entries => {
-  for (const [key, sessionId] of entries) {
-    const removed = assignSession(layout, key, sessionId)
+watch(() => layout.panels.map(panel => [panel.key, views[panel.key]?.state.session?.sessionId || '', views[panel.key]?.state.observing?.taskId || '']), entries => {
+  for (const [key, sessionId, observe] of entries) {
+    const removed = assignSession(layout, key, sessionId, observe)
     if (removed) dropView(removed)
   }
 }, { deep: true })
@@ -79,6 +92,9 @@ function panelSession(panel) {
 /** The head of a panel shows the same untitled stages as the session list. */
 function panelLabel(panel) {
   const view = views[panel.key]
+  const agent = view?.state.observing
+  if (agent) return { state: 'title', text: agent.description || agent.agentType || '子代理', agent: true }
+  if (panel.observe && !view?.state.session) return { state: 'naming', text: panel.title || '子代理', agent: true }
   const title = cleanSessionTitle(view?.state.session?.title)
   if (title) return { state: 'title', text: title }
   const request = view?.firstUserText || ''
@@ -124,10 +140,37 @@ function openBesideSession(session, { isRunning } = {}) {
   if (!props.splittable) return open(session, { quick: true })
   const before = layout.panels.map(panel => panel.key)
   const result = openBeside(layout, session.sessionId, { isRunning })
-  if (result.action === 'replace') views[result.key]?.resumeSession(session, { quick: true })
+  if (result.action === 'replace') replaced(result, session)
   if (result.action !== 'focus' && before.length !== layout.panels.length) emit('changed')
   return result
 }
+function replaced(result, session) {
+  if (result.previousKey && result.previousKey !== result.key) {
+    // The panel's view is created again (it showed a subagent, or will): its drafts go to the primary view.
+    views[PRIMARY_KEY]?.receiveDrafts?.(views[result.previousKey]?.takeDrafts?.() || [])
+    dropView(result.previousKey)
+    return
+  }
+  views[result.key]?.resumeSession(session, { quick: true })
+}
+/** A view's agent menu: one of the session's agents ('' the main agent) beside the current panel. */
+function openAgentBeside({ sessionId, taskId = '', title = '' } = {}, { isRunning } = {}) {
+  if (!sessionId) return
+  if (!props.splittable) return
+  const before = layout.panels.length
+  const result = openBeside(layout, sessionId, { isRunning, observe: taskId })
+  const panel = layout.panels.find(item => item.key === result.key)
+  if (panel && taskId) panel.title = title
+  if (result.action === 'replace') replaced(result, { sessionId })
+  if (before !== layout.panels.length) emit('changed')
+}
+const parentHost = inject(SESSION_HOST, null) ?? createSessionHost()
+// Read when a view renders its agent menu, so the entry follows whether splitting is possible now.
+provide(SESSION_HOST, Object.defineProperty({ ...parentHost }, 'openAgentBeside', {
+  enumerable: true,
+  get: () => props.splittable ? openAgentBeside : undefined,
+}))
+
 // The view that goes away hands its unsent drafts to the primary view. When the primary takes over its
 // neighbour's session the draft shows at once; otherwise it waits until that session is opened there again.
 // A deleted session's draft goes with it.
@@ -152,8 +195,9 @@ function keepFocusedOnly() {
 watch(() => props.splittable, splittable => { if (!splittable && split.value) keepFocusedOnly() })
 /** A deleted session leaves the screen: a secondary panel showing it closes. */
 function sessionDeleted(sessionId) {
-  const panel = panelOf(layout, sessionId)
-  if (panel && panel.key !== PRIMARY_KEY && split.value) close(panel.key, { deletedSessionId: sessionId })
+  for (const panel of layout.panels.filter(item => item.sessionId === sessionId && item.key !== PRIMARY_KEY)) {
+    if (split.value) close(panel.key, { deletedSessionId: sessionId })
+  }
 }
 
 // ---------- Dragging: list rows and panel heads onto panels ----------
@@ -251,7 +295,7 @@ function panelElement(key) {
 }
 function widthClass(key) {
   const value = panelWidths[key] || 0
-  return { 'is-medium': value > 0 && value < 1040, 'is-narrow': value > 0 && value < 600, 'is-tight': value > 0 && value < 420 }
+  return { 'is-medium': value > 0 && value < 1040, 'is-narrow': value > 0 && value < 600, 'is-tight': value > 0 && value < 420, 'is-tiny': value > 0 && value < 260 }
 }
 function beginResize(event, index) {
   if (event.button !== 0) return
@@ -314,7 +358,7 @@ defineExpose({ layout, views, focusedView, panelNumbers, split, stacked, open, o
       >
         <span class="split-number">{{ panelNumber(panel.key) }}</span>
         <span v-if="panelFlag(panel)" class="split-flag" :style="{ '--flag': flagColor(panelFlag(panel)) }" role="img" :aria-label="`标记：${flagName(panelFlag(panel))}`"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 17V3.5"/><path d="M5.5 4h9l-2.2 3.5 2.2 3.5h-9z"/></svg></span>
-        <span class="session-label" :data-state="panelLabel(panel).state"><span>{{ panelLabel(panel).text }}</span></span>
+        <AgentTreeIcon v-if="panelLabel(panel).agent" class="split-agent" active="sub" /><span class="session-label" :data-state="panelLabel(panel).state"><span>{{ panelLabel(panel).text }}</span></span>
         <span v-if="panelSession(panel).running" class="split-running" role="img" aria-label="运行中"><i/><i/></span>
         <button type="button" class="split-tab-close" aria-label="关闭面板" data-tooltip="关闭面板" @click.stop="close(panel.key)"><ChromeIcon name="close" /></button>
       </div>
@@ -324,7 +368,7 @@ defineExpose({ layout, views, focusedView, panelNumbers, split, stacked, open, o
         <button v-if="panel.key !== layout.maximizedKey" type="button" class="split-strip-item" :data-tooltip="panelLabel(panel).text || '新会话'" @click="focusPanel(layout, panel.key)">
           <span class="split-number">{{ panelNumber(panel.key) }}</span>
           <span v-if="panelFlag(panel)" class="split-flag" :style="{ '--flag': flagColor(panelFlag(panel)) }" role="img" :aria-label="`标记：${flagName(panelFlag(panel))}`"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 17V3.5"/><path d="M5.5 4h9l-2.2 3.5 2.2 3.5h-9z"/></svg></span>
-          <span class="session-label" :data-state="panelLabel(panel).state"><span>{{ panelLabel(panel).text }}</span></span>
+          <AgentTreeIcon v-if="panelLabel(panel).agent" class="split-agent" active="sub" /><span class="session-label" :data-state="panelLabel(panel).state"><span>{{ panelLabel(panel).text }}</span></span>
           <span v-if="panelSession(panel).running" class="split-running" role="img" aria-label="运行中"><i/><i/></span>
         </button>
       </template>
@@ -349,7 +393,7 @@ defineExpose({ layout, views, focusedView, panelNumbers, split, stacked, open, o
           <header v-if="split && !stacked" class="split-panel-head" @pointerdown="pressHead($event, panel)">
             <span class="split-number">{{ panelNumber(panel.key) }}</span>
             <span v-if="panelFlag(panel)" class="split-flag" :style="{ '--flag': flagColor(panelFlag(panel)) }" role="img" :aria-label="`标记：${flagName(panelFlag(panel))}`"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 17V3.5"/><path d="M5.5 4h9l-2.2 3.5 2.2 3.5h-9z"/></svg></span>
-            <strong class="split-panel-title session-label" :data-state="panelLabel(panel).state" :data-tooltip="panelLabel(panel).text || undefined"><span>{{ panelLabel(panel).text }}</span></strong>
+            <AgentTreeIcon v-if="panelLabel(panel).agent" class="split-agent" active="sub" /><strong class="split-panel-title session-label" :data-state="panelLabel(panel).state" :data-tooltip="panelLabel(panel).text || undefined"><span>{{ panelLabel(panel).text }}</span></strong>
             <span v-if="panelSession(panel).running" class="split-running" role="img" aria-label="运行中" data-tooltip="运行中"><i/><i/></span>
             <span class="split-panel-actions">
               <button type="button" :aria-pressed="layout.maximizedKey === panel.key" :aria-label="layout.maximizedKey === panel.key ? '还原' : '放大'" :data-tooltip="layout.maximizedKey === panel.key ? '还原' : '放大'" @click="toggleMaximize(layout, panel.key)"><ChromeIcon :name="layout.maximizedKey === panel.key ? 'restore' : 'maximize'" /></button>
@@ -363,6 +407,7 @@ defineExpose({ layout, views, focusedView, panelNumbers, split, stacked, open, o
               :primary="panel.key === PRIMARY_KEY"
               :persist-binding="panel.key === PRIMARY_KEY"
               :session-id="panel.key === PRIMARY_KEY ? '' : panel.sessionId"
+              :observe="panel.key === PRIMARY_KEY ? '' : panel.observe || ''"
               :visible="visible && panelShown(panel)"
               :teleport-to="panel.key === PRIMARY_KEY ? 'body' : `#split-overlay-${panel.key}`"
             />

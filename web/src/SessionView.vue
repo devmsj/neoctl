@@ -77,6 +77,8 @@ const props = defineProps({
   teleportTo: { type: String, default: 'body' },
   /** Rendered inside a host panel: no page grid of its own; the host places the information column. */
   embedded: Boolean,
+  /** Subagent (task id) whose transcript the view opens on; '' is the main agent. */
+  observe: { type: String, default: '' },
 })
 // What this view asks of the page that hosts it: messages, confirmation, theme, focus.
 const host = inject(SESSION_HOST, null) ?? createSessionHost()
@@ -160,7 +162,7 @@ function persistRuntimeBinding({ tabId, sessionId }) {
   else sessionStorage.removeItem(RUNTIME_SESSION_ID_KEY)
 }
 /** Which agent the transcript shows: '' is the main agent; otherwise a subagent task (read-only). */
-const agentView = reactive({ taskId: '', switching: false, entering: false, menuOpen: false, menuX: 0, menuY: 0 })
+const agentView = reactive({ taskId: props.observe, switching: false, entering: false, menuOpen: false, menuX: 0, menuY: 0 })
 
 const runtimeLines = createRuntimeLines()
 const state = reactive(createSessionState(runtimeLines.lines))
@@ -182,6 +184,9 @@ const quickPendingKey = ref('')
 let sessionOpenVersion = 0, sessionOpenController
 const composer = ref(null)
 const composerForm = ref(null)
+const viewRoot = ref(null)
+/** Files can be dropped on this view only while its composer is there to take them. */
+const acceptsFileDrop = computed(() => !adminViewing.value && controls.composer !== false && !state.observing)
 let disconnectDesktopFileDrops
 const fileInput = ref(null)
 const transcript = ref(null)
@@ -478,6 +483,12 @@ function closeAgentMenu() {
   agentMenuFrame = 0
   document.removeEventListener('keydown', agentMenuKeydown, true)
 }
+/** A host that shows sessions side by side can open an agent of this session in another panel. */
+const canOpenAgentBeside = computed(() => typeof host.openAgentBeside === 'function' && Boolean(state.session?.sessionId))
+function openAgentBeside(taskId) {
+  closeAgentMenu()
+  host.openAgentBeside?.({ sessionId: state.session?.sessionId, taskId, title: taskId ? agentDisplayName(observableAgents.value.find(task => task.taskId === taskId)) : '' })
+}
 function observeAgent(taskId = '') {
   closeAgentMenu()
   if (taskId === agentView.taskId) return
@@ -707,8 +718,9 @@ watch(() => props.visible, async (visible) => {
 
 let disposed = false
 onMounted(async () => {
-  if (props.primary) disconnectDesktopFileDrops = connectDesktopFileDrops({
-    getTarget: () => composerForm.value,
+  // Every view takes files dropped anywhere on it, so in a split each panel feeds its own session.
+  disconnectDesktopFileDrops = connectDesktopFileDrops({
+    getTarget: () => acceptsFileDrop.value ? viewRoot.value : null,
     onHover: (active) => { state.composerDropActive = active },
     onFiles: async (files) => {
       const isImage = file => file.kind !== 'directory' && (file.mimeType?.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(file.name))
@@ -4024,8 +4036,16 @@ defineExpose(api)
 </script>
 
 <template>
-  <section v-if="visible" :class="embedded ? 'session-embed' : 'content-grid chat-grid'">
+  <section
+    v-if="visible"
+    ref="viewRoot"
+    :class="embedded ? 'session-embed' : 'content-grid chat-grid'"
+    @dragover="acceptsFileDrop && handleComposerDragOver($event)"
+    @dragleave="handleComposerDragLeave"
+    @drop="acceptsFileDrop ? handleComposerDrop($event) : hasDraggedFiles($event) && $event.preventDefault()"
+  >
         <div class="chat-panel">
+          <div v-if="state.composerDropActive" class="file-drop" aria-hidden="true"><span class="file-drop-area"><svg viewBox="0 0 20 20"><path d="m7 10 5-5a3 3 0 0 1 4 4l-7 7a4.25 4.25 0 0 1-6-6l7-7M6 11l6-6" /></svg></span></div>
           <button v-if="showModeToggle" type="button" :class="['transcript-mode-button', { brief: transcriptMode === 'brief' }]" :aria-pressed="transcriptMode === 'brief'" aria-label="简略显示" :data-tooltip="transcriptMode === 'brief' ? '简略' : '详尽'" @click="toggleTranscriptMode">
             <svg viewBox="0 0 20 20" aria-hidden="true"><g class="tm-a"><circle cx="4.5" cy="5" r="1.3" /><path d="M8 5h8" /></g><g class="tm-b"><circle cx="4.5" cy="10" r="1.3" /><path d="M8 10h8" /></g><g class="tm-c"><circle cx="4.5" cy="15" r="1.3" /><path d="M8 15h8" /></g></svg>
           </button>
@@ -4367,9 +4387,6 @@ defineExpose(api)
             :class="['composer', { 'drop-active': state.composerDropActive, 'composer-observing': !!state.observing }]"
             :aria-readonly="state.observing ? 'true' : undefined"
             @submit.prevent="!state.observing && submit()"
-            @dragover="!state.observing && handleComposerDragOver($event)"
-            @dragleave="handleComposerDragLeave"
-            @drop="state.observing ? $event.preventDefault() : handleComposerDrop($event)"
           >
             <div v-if="state.appPrompt?.hasActivePrompt && !state.observing" class="composer-app-prompt">
               <span class="composer-app-prompt-label" data-tooltip="当前提示词" aria-label="当前提示词"><ChromeIcon name="prompts" /></span>
@@ -4459,8 +4476,13 @@ defineExpose(api)
             <div v-if="agentView.menuOpen" class="agent-switch-backdrop" @pointerdown="closeAgentMenu"></div>
             <Transition name="agent-switch-menu">
               <div v-if="agentView.menuOpen" ref="agentSwitchMenu" class="session-context-menu agent-switch-menu" role="menu" aria-label="切换观察代理" :style="{ left: `${agentView.menuX}px`, bottom: `${agentView.menuY}px` }">
-                <button type="button" role="menuitemradio" :aria-checked="!state.observing" :class="{ current: !state.observing }" @click="observeAgent('')"><AgentTreeIcon active="main" /><span class="agent-switch-name">主代理</span></button>
-                <button v-for="task in agentMenuItems" :key="task.taskId" type="button" role="menuitemradio" :aria-checked="state.observing?.taskId === task.taskId" :class="{ current: state.observing?.taskId === task.taskId }" @click="observeAgent(task.taskId)"><TaskStatusIcon :status="task.status" /><span class="agent-switch-name">{{ agentDisplayName(task) }}</span></button>
+                <div v-for="item in [{ taskId: '' }, ...agentMenuItems]" :key="item.taskId || 'main'" class="agent-switch-row">
+                  <button type="button" role="menuitemradio" :aria-checked="(state.observing?.taskId || '') === item.taskId" :class="['session-menu-item', { current: (state.observing?.taskId || '') === item.taskId }]" @click="observeAgent(item.taskId)">
+                    <AgentTreeIcon v-if="!item.taskId" active="main" /><TaskStatusIcon v-else :status="item.status" />
+                    <span class="agent-switch-name">{{ item.taskId ? agentDisplayName(item) : '主代理' }}</span>
+                  </button>
+                  <button v-if="canOpenAgentBeside && (state.observing?.taskId || '') !== item.taskId" type="button" role="menuitem" class="agent-switch-split" aria-label="分屏打开" data-tooltip="分屏打开" @click="openAgentBeside(item.taskId)"><ChromeIcon name="split" /></button>
+                </div>
               </div>
             </Transition>
           </Teleport>

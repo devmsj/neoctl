@@ -104,7 +104,7 @@ const metricsText = page => page.locator('#composer-session-metrics').innerText(
 async function pick(page, name) {
   await switchButton(page).first().click()
   await page.locator('.agent-switch-menu').waitFor()
-  await page.locator('.agent-switch-menu button').filter({ hasText: name }).click()
+  await page.locator('.agent-switch-menu .session-menu-item').filter({ hasText: name }).click()
 }
 
 test('switch entry exists only when subagents exist', { timeout: 30000 }, async t => {
@@ -131,8 +131,8 @@ test('observe a subagent in place: read-only, same status row, live stream, smoo
   const menuText = await menu.innerText()
   assert.match(menuText, /主代理[\s\S]*检查样式实现[\s\S]*核对测试覆盖/)
   assert.doesNotMatch(menuText, /当前|运行中|已完成/)
-  assert.equal(await menu.locator('button').nth(1).locator('.loading-ring, .task-status-icon').count() > 0, true, 'running status icon')
-  assert.equal(await menu.locator('button').nth(2).locator('.task-state-check').count(), 1, 'completed status icon')
+  assert.equal(await menu.locator('.session-menu-item').nth(1).locator('.loading-ring, .task-status-icon').count() > 0, true, 'running status icon')
+  assert.equal(await menu.locator('.session-menu-item').nth(2).locator('.task-state-check').count(), 1, 'completed status icon')
   const zoom = async name => { await sleep(250); const b = await switchButton(page).boundingBox(); await page.screenshot({ path: join(shots, name), clip: { x: b.x - 40, y: b.y - 150, width: 380, height: 200 } }) }
   if (shots) { await zoom('menu-main-zoom.png'); await page.screenshot({ path: join(shots, 'menu-desktop.png') }) }
   await page.keyboard.press('Escape')
@@ -207,7 +207,7 @@ test('streaming never interrupts the agent menu: one stable entry, rows keep the
   await menu.waitFor()
   const rows = () => menu.locator('button .agent-switch-name').allInnerTexts()
   assert.deepEqual(await rows(), ['主代理', '核对测试覆盖', '检查样式实现'])
-  await menu.locator('button').nth(1).hover()
+  await menu.locator('.session-menu-item').nth(1).hover()
 
   // The main run starts streaming (status row changes branch), output arrives, the subagent finishes, the run ends.
   f.views[''].busy = true; f.sync('')
@@ -218,7 +218,7 @@ test('streaming never interrupts the agent menu: one stable entry, rows keep the
   }
   await page.getByText('MAIN_STREAM_19', { exact: true }).waitFor()
   tasks[1].status = 'completed'; f.sync('')
-  await until(async () => await menu.locator('button').nth(1).locator('.task-state-check').count() === 1, 'status updates in place')
+  await until(async () => await menu.locator('.session-menu-item').nth(1).locator('.task-state-check').count() === 1, 'status updates in place')
   f.views[''].busy = false; f.sync('')
   await sleep(200)
 
@@ -230,7 +230,7 @@ test('streaming never interrupts the agent menu: one stable entry, rows keep the
   if (shots) await page.screenshot({ path: join(shots, 'menu-after-stream.png') })
 
   // The row clicked after all that still switches the view.
-  await menu.locator('button').filter({ hasText: '核对测试覆盖' }).click()
+  await menu.locator('.session-menu-item').filter({ hasText: '核对测试覆盖' }).click()
   await page.getByText('CHILD_B_LINE_6', { exact: true }).waitFor()
   await until(async () => await menu.count() === 0, 'picking closes the menu')
 })
@@ -294,4 +294,33 @@ test('an observing connection whose task is gone falls back to the main agent', 
   for (const c of f.clients) c.res.destroy()
   await page.getByText('MAIN_LINE_30', { exact: true }).waitFor({ timeout: 10000 })
   assert.equal(await page.locator('form.composer textarea').isVisible(), true)
+})
+
+test('a subagent opens beside the main agent in a split panel, live and read-only; the main panel keeps the main agent', { timeout: 60000 }, async t => {
+  const f = await fixture(t), { page } = f
+  await switchButton(page).first().click()
+  const menu = page.locator('.agent-switch-menu')
+  await menu.waitFor()
+  assert.equal(await menu.locator('.agent-switch-row').filter({ hasText: '主代理' }).locator('.agent-switch-split').count(), 0, 'the agent in view has no open-beside action')
+  const row = menu.locator('.agent-switch-row').filter({ hasText: '核对测试覆盖' })
+  await row.hover()
+  await row.getByRole('menuitem', { name: '分屏打开' }).click()
+  await until(async () => await page.locator('.split-panel').count() === 2, 'a second panel opens')
+  const side = page.locator('.split-panel').nth(1)
+  await side.getByText('CHILD_B_LINE_6', { exact: true }).waitFor()
+  assert.equal(await page.locator('.split-panel').first().getByText('MAIN_LINE_30', { exact: true }).count(), 1, 'the main panel keeps the main agent')
+  assert.match(await side.locator('.split-panel-head').innerText(), /核对测试覆盖/)
+  assert.equal(await side.locator('.split-panel-head .split-agent').count(), 1)
+  assert.equal(await side.locator('.agent-switch-button .agent-tree-icon').getAttribute('data-active'), 'sub')
+  assert.equal(await side.locator('.composer.composer-observing').count(), 1, 'read-only')
+  assert.ok(f.requests.some(request => request.path === '/events' && request.observe === 'task-b'), 'the panel streams the subagent')
+  // Opening it again focuses the panel instead of adding one.
+  await switchButton(page).first().click()
+  await page.locator('.agent-switch-menu .agent-switch-row').filter({ hasText: '核对测试覆盖' }).hover()
+  await page.locator('.agent-switch-menu .agent-switch-row').filter({ hasText: '核对测试覆盖' }).getByRole('menuitem', { name: '分屏打开' }).click()
+  await sleep(200)
+  assert.equal(await page.locator('.split-panel').count(), 2)
+  assert.equal(await page.locator('.split-panel.is-focused').count(), 1)
+  assert.equal(await side.evaluate(el => el.classList.contains('is-focused')), true)
+  if (shots) await page.screenshot({ path: join(shots, 'agent-split.png') })
 })

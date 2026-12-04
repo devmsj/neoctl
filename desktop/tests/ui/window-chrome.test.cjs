@@ -7,7 +7,8 @@ test('frameless shell keeps native transport hooks and owns frontend controls', 
   const read = file => fs.readFileSync(path.join(root, file), 'utf8');
   const windowConfig = JSON.parse(read('src-tauri/tauri.conf.json')).app.windows[0];
   assert.equal(windowConfig.decorations, false);
-  assert.equal(windowConfig.minWidth, 520);
+  // Narrow enough to keep a session beside other windows; the page switches to its phone layout.
+  assert.equal(windowConfig.minWidth, 360);
   assert.equal(windowConfig.minHeight, 420);
   const chrome = read('src-tauri/src/desktop_chrome.rs');
   assert.match(chrome, /authorize\(&window\)\?/);

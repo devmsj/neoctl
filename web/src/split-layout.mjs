@@ -14,7 +14,8 @@ export function createLayout() {
   return { panels: [{ key: PRIMARY_KEY, sessionId: '', grow: 1, focusedAt: 0 }], focusedKey: PRIMARY_KEY, maximizedKey: '' }
 }
 export const isSplit = layout => layout.panels.length > 1
-export const panelOf = (layout, sessionId) => sessionId ? layout.panels.find(panel => panel.sessionId === sessionId) : undefined
+/** The panel showing a session's main agent, or with observe, one of its subagents. */
+export const panelOf = (layout, sessionId, observe = '') => sessionId ? layout.panels.find(panel => panel.sessionId === sessionId && (panel.observe || '') === observe) : undefined
 export const panelNumber = (layout, key) => layout.panels.findIndex(panel => panel.key === key) + 1
 
 export function focusPanel(layout, key, now = Date.now()) {
@@ -31,12 +32,12 @@ export function zoneAt(ratio) {
 }
 
 /** Adds a panel beside refKey, taking half of that panel's width. Returns the new key, or '' when full. */
-export function insertPanel(layout, sessionId, refKey, side = 'right', now = Date.now()) {
+export function insertPanel(layout, sessionId, refKey, side = 'right', now = Date.now(), observe = '') {
   if (layout.panels.length >= MAX_PANELS) return ''
   const ref = find(layout, refKey) || layout.panels[layout.panels.length - 1]
   const grow = ref.grow / 2
   ref.grow = grow
-  const panel = { key: newKey(), sessionId, grow, focusedAt: now }
+  const panel = { key: newKey(), sessionId, observe, grow, focusedAt: now }
   layout.panels.splice(layout.panels.indexOf(ref) + (side === 'left' ? 0 : 1), 0, panel)
   layout.maximizedKey = ''
   layout.focusedKey = panel.key
@@ -46,19 +47,27 @@ export function insertPanel(layout, sessionId, refKey, side = 'right', now = Dat
 /**
  * Show a session beside the current one: focus it when shown, add a panel while there is room, otherwise
  * reuse the panel the user is least likely to be reading (not focused, idle first, least recently focused).
- * Returns { action: 'focus' | 'add' | 'replace', key }.
+ * observe opens one of the session's subagents. A reused panel showing a subagent gets a new key: its view
+ * is created again for the new content. Returns { action: 'focus' | 'add' | 'replace', key, previousKey }.
  */
-export function openBeside(layout, sessionId, { refKey = layout.focusedKey, isRunning = () => false, now = Date.now() } = {}) {
-  const shown = panelOf(layout, sessionId)
+export function openBeside(layout, sessionId, { refKey = layout.focusedKey, isRunning = () => false, now = Date.now(), observe = '' } = {}) {
+  const shown = panelOf(layout, sessionId, observe)
   if (shown) { focusPanel(layout, shown.key, now); return { action: 'focus', key: shown.key } }
-  const added = insertPanel(layout, sessionId, refKey, 'right', now)
+  const added = insertPanel(layout, sessionId, refKey, 'right', now, observe)
   if (added) return { action: 'add', key: added }
   const victim = layout.panels
     .filter(panel => panel.key !== layout.focusedKey)
-    .sort((left, right) => Number(isRunning(left.sessionId)) - Number(isRunning(right.sessionId)) || left.focusedAt - right.focusedAt)[0]
+    // The primary view keeps its own identity; it is replaced only when it is the one choice left.
+    .sort((left, right) => Number(left.key === PRIMARY_KEY && Boolean(observe)) - Number(right.key === PRIMARY_KEY && Boolean(observe))
+      || Number(isRunning(left.sessionId)) - Number(isRunning(right.sessionId)) || left.focusedAt - right.focusedAt)[0]
+  const previousKey = victim.key
+  const remount = Boolean(observe || victim.observe) && victim.key !== PRIMARY_KEY
   victim.sessionId = sessionId
+  victim.observe = observe
+  if (remount) victim.key = newKey()
+  if (layout.focusedKey === previousKey) layout.focusedKey = victim.key
   focusPanel(layout, victim.key, now)
-  return { action: 'replace', key: victim.key }
+  return { action: 'replace', key: victim.key, previousKey }
 }
 
 /**
@@ -74,6 +83,7 @@ export function closePanel(layout, key) {
     layout.panels.splice(index, 1)
     const at = layout.panels.indexOf(neighbor)
     primary.sessionId = neighbor.sessionId
+    primary.observe = neighbor.observe || ''
     primary.grow += neighbor.grow
     layout.panels.splice(at, 1, primary)
     if (layout.focusedKey === neighbor.key) layout.focusedKey = PRIMARY_KEY
@@ -138,13 +148,17 @@ export function resizePair(layout, leftKey, rightKey, leftWidth, rightWidth, del
   right.grow = grow - left.grow
 }
 
-/** A panel's view switched session by itself (new session, server-side replacement). */
-export function assignSession(layout, key, sessionId) {
+/**
+ * A panel's view switched session or agent by itself (new session, server-side replacement, the agent menu,
+ * a subagent that no longer exists falling back to the main agent).
+ */
+export function assignSession(layout, key, sessionId, observe = '') {
   const panel = find(layout, key)
-  if (!panel || !sessionId || panel.sessionId === sessionId) return ''
+  if (!panel || !sessionId || (panel.sessionId === sessionId && (panel.observe || '') === observe)) return ''
   panel.sessionId = sessionId
-  // Two panels never show one session: the newcomer gives way, unless it is the primary view.
-  const other = layout.panels.find(item => item !== panel && item.sessionId === sessionId)
+  panel.observe = observe
+  // Two panels never show one session's same agent: the newcomer gives way, unless it is the primary view.
+  const other = layout.panels.find(item => item !== panel && item.sessionId === sessionId && (item.observe || '') === observe)
   if (!other) return ''
   const leaving = panel.key === PRIMARY_KEY ? other : panel
   closePanel(layout, leaving.key)

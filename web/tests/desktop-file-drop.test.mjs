@@ -69,6 +69,35 @@ test('duplicate in-flight drops and completion after disposal cannot add attachm
   assert.equal(f.calls.filter(c => c.command.endsWith('unwatch_file_drops')).length, 1);
 });
 
+test('side by side views share one native channel and a drop reaches only the view under the pointer', async () => {
+  const calls = [], channels = [];
+  const refs = [{ kind: 'file', name: 'a.txt', absolutePath: 'C:\\a.txt', size: 1, mimeType: 'application/octet-stream' }];
+  const box = (left, right) => { const child = {}; return { child, target: { contains: item => item === child, getBoundingClientRect: () => ({ left, right, top: 0, bottom: 100, width: right - left, height: 100 }) } }; };
+  const left = box(0, 100), right = box(100, 200);
+  const scope = { devicePixelRatio: 1, document: { elementFromPoint: x => (x < 100 ? left : right).child }, __TAURI__: { core: {
+    Channel: class { constructor() { channels.push(this); this.id = channels.length; } },
+    invoke: async (command, args) => { calls.push({ command, args }); return command.endsWith('take_file_drop') ? refs : undefined; },
+  } } };
+  const view = side => { const state = { files: [], hover: [] }; state.dispose = connectDesktopFileDrops({ scope, getTarget: () => side.target, onHover: value => state.hover.push(value), onFiles: files => state.files.push(...files), onError: assert.fail }); return state; };
+  const a = view(left), b = view(right);
+  await tick();
+  assert.equal(channels.length, 1);
+  assert.equal(calls.filter(c => c.command.endsWith('|watch_file_drops')).length, 1);
+  await channels[0].onmessage({ type: 'over', position: { x: 150, y: 50 } });
+  assert.deepEqual([a.hover.at(-1), b.hover.at(-1)], [false, true]);
+  await channels[0].onmessage({ type: 'drop', id: 3, position: { x: 150, y: 50 } });
+  assert.deepEqual([a.files.length, b.files.length], [0, 1]);
+  await channels[0].onmessage({ type: 'drop', id: 4, position: { x: 20, y: 50 } });
+  assert.deepEqual([a.files.length, b.files.length], [1, 1]);
+  // The last view leaving releases the channel; a later view opens a fresh one.
+  b.dispose(); await tick();
+  assert.equal(calls.filter(c => c.command.endsWith('unwatch_file_drops')).length, 0);
+  a.dispose(); await tick();
+  assert.equal(calls.filter(c => c.command.endsWith('unwatch_file_drops')).length, 1);
+  view(left).dispose(); await tick();
+  assert.equal(channels.length, 2);
+});
+
 test('dispose during registration unregisters once; web is a no-op; old desktop reports incompatibility', async () => {
   let finish;
   const f = fixture(cmd => cmd.endsWith('|watch_file_drops') ? new Promise(resolve => { finish = resolve; }) : undefined);
