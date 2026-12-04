@@ -47,6 +47,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ env.SOURCE_REF }}
+          # Some regressions compare against earlier commits.
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -78,6 +80,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ env.SOURCE_REF }}
+          # Some regressions compare against earlier commits.
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -147,6 +151,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ env.SOURCE_REF }}
+          # Some regressions compare against earlier commits.
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -296,6 +302,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ env.SOURCE_REF }}
+          # Some regressions compare against earlier commits.
+          fetch-depth: 0
 
       - name: Download verified installer
         uses: actions/download-artifact@v4
