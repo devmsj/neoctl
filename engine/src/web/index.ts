@@ -63,6 +63,7 @@ import { prewarmTokenWorkers } from "../core/token-count-pool.js";
 import { createSubagentTools, type SubagentResumeHandler } from "../tasks/subagent-tools.js";
 import { TaskStore } from "../tasks/task-store.js";
 import type { TaskNotificationSource } from "../core/query.js";
+import { ParentWakeController } from "../agents/parent-wake.js";
 import { isModelReasoningArgument, parseReplCommand, helpText, replCommandDefinitions, type ModelReasoningArgument } from "../repl/commands.js";
 import { writeSessionMarkdownExport } from "../session/session-export.js";
 import type { CompactionReason, CompactionReport, CompactionResult } from "../context/compaction.js";
@@ -1235,6 +1236,8 @@ export class WebRepl {
   private readonly runtimeContextWaiting = new Set<WebSubscriber>();
   private readonly backgroundSessionRuns = new Map<string, WebBackgroundSessionRun>();
   private readonly suppressReattachedStreaming = new Set<QueryEngine>();
+  /** Starts a turn of the idle foreground session when its background subagents finish, fail or block. */
+  private readonly parentWake: ParentWakeController;
 
   private readonly demoSessions = new WeakMap<QueryEngine, DemoMode | null>();
   private readonly demoStatus = new WeakMap<QueryEngine, { key: string; active: boolean }>();
@@ -1316,8 +1319,17 @@ export class WebRepl {
     this.lines = this.initialHistory(runtime, lineId);
     this.lineId = lineId.current;
     this.status = initialStatus(runtime);
+    this.parentWake = new ParentWakeController({
+      sessionKey: () => this.runtime.engine.snapshot().session?.sessionDir || undefined,
+      candidates: (sessionKey) => this.runtime.taskStore.wakeCandidates?.(sessionKey) ?? [],
+      isIdle: () => this.canWakeForeground(),
+      startWake: () => this.startWakeRun(),
+      onLimitReached: (limit) => this.append(systemLine(`Background subagents woke this session ${limit} times without user input; further wakes wait for your next message (AGENT_SUBAGENT_WAKE_LIMIT).`)),
+    });
+    this.parentWake.markCurrentSeen();
     runtime.taskStore.subscribe(() => {
       this.broadcastSync();
+      this.parentWake.poke();
     });
     runtime.execProcessManager.subscribe(() => {
       this.dropInactiveTerminalOutput();
@@ -1954,6 +1966,7 @@ export class WebRepl {
     if (this.stoppingRun || this.immediateSend) return { ok: false, error: "正在停止上一轮请求，请稍后发送" };
     const trimmed = text.trim();
     if (!trimmed && attachments.length === 0) return { ok: true };
+    this.parentWake.noteUserInput();
     const command: ReturnType<typeof parseReplCommand> = this.replCommandsEnabled ? parseReplCommand(text) : { type: "input", text };
     if (this.busy && command.type === "new") {
       await this.detachRunningForeground("new session");
@@ -1971,6 +1984,7 @@ export class WebRepl {
 
   async submitImmediately(text: string, attachments: WebAttachmentPayload[] = []): Promise<{ ok: true; interrupted: boolean } | { ok: false; error: string }> {
     if (this.deletingSession) return actionFailure("SESSION_DELETING", "会话正在删除");
+    this.parentWake.noteUserInput();
     if (this.runControl().canResume) { const result = this.continueRun(text, attachments); return result.ok ? { ok: true, interrupted: false } : result; }
     if (this.isDemo()) { const result = await this.recordDemoInput(text, attachments); return result.ok ? { ok: true, interrupted: false } : result; }
     if (this.immediateSend) return { ok: false, error: "正在发送，请勿重复提交" };
@@ -2004,6 +2018,32 @@ export class WebRepl {
     this.queuedAttachments = [...(this.queuedAttachments ?? []), ...attachments].slice(0, 20);
   }
 
+  /** Idle in every sense: nothing running, stopping, queued, continuing, compacting or switching, and the
+   * execution is neither paused nor interrupted (those wait for the user). */
+  private canWakeForeground(): boolean {
+    return !this.deletingSession && !this.busy && !this.foregroundRun && !this.stoppingRun && !this.immediateSend
+      && !this.pendingContinuation && this.queuedInput === undefined && !this.compactingSession && this.sessionMutations === 0
+      && !this.demoStarting && !this.activeAbortController && !this.isDemo()
+      && (this.runtime.engine.canWake?.() ?? false);
+  }
+
+  /** A runtime-originated turn: no user line; the task notifications render as they are delivered. */
+  private startWakeRun(): boolean {
+    if (!this.canWakeForeground()) return false;
+    const run = this.runEngineTurn("", [], "wake").catch((error) => {
+      this.append({ kind: "error", text: error instanceof Error ? error.message : String(error) });
+      this.setBusy(false);
+      this.setStatus({ ...this.status, phase: "ready", detail: undefined });
+    });
+    this.foregroundRun = run;
+    run.finally(() => {
+      if (this.foregroundRun === run) this.foregroundRun = undefined;
+      // A notification that arrived after the wake turn's last request wakes again (bounded by the cap).
+      this.parentWake.poke();
+    }).catch(() => undefined);
+    return true;
+  }
+
   private startRun(text: string, attachments: WebAttachmentPayload[] = [], continuationOnly = false): void {
     const run = this.handleCommandOrPrompt(text, attachments, continuationOnly).catch((error) => {
       this.append({ kind: "error", text: error instanceof Error ? error.message : String(error) });
@@ -2013,6 +2053,8 @@ export class WebRepl {
     this.foregroundRun = run;
     run.finally(() => {
       if (this.foregroundRun === run) this.foregroundRun = undefined;
+      // Notifications that arrived after this run's last model request: wake the now idle session.
+      this.parentWake.poke();
     }).catch(() => undefined);
   }
 
@@ -2495,6 +2537,7 @@ export class WebRepl {
   pauseRun(): WebActionResult {
     if (this.runControl().canResume) return { ok: true };
     if (!this.runControl().canPause) return actionFailure("INVALID_REQUEST", "当前没有可暂停的会话执行");
+    this.parentWake.suppress();
     this.runtime.engine.markExecutionPaused();
     const queuedText = this.queuedInput;
     const queuedAttachments = this.queuedAttachments;
@@ -2510,6 +2553,7 @@ export class WebRepl {
   continueRun(text = "", attachments: WebAttachmentPayload[] = []): WebActionResult {
     if (this.deletingSession) return actionFailure("SESSION_DELETING", "会话正在删除");
     if (!this.runControl().canResume) return actionFailure("INVALID_REQUEST", "没有可恢复的执行，或续接请求已经提交");
+    this.parentWake.noteUserInput();
     const useQueue = !text.trim() && attachments.length === 0 && this.queuedInput !== undefined;
     const request = { engine: this.runtime.engine,
       text: text || (useQueue ? this.queuedInput! : ""),
@@ -2536,6 +2580,8 @@ export class WebRepl {
 
   async interrupt(): Promise<{ ok: true; interrupted: boolean }> {
     if (this.immediateSend) await this.immediateSend;
+    // A user Stop also stops subagent wakes of this session until the user sends again.
+    this.parentWake.suppress();
     this.demoSessions.get(this.runtime.engine)?.stop();
     const interrupted = await this.stopForegroundRun("Interrupted from neo web");
     return { ok: true, interrupted };
@@ -3331,7 +3377,13 @@ export class WebRepl {
       return;
     }
 
-    const promptPayload = await buildWebPromptPayload(command.text, attachments, this.runtime.engine.getWorkspacePaths()[0] ?? process.cwd());
+    return this.runEngineTurn(command.text, attachments, continuationOnly ? "continue" : "prompt");
+  }
+
+  /** One engine turn: a user prompt, a continuation of a paused/interrupted run, or a subagent wake. */
+  private async runEngineTurn(text: string, attachments: WebAttachmentPayload[], mode: "prompt" | "continue" | "wake"): Promise<void> {
+    const continuationOnly = mode !== "prompt";
+    const promptPayload = await buildWebPromptPayload(text, attachments, this.runtime.engine.getWorkspacePaths()[0] ?? process.cwd());
     const optimisticMessageId = `web-user-${this.lineId + 1}`;
     if (!continuationOnly) this.append({ kind: "user", text: promptPayload.displayText, messageId: optimisticMessageId });
     const optimisticImageIds = (promptPayload.blocks ?? [])
@@ -3353,7 +3405,8 @@ export class WebRepl {
         displayText: promptPayload.displayText,
         stopAfterTurn: () => this.queuedInput !== undefined,
       };
-      const stream = continuationOnly ? engine.continueExecution(options) : engine.sendUserText(promptPayload.text, options);
+      const stream = mode === "wake" ? engine.wakeForTaskNotifications(options)
+        : continuationOnly ? engine.continueExecution(options) : engine.sendUserText(promptPayload.text, options);
       let attachedDisplay = false;
       for await (const event of stream) {
         if (!attachedDisplay && attachments.length && !continuationOnly && this.runtime.engine === engine) {
