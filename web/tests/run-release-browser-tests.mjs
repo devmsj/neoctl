@@ -17,6 +17,7 @@ const files = [
   'appearance-surfaces-browser.test.mjs',
   'appearance-resources-browser.test.mjs',
   'color-picker-browser.test.mjs',
+  'native-controls-browser.test.mjs',
   'attachments-browser.test.mjs',
   'chrome-theme-browser.test.mjs',
   'composer-metrics-browser.test.mjs',

@@ -48,7 +48,7 @@ try {
     assert.equal(await delegate.locator('.agent-comm-part').count(), 2)
     assert.equal(await delegate.locator('.agent-comm-part').nth(1).locator('strong').innerText(), '无问题', 'reports render as markdown')
     const peer = delegate.locator('.agent-comm-peer.is-link').first()
-    assert.equal(await peer.getAttribute('title'), '查看子代理：接口核对')
+    assert.equal(await peer.getAttribute('data-tooltip'), '查看子代理：接口核对')
     assert.equal(await peer.evaluate(el => getComputedStyle(el).fontWeight), '600')
     const metaHeights = await delegate.locator('.agent-comm-meta').evaluateAll(els => els.map(el => Math.round(el.getBoundingClientRect().height)))
     assert.ok(metaHeights.every(height => height <= 20), `meta lines stay one light row: ${metaHeights}`)

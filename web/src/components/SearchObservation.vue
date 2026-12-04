@@ -16,7 +16,7 @@ defineProps({ view: { type: Object, required: true }, clamp: { type: Boolean, de
     <p v-if="view.summary" class="so-summary">{{ view.summary }}</p>
     <ol v-if="view.results.length" class="so-results">
       <li v-for="(item, index) in view.results" :key="index" class="so-item">
-        <a class="so-title" :href="clamp ? undefined : item.url" target="_blank" rel="noopener noreferrer" :title="item.url">{{ item.title }}</a>
+        <a class="so-title" :href="clamp ? undefined : item.url" target="_blank" rel="noopener noreferrer" :data-tooltip="item.url">{{ item.title }}</a>
         <div class="so-where"><span class="so-host">{{ item.host }}</span><span v-if="item.path" class="so-path">/{{ item.path }}</span><span v-if="item.published" class="so-date">{{ item.published }}</span></div>
         <p v-if="item.snippet" class="so-snippet">{{ item.snippet }}</p>
       </li>
