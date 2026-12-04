@@ -37,12 +37,9 @@
 :root[data-theme] .panel-page :is(.session-batch-modes, .session-batch-ranges) button.active { color: var(--chrome-accent) !important; background: var(--chrome-accent-soft) !important; }
 :root[data-theme] .session-batch-ranges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; }
 :root[data-theme] .session-batch-clock { margin-right: 4px; color: var(--chrome-faint); }
-:root[data-theme] .panel-page input.session-batch-date {
-  height: 28px; min-height: 28px; margin-left: 4px; padding: 2px 8px; width: auto;
-  font: inherit; color: var(--chrome-muted) !important; color-scheme: light;
-}
-:root[data-theme='dark'] .panel-page input.session-batch-date { color-scheme: dark; }
-:root[data-theme] .panel-page input.session-batch-date.active { border-color: var(--chrome-accent) !important; color: var(--chrome-accent) !important; }
+/* The date chip opens the app's calendar; it reads like its neighbours and shows the chosen day. */
+:root[data-theme] .panel-page .session-batch-ranges .session-batch-date { gap: 5px; padding-left: 8px; }
+:root[data-theme] .panel-page .session-batch-ranges .session-batch-date.open:not(.active) { color: var(--chrome-text) !important; background: var(--chrome-hover) !important; }
 :root[data-theme] .session-batch-check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; white-space: nowrap; }
 :root[data-theme] .session-batch-count { color: var(--chrome-faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
 :root[data-theme] .panel-page .session-batch-bar .page-icon-button { flex-basis: 30px; width: 30px; min-width: 30px; height: 30px; min-height: 30px; padding: 6px !important; }

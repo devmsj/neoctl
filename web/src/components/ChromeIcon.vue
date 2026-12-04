@@ -35,6 +35,7 @@ const paths = {
   quota: 'M4 15a7 7 0 1 1 12 0M10 10l4-4M7 16h6',
   memory: 'M5 5h10v10H5ZM8 8h4v4H8ZM7 2v3m6-3v3M7 15v3m6-3v3M2 7h3m-3 6h3m10-6h3m-3 6h3',
   clock: 'M10 6v4l3 2M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z',
+  calendar: 'M3.5 4.5h13v12h-13ZM3.5 8h13M7 2.5v3.5m6-3.5v3.5',
   fast: 'm11 2-7 9h5l-1 7 8-10h-6l1-6Z',
   queue: 'M3 5h11M3 10h6M3 15h6M17 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-4-2v2l1.5 1',
   sendNow: 'm4 4 9 6-9 6V4Zm12 0v12',

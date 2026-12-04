@@ -1,0 +1,61 @@
+/* Picker popovers (date, colour) replace the browser's native pickers. They render in <body>, use the
+   menu surface (raised, one line border, app radius) and override the generic dialog button chrome. */
+:root[data-theme] .neo-picker-popover {
+  position: fixed; z-index: 10000; box-sizing: border-box;
+  padding: 10px;
+  border: var(--appearance-border-width, 1px) solid var(--chrome-line) !important;
+  border-radius: var(--appearance-radius, 5px) !important;
+  background: var(--chrome-raised) !important; color: var(--chrome-text);
+  box-shadow: 0 10px 28px rgb(20 24 31 / 12%) !important;
+  font: calc(12px * var(--appearance-ui-scale, 1))/1.5 var(--appearance-ui-font, var(--chrome-sans));
+  animation: neo-picker-in .13s cubic-bezier(.2, .72, .2, 1) both;
+  outline: none;
+}
+:root[data-theme='dark'] .neo-picker-popover { box-shadow: 0 12px 32px rgb(0 0 0 / 42%) !important; }
+:root[data-theme] .neo-picker-popover.is-above { animation-name: neo-picker-in-above; }
+@keyframes neo-picker-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@keyframes neo-picker-in-above { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { :root[data-theme] .neo-picker-popover { animation: none; } }
+
+/* Buttons inside a popover: borderless, quiet, no press offset. */
+:root[data-theme] .neo-picker-popover button {
+  min-height: 0; margin: 0; border: 0 !important; border-radius: calc(var(--appearance-radius, 5px) - 1px) !important;
+  background: transparent !important; box-shadow: none !important; transform: none !important;
+  color: var(--chrome-text) !important; font: inherit; font-weight: 400 !important; cursor: pointer;
+}
+:root[data-theme] .neo-picker-popover button:hover:not(:disabled) { background: var(--chrome-hover) !important; }
+:root[data-theme] .neo-picker-popover button:focus-visible { outline: 2px solid var(--chrome-accent) !important; outline-offset: -2px !important; }
+:root[data-theme] .neo-picker-popover button:disabled { opacity: .3 !important; cursor: default !important; }
+:root[data-theme] .neo-picker-popover .neo-picker-icon {
+  display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0 !important;
+  color: var(--chrome-muted) !important;
+}
+:root[data-theme] .neo-picker-popover .neo-picker-icon:hover:not(:disabled) { color: var(--chrome-text) !important; }
+:root[data-theme] .neo-picker-popover .neo-picker-icon .chrome-icon { width: 14px; height: 14px; flex-basis: 14px; }
+
+/* Date: a Monday-first month grid. */
+.neo-date-trigger { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.neo-date-trigger .chrome-icon { width: 14px; height: 14px; flex-basis: 14px; }
+:root[data-theme] .neo-date-popover { width: max-content; }
+.neo-date-head { display: grid; grid-template-columns: 28px 1fr 28px; align-items: center; margin-bottom: 6px; }
+.neo-date-head strong { text-align: center; font-weight: 500; font-size: calc(13px * var(--appearance-ui-scale, 1)); color: var(--chrome-strong, var(--chrome-text)); font-variant-numeric: tabular-nums; }
+.neo-date-grid { display: grid; gap: 2px; }
+.neo-date-row { display: grid; grid-template-columns: repeat(7, calc(32px * var(--appearance-ui-scale, 1))); gap: 2px; }
+.neo-date-row > [role='gridcell'] { display: block; }
+.neo-date-weekday { display: grid; place-items: center; height: 26px; color: var(--chrome-faint); font-size: calc(11px * var(--appearance-ui-scale, 1)); }
+:root[data-theme] .neo-date-popover .neo-date-day {
+  position: relative; display: grid; place-items: center; width: 100%; height: calc(30px * var(--appearance-ui-scale, 1)); padding: 0 !important;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-theme] .neo-date-popover .neo-date-day.outside { color: var(--chrome-faint) !important; opacity: .6; }
+:root[data-theme] .neo-date-popover .neo-date-day.today { color: var(--chrome-accent) !important; }
+:root[data-theme] .neo-date-popover .neo-date-day.today::after {
+  content: ''; position: absolute; left: 50%; bottom: 4px; width: 3px; height: 3px; margin-left: -1.5px;
+  border-radius: 50%; background: currentColor;
+}
+:root[data-theme] .neo-date-popover .neo-date-day.selected { background: var(--chrome-accent-soft) !important; color: var(--chrome-accent) !important; font-weight: 600 !important; opacity: 1; }
+:root[data-theme] .neo-date-popover .neo-date-day:disabled { opacity: .28 !important; }
+@media (forced-colors: active) {
+  .neo-picker-popover { border: 1px solid CanvasText !important; }
+  :root[data-theme] .neo-date-popover .neo-date-day.selected { outline: 1px solid Highlight; }
+}
