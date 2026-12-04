@@ -1,0 +1,69 @@
+name: Desktop Rust cache
+
+# Release runs start from release tags, and a tag run can only restore caches saved on its own tag or on
+# the default branch. This keeps main's Rust caches warm (test and release profiles) so each release
+# compiles only what changed. Same shared keys as desktop-release.yml.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "desktop/src-tauri/**"
+      - ".github/workflows/desktop-rust-cache.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-rust-cache
+  cancel-in-progress: true
+
+env:
+  NEO_RELEASE_PAYLOAD: registry
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  warm:
+    name: Warm ${{ matrix.profile }} build cache
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        include:
+          - profile: test
+            key: desktop-tests
+          - profile: release
+            key: desktop-release
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.12.0"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+          shared-key: ${{ matrix.key }}
+
+      - name: Prepare bundled resources for the build script
+        run: |
+          npm ci --prefix desktop --registry=https://registry.npmjs.org
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run bundle:prepare --prefix desktop
+
+      - name: Build tests
+        if: matrix.profile == 'test'
+        working-directory: desktop/src-tauri
+        run: cargo test --lib --bins --locked --no-run
+
+      - name: Build release updater (release dependencies)
+        if: matrix.profile == 'release'
+        run: npm run updater --prefix desktop

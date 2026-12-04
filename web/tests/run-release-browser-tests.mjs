@@ -59,7 +59,14 @@ const files = [
   'right-panel-browser.test.mjs',
   'runtime-tool-list-browser.test.mjs',
 ].map(file => `tests/${file}`)
-const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...files], {
+// RELEASE_BROWSER_SHARD=i/n runs every n-th file starting at i (1-based), so CI can split the suite across
+// runners; files inside one run stay sequential (browsers and fixture servers share the machine).
+const shard = /^(\d+)\/(\d+)$/.exec(process.env.RELEASE_BROWSER_SHARD || '')
+const [index, count] = shard ? [Number(shard[1]), Number(shard[2])] : [1, 1]
+if (index < 1 || index > count) throw new Error(`Invalid RELEASE_BROWSER_SHARD ${process.env.RELEASE_BROWSER_SHARD}`)
+const selected = files.filter((_, position) => position % count === index - 1)
+console.log(`[release-browser] shard ${index}/${count}: ${selected.length} of ${files.length} files`)
+const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...selected], {
   cwd: fileURLToPath(new URL('../', import.meta.url)),
   env: process.env,
   stdio: 'inherit',
