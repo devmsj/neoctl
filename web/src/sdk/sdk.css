@@ -1,0 +1,17 @@
+/* The element a session view lives in. It stands in for the page (see postcss-neo-scope.mjs): the
+   host gives it a size; its dialogs open inside it and fit its box. */
+:root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  contain: layout paint;
+  container-type: size;
+}
+.neo-sdk-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.neo-sdk-layer { position: absolute; inset: 0; z-index: 60; }
+.neo-sdk-layer:empty { display: none; }
+.neo-sdk-layer :is([role='dialog'], [role='alertdialog']) { max-width: calc(100cqw - 24px) !important; max-height: calc(100cqh - 24px) !important; }

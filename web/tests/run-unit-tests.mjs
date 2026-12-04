@@ -46,6 +46,7 @@ const files = [
   'incremental-markdown.test.mjs',
   'session-transport.test.mjs',
   'session-environment.test.mjs',
+  'postcss-neo-scope.test.mjs',
   'math-markdown.test.mjs',
   'neow.test.mjs',
   'observability-preservation.test.mjs',

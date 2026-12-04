@@ -3,6 +3,12 @@
   "version": "0.1.66",
   "description": "Neo browser workspace with an embedded agent runtime.",
   "type": "module",
+  "exports": {
+    "./sdk": "./dist-sdk/neo-session.js",
+    "./sdk/style.css": "./dist-sdk/style.css",
+    "./package.json": "./package.json",
+    "./*": "./*"
+  },
   "engines": {
     "node": ">=20"
   },
@@ -17,7 +23,8 @@
     "test:plugins": "npm --prefix ../engine run build && node --test tests/plugins.test.mjs tests/plugin-settings.test.mjs tests/tool-settings.test.mjs",
     "test:monitoring": "node --test tests/cpa-quota.test.mjs tests/memory-monitor.test.mjs",
     "test:image-create-browser": "npm run build && node tests/image-create-browser.test.mjs",
-    "build": "vite build",
+    "build": "vite build && npm run build:sdk",
+    "build:sdk": "vite build --config vite.sdk.config.mjs",
     "test:cli": "node --test tests/neow.test.mjs",
     "prestart": "npm run build",
     "start": "node server.mjs",
@@ -52,6 +59,7 @@
   "files": [
     "bin/neow.mjs",
     "dist",
+    "dist-sdk",
     "plugins",
     "server.mjs",
     "appearance-store.mjs",
