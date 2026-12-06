@@ -165,7 +165,7 @@ test("wake candidates: completions, failures and blocking reports; never drafts,
   add("failed"); store.fail("failed", "boom");
   add("stopped"); store.kill("stopped", "Task stopped");
   const drafting = add("drafting"); recordMilestone(drafting, "halfway", "draft");
-  const toolFailure = add("toolfail"); toolFailure.progress.journal = { seq: 1, milestones: [], tools: { terminal_run: { calls: 1, failed: 1 } }, lastFailure: { seq: 1, at: "", tool: "terminal_run" } };
+  const toolFailure = add("toolfail"); toolFailure.progress.journal = { seq: 1, milestones: [], tools: { terminal_run: { calls: 1, failed: 1 } }, lastFailure: { seq: 1, at: "", tool: "terminal_run", streak: 1 } };
   const asking = add("asking"); recordMilestone(asking, "need a decision", "incomplete");
   const candidates = store.wakeCandidates(undefined).sort();
   assert.deepEqual(candidates, ["asking:1:report:1", "blocked:1:completed", "done:1:completed", "failed:1:failed"]);
