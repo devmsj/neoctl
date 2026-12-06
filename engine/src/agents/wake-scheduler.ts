@@ -9,7 +9,7 @@ export interface WakeRecord {
   reason?: string; firedAt?: string; taskKey?: string;
 }
 interface WakeEvent { catchup?: boolean; batchId?: string; agenda?: string; wakeId: string; sessionId: string; at: string; status: Exclude<WakeStatus, "scheduled" | "pending"> | "error"; reason?: string }
-interface Counter { suppressed?: boolean; workersRunning?: boolean; failures?: number; retryAt?: number }
+interface Counter { suppressed?: boolean; workersRunning?: boolean; failures?: number; retryAt?: number; failureSince?: number; lastError?: string }
 interface Table { version: 1; records: WakeRecord[]; events: WakeEvent[]; counters: Record<string, Counter> }
 /** Two-phase delivery: resolve a ready recipient, then submit the batch with a durable acceptance callback. */
 export type WakeRecipient = { status: "pending" | "missed"; reason: string; retry?: boolean } | {
@@ -30,7 +30,7 @@ export function alarmAgenda(records: WakeRecord[], now: number, recovered = fals
 export class WakeScheduler {
   private table: Table;
   private readonly recovering = new Set<string>();
-  private readonly inflight = new Map<string, { source: "alarm" | "restart_catchup" | "subagent"; startedAt: string; wakeId: string }>();
+  private readonly inflight = new Map<string, string>();
   private listeners = new Set<(ids: ReadonlySet<string>) => void>();
   private dirty?: Set<string>;
   subscribe(listener: () => void, sessionId?: string) {
@@ -77,23 +77,20 @@ export class WakeScheduler {
   }
   list(sessionId: string) { return this.table.records.filter(r => r.sessionId === sessionId).map(r => ({ ...r })); }
   events(sessionId: string) { return this.table.events.filter(e => e.sessionId === sessionId).map(e => ({ ...e })); }
-  /** Read-only projection; never opens a session or a model stream. */
-  overview(titles: Map<string, string>, recentCount: number, sessionId?: string) {
-    const rows = new Map(this.table.records.map(r => [r.id, r]));
-    const title = (id: string) => titles.get(id) || id;
-    const upcoming = this.table.records.filter(r => (!sessionId || r.sessionId === sessionId) && !r.taskKey && live(r)).map(r => {
-      const retryAt = this.table.counters['session:' + r.sessionId]?.retryAt;
-      return { wakeId: r.id, sessionId: r.sessionId, title: title(r.sessionId), note: r.note, dueAt: r.dueAt,
-        status: r.status, reason: r.reason, ...(retryAt && retryAt > this.now() && retryAt >= Date.parse(r.dueAt) ? { retry: true, retryAt: iso(retryAt) } : {}) };
-    }).sort((a, b) => a.dueAt.localeCompare(b.dueAt));
-    const running = [...this.inflight].filter(([id]) => !sessionId || id === sessionId).map(([sessionId, run]) => ({ sessionId, title: title(sessionId), ...run }));
-    const recent = this.table.events.filter(e => !sessionId || e.sessionId === sessionId).slice(-recentCount).reverse().map(e => {
-      const r = rows.get(e.wakeId), delayMs = r ? Math.max(0, Date.parse(e.at) - Date.parse(r.dueAt)) : 0;
-      return { at: e.at, sessionId: e.sessionId, title: title(e.sessionId), wakeId: e.wakeId, dueAt: r?.dueAt, delayMs,
-        kind: e.status === "fired" && (e.catchup || delayMs >= 1000) ? "late" : e.status, summary: (e.reason || r?.note || e.status).slice(0, 200) };
-    });
-    return { upcoming, running, recent };
+  /** Tagged attention entries can later include decisions. Transient model failures stay out of this view. */
+  overview(id: string) {
+    const upcoming = this.table.records.filter(r => r.sessionId === id && !r.taskKey && live(r)).map(r => ({
+      wakeId: r.id, note: r.note, dueAt: r.dueAt, status: r.status === "scheduled" ? "scheduled" : "queued",
+    })).sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+    const state = this.table.counters['session:' + id];
+    const attention: Array<{ kind: "user_paused" | "persistent_error"; reason: string; since?: string }> = [];
+    if (state?.suppressed) attention.push({ kind: "user_paused", reason: "Automatic wakes wait for user input or Continue." });
+    if ((state?.failures ?? 0) >= 2 && state?.failureSince !== undefined && this.now() >= state.failureSince + this.attentionMs)
+      attention.push({ kind: "persistent_error", since: iso(state.failureSince), reason: state.lastError || "Repeated wake errors." });
+    return { upcoming, attention };
   }
+  private attentionNotified = new Map<string, number>();
+  private readonly attentionMs = delay(process.env.AGENT_BUTLER_ERROR_ATTENTION_MS, 30 * 60_000);
   cancelOwned(wakeId: string) {
     const r = this.table.records.find(r => r.id === wakeId && !r.taskKey && live(r));
     return r ? this.cancel(r.sessionId, wakeId) : undefined;
@@ -114,15 +111,18 @@ export class WakeScheduler {
       if (!this.inflight.has(id)) for (const r of t.records) if (stale.some(s => s.id === r.id)) this.finish(t, r, "cancelled", iso(this.now()), "Worker update is no longer pending.");
     }); this.poke();
   }
-  result(id: string, failed: boolean) {
+  result(id: string, failed: boolean, reason = "Wake turn interrupted by a model or runtime error.") {
     if (!failed && !this.table.counters[`session:${id}`]?.failures) return;
     this.commit(id, t => {
       const c = this.counter(t, id);
       const run = this.inflight.get(id);
-      if (failed && run) t.events.push({ status: "error", sessionId: id, wakeId: run.wakeId, at: iso(this.now()), reason: "Wake turn interrupted by a model or runtime error." });
+      c.failureSince = failed ? c.failureSince ?? this.now() : undefined;
+      c.lastError = failed ? reason.slice(0, 200) : undefined;
+      if (failed && run) t.events.push({ status: "error", sessionId: id, wakeId: run, at: iso(this.now()), reason: c.lastError });
       c.failures = failed ? (c.failures ?? 0) + 1 : 0;
       c.retryAt = failed ? this.now() + Math.min(delay(process.env.AGENT_BUTLER_BACKOFF_MAX_MS, 600_000), delay(process.env.AGENT_BUTLER_BACKOFF_BASE_MS, 30_000) * 2 ** Math.min(30, c.failures - 1)) : undefined;
     });
+    this.poke();
   }
   schedule(sessionId: string, due: number, note: string) {
     const now = this.now();
@@ -195,7 +195,7 @@ export class WakeScheduler {
       // Still live on disk until the engine accepts the agenda at the first provider request boundary.
       // An unacknowledged claim dies with this process; on restart it is eligible again.
       const recovered = records.some(r => this.recovering.has(r.id));
-      this.inflight.set(id, { source: recovered ? "restart_catchup" : records.every(r => r.taskKey) ? "subagent" : "alarm", startedAt: iso(now), wakeId: records[0]!.id });
+      this.inflight.set(id, records[0]!.id);
       this.invalidate(id);
       let acknowledged = false;
       const wake = alarmAgenda(records, now, recovered);
@@ -211,6 +211,11 @@ export class WakeScheduler {
     }
     this.delivery.sweep?.(id => this.table.records.some(r => r.sessionId === id && live(r)));
     const future = this.table.records.filter(r => r.status === "scheduled" && !this.inflight.has(r.sessionId)).map(r => Date.parse(r.dueAt));
+    for (const [key, c] of Object.entries(this.table.counters)) if (c.failureSince !== undefined && (c.failures ?? 0) >= 2) {
+      const due = c.failureSince + this.attentionMs;
+      if (due > now) future.push(due);
+      else if (this.attentionNotified.get(key) !== c.failureSince) { this.attentionNotified.set(key, c.failureSince); this.invalidate(key.slice(8)); }
+    }
     if (future.length || retry) this.arm(Math.min(retry ? 1000 : Infinity, future.reduce((min, time) => Math.min(min, time - now), Infinity)));
   }
   close() { this.listeners.clear(); this.closed = true; this.dispose(); }

@@ -527,12 +527,12 @@ test('butler creation, filtered lists and alarm inspection stay inside the ownin
   const alarm = host.scheduler.schedule(sessionId, Date.now() + 60_000, 'Check the report.');
   assert.match(new TextDecoder().decode((await change).value), /butler.changed/);
   const overview = async cookie => (await f.request('/api/butler/overview?sessionId=' + sessionId, cookie)).json();
-  const info = await overview(alice); assert.ok(Date.parse(info.core.startedAt)); assert.equal(info.upcoming[0].wakeId, alarm.id);
-  assert.equal(info.upcoming[0].title, sessionId); assert.equal(info.upcoming.length, 1); assert.deepEqual(info.executors, { running: 0, unhandled: 0, interrupted: 0, items: [] });
-  assert.equal('coverageGap' in info.core, false); assert.equal((await f.request('/api/butler/overview?sessionId=' + sessionId, bob)).status, 404);
+  const info = await overview(alice); assert.deepEqual(Object.keys(info).sort(), ['attention', 'upcoming']); assert.equal(info.upcoming[0].wakeId, alarm.id);
+  assert.equal(info.upcoming[0].note, alarm.note); assert.equal(info.upcoming.length, 1); assert.deepEqual(info.attention, []);
+  assert.equal((await f.request('/api/butler/overview?sessionId=' + sessionId, bob)).status, 404);
   assert.equal((await f.request('/api/butler/cancel', bob, { wakeId: alarm.id })).status, 404);
   const admin = await f.login('Admin'); assert.equal((await f.request('/api/butler/overview?ownerUsername=Alice', admin)).status, 403);
   assert.equal((await f.request('/api/butler/cancel', alice, { wakeId: alarm.id })).status, 200);
-  const after = await overview(alice); assert.equal(after.upcoming.length, 0); assert.equal(after.recent[0].kind, 'cancelled');
+  const after = await overview(alice); assert.equal(after.upcoming.length, 0); assert.equal((await (await f.request(alarms, alice)).json()).events.at(-1).status, 'cancelled');
   controller.abort();
 });

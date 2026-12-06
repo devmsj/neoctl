@@ -56,3 +56,15 @@ test("failed wake backoff is durable and a pending alarm survives until retry", 
   assert.equal(f.agendas.length, 0); assert.match(f.store.list("s")[0]!.reason!, /interrupted/);
   f.advance(2); await f.tick(); assert.equal(f.agendas.length, 1);
 });
+
+test("attention shows a pause or sustained repeated wake failures, never transient backoff", async t => {
+  const f = fixture(t), id = 's';
+  f.store.result(id, true, 'model_error'); f.advance(30 * 60_000); assert.deepEqual(f.store.overview(id).attention, []);
+  f.store.result(id, false); f.store.result(id, true, 'model_error'); f.store.result(id, true, 'unexpected_termination');
+  f.advance(30 * 60_000 - 1); assert.deepEqual(f.store.overview(id).attention, []);
+  f.restart(); let changes = 0; f.store.subscribe(() => changes++, id); f.advance(1); await f.tick();
+  assert.equal(changes, 1); assert.equal(f.store.overview(id).attention[0]?.reason, 'unexpected_termination');
+  f.store.result(id, false); assert.deepEqual(f.store.overview(id).attention, []);
+  f.store.suppress(id); assert.equal(f.store.overview(id).attention[0]?.kind, 'user_paused');
+  f.store.userInput(id); assert.deepEqual(f.store.overview(id).attention, []);
+});

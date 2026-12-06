@@ -61,8 +61,7 @@ test("background wake slots queue other sessions; an active writer cannot be rec
   const due = Date.now() + 100; store.schedule("A", due, "Review A."); store.schedule("B", due, "Review B."); h.router.enableAlarmDelivery(h.root);
   await waitFor(() => h.requests.length === 1, "first request"); await new Promise(r => setTimeout(r, 250));
   assert.deepEqual(h.loads, ["A"]); assert.match(store.list("B")[0]!.reason!, /slot/); assert.deepEqual(await h.router.runningSessionIds(), ["A"]);
-  const overview = await h.router.butlerOverview(10); assert.deepEqual(overview!.running.map(r => [r.sessionId, r.source]), [["A", "alarm"]]);
-  assert.equal(overview!.upcoming[0]!.sessionId, "B");
+  const overview = await h.router.butlerOverview("B"); assert.equal(overview?.upcoming[0]?.status, "queued");
   finish(); await waitFor(() => h.requests.length === 2, "queued session starts after A releases its slot"); assert.deepEqual(h.loads, ["A", "B"]);
   await waitFor(() => h.router.activeScopes().length === 0, "both idle hubs retire");
 });

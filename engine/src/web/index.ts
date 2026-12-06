@@ -975,22 +975,17 @@ function parseResumeFlag(value: string | undefined): boolean {
   return ["1", "true", "yes", "latest"].includes(value.toLowerCase());
 }
 
-const CORE_STARTED_AT = new Date(Date.now() - process.uptime() * 1000).toISOString();
-
 export class WebRuntimeRouter {
   private normalRoot?: string;
   private wakeRoot?: string;
-  async butlerOverview(count: number, sessionId?: string) {
-    const core = { startedAt: CORE_STARTED_AT };
-    if (!this.wakeRoot || !this.normalRoot) return { core, upcoming: [], running: [], recent: [] };
-    const summaries = await SessionStore.list({ rootDir: this.normalRoot, mode: "butler" });
-    const titles = new Map(summaries.map(s => [s.sessionId, s.title || s.sessionId]));
-    if (sessionId && !titles.has(sessionId)) return undefined;
-    const owner = sessionId ? await this.get({ sessionId }) : undefined;
-    return { core, ...wakeHost(this.wakeRoot).scheduler.overview(titles, count, sessionId), ...(owner ? { executors: owner.executorSummary() } : {}) };
+  async butlerOverview(sessionId: string) {
+    if (!this.normalRoot || !this.wakeRoot) return undefined;
+    const rows = await SessionStore.list({ rootDir: this.normalRoot, mode: "butler" });
+    if (!rows.some(s => s.sessionId === sessionId)) return undefined;
+    return wakeHost(this.wakeRoot).scheduler.overview(sessionId);
   }
-  async subscribeButlerEvents(res: ServerResponse, sessionId?: string) {
-    if (sessionId && !await this.butlerOverview(1, sessionId)) return sendJson(res, { error: "Butler session not found." }, 404);
+  async subscribeButlerEvents(res: ServerResponse, sessionId: string) {
+    if (!await this.butlerOverview(sessionId)) return sendJson(res, { error: "Butler session not found." }, 404);
     res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
     const changed = () => { if (!res.destroyed && !res.writableEnded && !res.write("event: butler.changed\ndata: {}\n\n")) res.end(); };
     const off = this.wakeRoot && wakeHost(this.wakeRoot).scheduler.subscribe(changed, sessionId);
@@ -2157,17 +2152,6 @@ export class WebRepl {
     return pending;
   }
 
-  executorSummary() {
-    const store = this.runtime.taskStore, dir = this.runtime.engine.snapshot().session!.sessionDir;
-    const tasks = store.listInSession(dir).filter(t => t.type === "agent");
-    const interrupted = new Set(store.recoverableInterruptedTasks(dir).map(t => t.taskId));
-    const items = tasks.flatMap(t => {
-      const group = !store.isTerminal(t) ? "running" : interrupted.has(t.taskId) ? "interrupted" : !t.notified && (t.status === "completed" || t.status === "failed") ? "unhandled" : undefined;
-      return group ? [{ taskId: t.taskId, agentId: t.agentId, status: t.status, group, description: t.description }] : [];
-    });
-    return { running: items.filter(t => t.group === "running").length, unhandled: items.filter(t => t.group === "unhandled").length, interrupted: interrupted.size, items };
-  }
-  private workerSignature?: string;
   private readonly butlerDirs = new Set<string>();
   private watchButlerWorkers() {
     const s = this.runtime.engine.snapshot().session;
@@ -2183,10 +2167,6 @@ export class WebRepl {
         const prefix = t.taskId + ':' + t.runGeneration + ':';
         for (const key of keys.filter(k => k.startsWith(prefix))) candidates.set(key, 'Review subagent ' + t.agentId + ' (task ' + t.taskId + ', status: ' + t.status + ').');
         if (interrupted.includes(t)) candidates.set(prefix + 'interrupted', 'Review recoverable interrupted subagent ' + t.agentId + ' (task ' + t.taskId + ', status: killed).');
-      }
-      if (dir === this.runtime.engine.snapshot().session?.sessionDir) {
-        const signature = tasks.map(t => [t.taskId, t.runGeneration, t.status, t.notified].join(':')).join('|');
-        if (signature !== this.workerSignature) { this.workerSignature = signature; wakeHost(path.dirname(dir)).scheduler.invalidate(path.basename(dir)); }
       }
       wakeHost(path.dirname(dir)).scheduler.observeWorkers(path.basename(dir), tasks.some(t => !store.isTerminal(t)), candidates);
       if (dir !== this.runtime.engine.snapshot().session?.sessionDir && !tasks.some(t => !store.isTerminal(t))) this.butlerDirs.delete(dir);
@@ -2212,7 +2192,7 @@ export class WebRepl {
       if (!this.startWakeRun(wake, () => { ack(); accepted = true; })) throw new Error("Session is no longer idle.");
       await this.foregroundRun;
       const state = engine.getExecutionState();
-      if (state?.reason !== "user_pause" && !this.parentWake.isSuppressed()) s.scheduler.result(s.id, !accepted || state?.status !== "completed");
+      if (state?.reason !== "user_pause" && !this.parentWake.isSuppressed()) s.scheduler.result(s.id, !accepted || state?.status !== "completed", accepted ? state?.reason ?? "runtime_error" : "Wake turn ended before its first model request.");
     } };
   }
   private noteWakeInput() {
@@ -3960,11 +3940,15 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     if (req.method === "GET" && url.pathname === "/vendor/highlight-theme.css") return sendFile(res, highlightThemeAssetPath, "text/css; charset=utf-8");
     if (url.pathname === "/api/prompt-config") return handlePromptConfigRequest(req, res);
     if (req.method === "GET" && url.pathname === "/api/butler/overview") {
-      const count = Number(url.searchParams.get("recent") ?? 20);
-      const data = await router.butlerOverview(Number.isSafeInteger(count) ? Math.max(1, Math.min(100, count)) : 20, optionalSearchParam(url, "sessionId"));
+      const id = optionalSearchParam(url, "sessionId");
+      if (!id) return sendJson(res, { error: "sessionId is required." }, 400);
+      const data = await router.butlerOverview(id);
       return data ? sendJson(res, data) : sendJson(res, { error: "Butler session not found." }, 404);
     }
-    if (req.method === "GET" && url.pathname === "/api/butler/events") return await router.subscribeButlerEvents(res, optionalSearchParam(url, "sessionId"));
+    if (req.method === "GET" && url.pathname === "/api/butler/events") {
+      const id = optionalSearchParam(url, "sessionId");
+      return id ? await router.subscribeButlerEvents(res, id) : sendJson(res, { error: "sessionId is required." }, 400);
+    }
     if (req.method === "POST" && url.pathname === "/api/butler/cancel") {
       if (url.searchParams.has("observe")) return sendJson(res, { error: "Observer views are read-only." }, 409);
       const body = await readJsonBody<{ wakeId?: string }>(req);
