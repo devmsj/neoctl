@@ -41,7 +41,7 @@ export class RouterWakeDelivery<R extends AlarmRuntime> implements WakeDelivery 
       if (!runtime) { release(); return error ? { status: "pending", reason: error, retry: true } : { status: "missed", reason: "Owning butler session no longer exists." }; }
       const target = runtime.alarmRecipient(id);
       if (target.status !== "ready") { release(); this.router.release(id, runtime); return target; }
-      // Ready is a one-tick capability. A capped batch never calls deliver; release that unused reservation too.
+      // Ready is a one-tick capability. Release an unused reservation too.
       let started = false;
       queueMicrotask(() => { if (!started) { release(); this.router.release(id, runtime); } });
       return { ...target, deliver: async (agenda, ack) => {

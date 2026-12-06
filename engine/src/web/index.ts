@@ -2110,19 +2110,16 @@ export class WebRepl {
     if (this.currentSessionId() !== id) return { status: "pending", reason: "Session is not foreground in this runtime.", retry: true };
     if (!this.butlerSession()) return { status: "missed", reason: "Owning session is not a butler." };
     const execution = this.runtime.engine.getExecutionState();
-    if (this.parentWake.isSuppressed() || execution?.status === "paused" && execution.reason === "user_pause") return { status: "missed", reason: "Session was stopped, paused or interrupted." };
+    if (this.parentWake.isSuppressed() || execution?.status === "paused" && execution.reason === "user_pause") return { status: "missed", reason: "Session was stopped or paused." };
     if (!this.canWakeForeground()) return { status: "pending", reason: BUSY_REASON, retry: true };
-    return { status: "ready", notice: text => this.alarmNotice(text), deliver: async (wake, ack) => {
+    return { status: "ready", deliver: async (wake, ack) => {
       const s = this.butlerSession()!, engine = this.runtime.engine;
-      if (!this.startWakeRun(wake, ack)) throw new Error("Session is no longer idle.");
+      let accepted = false;
+      if (!this.startWakeRun(wake, () => { ack(); accepted = true; })) throw new Error("Session is no longer idle.");
       await this.foregroundRun;
-      s.scheduler.result(s.id, engine.getExecutionState()?.status !== "completed");
+      const state = engine.getExecutionState();
+      if (state?.reason !== "user_pause" && !this.parentWake.isSuppressed()) s.scheduler.result(s.id, !accepted || state?.status !== "completed");
     } };
-  }
-  private alarmNotice(text: string) {
-    const message = createTextMessage("system", text);
-    void this.runtime.engine.recordDisplayMessage(message).catch(error => console.error("Wake notice failed", error));
-    this.append(systemLine(text)); this.broadcastSync();
   }
   private noteWakeInput() {
     this.parentWake.noteUserInput(); const s = this.butlerSession(); s?.scheduler.userInput(s.id);
@@ -3503,7 +3500,7 @@ export class WebRepl {
   /** One engine turn: a user prompt, a continuation of a paused/interrupted run, or a subagent wake. */
   private async runEngineTurn(text: string, attachments: WebAttachmentPayload[], mode: "prompt" | "continue" | "wake", agenda?: SystemWake, acknowledgeWake?: () => void): Promise<void> {
     const continuationOnly = mode !== "prompt";
-    const promptPayload = mode === "wake" ? { text: "", displayText: "", blocks: undefined } : await buildWebPromptPayload(text, attachments, this.runtime.engine.getWorkspacePaths()[0] ?? process.cwd());
+    const promptPayload = agenda ? { text: "", displayText: "", blocks: undefined } : await buildWebPromptPayload(text, attachments, this.runtime.engine.getWorkspacePaths()[0] ?? process.cwd());
     const optimisticMessageId = `web-user-${this.lineId + 1}`;
     if (!continuationOnly) this.append({ kind: "user", text: promptPayload.displayText, messageId: optimisticMessageId });
     const optimisticImageIds = (promptPayload.blocks ?? [])

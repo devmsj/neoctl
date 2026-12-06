@@ -3,22 +3,22 @@ import fs from "node:fs";
 import path from "node:path";
 
 export interface SystemWake { source: string; agenda: string }
-export type WakeStatus = "scheduled" | "pending" | "fired" | "missed" | "cancelled" | "capped";
+export type WakeStatus = "scheduled" | "pending" | "fired" | "missed" | "cancelled";
 export interface WakeRecord {
   id: string; sessionId: string; createdAt: string; dueAt: string; note: string; status: WakeStatus;
   reason?: string; firedAt?: string; taskKey?: string;
 }
 interface WakeEvent { wakeId: string; sessionId: string; at: string; status: Exclude<WakeStatus, "scheduled" | "pending">; reason?: string }
-interface Counter { day: string; count: number; consecutive: number; suppressed?: boolean; noticed?: string; workersRunning?: boolean; failures?: number; retryAt?: number }
+interface Counter { suppressed?: boolean; workersRunning?: boolean; failures?: number; retryAt?: number }
 interface Table { version: 1; records: WakeRecord[]; events: WakeEvent[]; counters: Record<string, Counter> }
 /** Two-phase delivery: resolve a ready recipient, then submit the batch with a durable acceptance callback. */
 export type WakeRecipient = { status: "pending" | "missed"; reason: string; retry?: boolean } | {
-  status: "ready"; deliver(wake: SystemWake, acknowledge: () => void): Promise<void>; notice(message: string): void;
+  status: "ready"; deliver(wake: SystemWake, acknowledge: () => void): Promise<void>;
 };
 export interface WakeDelivery { recipient(sessionId: string): WakeRecipient; sweep?(active: (id: string) => boolean): void }
 
 const iso = (ms: number) => new Date(ms).toISOString();
-const limit = (raw: string | undefined, fallback: number) => raw?.trim() && Number.isSafeInteger(+raw) && +raw >= 0 ? +raw : fallback;
+const delay = (raw: string | undefined, fallback: number) => raw?.trim() && Number.isSafeInteger(+raw) && +raw >= 0 ? +raw : fallback;
 const live = (r: WakeRecord) => r.status === "pending" || r.status === "scheduled";
 // English runtime/model-facing agenda, not a synthesized user message. Notes are data supplied by the butler.
 export function alarmAgenda(records: WakeRecord[], now: number, recovered = false): SystemWake {
@@ -33,8 +33,6 @@ export class WakeScheduler {
   private readonly inflight = new Set<string>();
   private timer?: NodeJS.Timeout;
   private readonly file: string;
-  private readonly daily = limit(process.env.AGENT_BUTLER_DAILY_WAKE_LIMIT, 24);
-  private readonly consecutive = limit(process.env.AGENT_BUTLER_CONSECUTIVE_WAKE_LIMIT, 5);
   constructor(root: string, private readonly delivery: WakeDelivery, private readonly now = Date.now) {
     this.file = path.join(root, ".butler-wakes.json");
     try {
@@ -77,16 +75,17 @@ export class WakeScheduler {
     const stale = records.filter(r => live(r) && !candidates.has(r.taskKey!));
     if (!add.length && (!stale.length || this.inflight.has(id)) && !!this.table.counters['session:' + id]?.workersRunning === running) return;
     this.commit(t => {
-      this.counter(t, id, this.now()).workersRunning = running;
+      this.counter(t, id).workersRunning = running;
       for (const [key, note] of add) t.records.push(this.taskRecord(id, key, note));
       if (!this.inflight.has(id)) for (const r of t.records) if (stale.some(s => s.id === r.id)) this.finish(t, r, "cancelled", iso(this.now()), "Worker update is no longer pending.");
     }); this.poke();
   }
   result(id: string, failed: boolean) {
+    if (!failed && !this.table.counters[`session:${id}`]?.failures) return;
     this.commit(t => {
-      const c = this.counter(t, id, this.now());
+      const c = this.counter(t, id);
       c.failures = failed ? (c.failures ?? 0) + 1 : 0;
-      c.retryAt = failed ? this.now() + Math.min(300_000, 1000 * 2 ** Math.min(9, c.failures - 1)) : undefined;
+      c.retryAt = failed ? this.now() + Math.min(delay(process.env.AGENT_BUTLER_BACKOFF_MAX_MS, 600_000), delay(process.env.AGENT_BUTLER_BACKOFF_BASE_MS, 30_000) * 2 ** Math.min(30, c.failures - 1)) : undefined;
     });
   }
   schedule(sessionId: string, due: number, note: string) {
@@ -107,24 +106,15 @@ export class WakeScheduler {
     this.commit(t => this.finish(t, t.records.find(r => r.id === wakeId)!, "cancelled", iso(this.now())));
     this.poke(); return { wakeId, dueAt: match.dueAt };
   }
-  private counter(t: Table, id: string, now: number): Counter {
-    const key = `session:${id}`, day = iso(now).slice(0, 10);
-    const c = t.counters[key] ??= { day, count: 0, consecutive: 0 };
-    if (c.day !== day) { c.day = day; c.count = 0; c.noticed = undefined; }
-    return c;
-  }
-  suppress(id: string) { this.commit(t => { this.counter(t, id, this.now()).suppressed = true; }); this.poke(); }
+  private counter(t: Table, id: string): Counter { return t.counters['session:' + id] ??= {}; }
+  suppress(id: string) { this.commit(t => { this.counter(t, id).suppressed = true; }); this.poke(); }
   userInput(id: string) {
     const now = this.now();
     this.commit(t => {
-      const c = this.counter(t, id, now);
+      const c = this.counter(t, id);
       if (c.suppressed) for (const r of t.records) if (r.sessionId === id && live(r) && Date.parse(r.dueAt) <= now) this.finish(t, r, "missed", iso(now), "Session was stopped or paused.");
-      c.failures = 0; c.retryAt = undefined; c.consecutive = 0; c.suppressed = false; c.noticed = undefined;
+      c.suppressed = false;
     }); this.poke();
-  }
-  private cap(c: Pick<Counter, "count" | "consecutive">) {
-    return c.count >= this.daily ? "Daily automatic wake limit reached. Further wakes wait for the next UTC day." :
-      c.consecutive >= this.consecutive ? "Consecutive automatic wake limit reached. Further wakes wait for user input." : undefined;
   }
   /** Called at startup, when a recipient changes, and at the next deadline. No model polling. */
   poke() { this.arm(0); }
@@ -156,16 +146,10 @@ export class WakeScheduler {
       const ids = new Set(records.map(r => r.id));
       const finish = (status: WakeEvent["status"], reason?: string) => {
         this.commit(t => {
-          const counter = this.counter(t, id, now);
-          if (status === "fired" || status === "missed" && this.inflight.has(id)) { counter.count++; counter.consecutive++; }
-          if (status === "capped") counter.noticed = reason;
           for (const r of t.records) if (ids.has(r.id) && live(r)) this.finish(t, r, status, iso(this.now()), reason);
         });
       };
       if (recipient.status !== "ready") { finish("missed", recipient.reason); continue; }
-      const counter = { ...c, count: c?.day === iso(now).slice(0, 10) ? c.count : 0, consecutive: c?.consecutive ?? 0 };
-      const reason = this.cap(counter);
-      if (reason) { finish("capped", reason); if (counter.noticed !== reason) recipient.notice(reason); continue; }
       // Still live on disk until the engine accepts the agenda at the first provider request boundary.
       // An unacknowledged claim dies with this process; on restart it is eligible again.
       this.inflight.add(id);

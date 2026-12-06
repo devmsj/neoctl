@@ -1,7 +1,7 @@
 import { inheritedModelReasoning } from "../model/reasoning-switch.js";
 import { registerSettingsConsumer, settingsGatewayConnections } from "../model/settings-sync.js";
 import { loadModelCatalog, type ModelCatalog } from "../model/context-window.js";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { executionRecoveryHint, isResumableExecution, type ExecutionState } from "./execution-state.js";
@@ -12,7 +12,7 @@ import { InMemoryAppPromptStore, type AppPromptInput, type AppPromptSnapshot, ty
 import { AppPromptContextManager, DefaultContextManager, readProjectMemoryDocuments, type ContextManager } from "../context/context-manager.js";
 import { AdditionalPromptContextManager } from "../context/context-manager.js";
 import { butlerTools } from "../tools/builtins/butler-tools.js";
-import type { SystemWake } from "../agents/wake-scheduler.js";
+import { wakeHost, type SystemWake } from "../agents/wake-scheduler.js";
 import { readFileSync } from "node:fs";
 import { buildEffectiveSystemPrompt, type PromptSection } from "../context/prompts.js";
 import type { CompactionResult, Compactor, ContextBudgetOptions } from "../context/compaction.js";
@@ -578,6 +578,7 @@ export class QueryEngine {
               reason: event.reason,
             });
           }
+          if (event.reason === "completed" && this.sessionStore?.mode === "butler") wakeHost(dirname(this.sessionStore.sessionDir)).scheduler.result(this.sessionStore.sessionId, false);
           // Settle ordinary settings only; pending compact waits for the next model call.
           const hadPending = Object.keys(this.pendingSessionSettings).length > 0;
           await this.flushSessionSettings();
