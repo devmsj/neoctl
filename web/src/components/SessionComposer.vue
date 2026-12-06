@@ -139,7 +139,7 @@ export default {
       <div v-for="item in [{ taskId: '' }, ...agentMenuItems]" :key="item.taskId || 'main'" class="agent-switch-row">
         <button type="button" role="menuitemradio" :aria-checked="(state.observing?.taskId || '') === item.taskId" :class="['session-menu-item', { current: (state.observing?.taskId || '') === item.taskId }]" @click="observeAgent(item.taskId)">
           <AgentTreeIcon v-if="!item.taskId" active="main" /><TaskStatusIcon v-else :status="item.status" />
-          <span class="agent-switch-name">{{ item.taskId ? agentDisplayName(item) : '主代理' }}</span>
+          <span class="agent-switch-name">{{ item.taskId ? agentDisplayName(item) : mainAgentName }}</span>
         </button>
         <button v-if="canOpenAgentBeside && (state.observing?.taskId || '') !== item.taskId" type="button" role="menuitem" class="agent-switch-split" aria-label="分屏打开" data-tooltip="分屏打开" @click="openAgentBeside(item.taskId)"><ChromeIcon name="split" /></button>
       </div>

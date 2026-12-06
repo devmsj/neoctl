@@ -69,6 +69,7 @@ const files = [
   'session-flag-sync.test.mjs',
   'session-rename.test.mjs',
   'session-batch.test.mjs',
+  'butler-island.test.mjs',
   'server-startup.test.mjs',
   'proxy-failure.test.mjs',
   'tool-settings.test.mjs',

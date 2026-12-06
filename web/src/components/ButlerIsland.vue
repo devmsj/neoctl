@@ -1,0 +1,156 @@
+<script setup>
+// The duty island of a butler session view: one line at the top of the conversation, centered, not scrolling with
+// it. It reads the session's overview, follows its change stream while the view is shown and stops when it closes.
+// Replies go through the view's composer: the island only fills it in, it never sends.
+import { computed, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
+import { butlerIslandModel, islandSummaryText } from '../butler-island.mjs'
+import '../butler-island.css'
+
+const props = defineProps({
+  sessionId: { type: String, required: true },
+  /** The view's transport: fetch(path, init), resolve(path), events(url). */
+  transport: { type: Object, required: true },
+  /** The session's run is paused, so Continue is possible. */
+  canResume: Boolean,
+})
+const emit = defineEmits(['shown', 'reply', 'resume', 'configure', 'error'])
+
+const overview = ref(null)
+const now = ref(Date.now())
+const open = ref(false), openKey = ref(''), doneOpen = ref(false)
+const cancelling = reactive(new Set())
+const root = ref(null), pill = ref(null)
+const sheetId = `butler-island-${useId()}`
+const model = computed(() => butlerIslandModel(overview.value, { now: now.value, canResume: props.canResume }))
+const summaryText = computed(() => islandSummaryText(model.value))
+// Groups follow one another, a hairline between them; finished duties fold into one line at the end.
+const sections = computed(() => {
+  const { groups, done, attention } = model.value
+  const list = groups.map((items, index) => ({ key: items[0].status, gap: index > 0 || attention.length > 0, items }))
+  if (done.length) list.push({ key: 'done', gap: list.length > 0 || attention.length > 0, toggle: true, items: doneOpen.value ? done : [] })
+  return list
+})
+watch(() => model.value.visible, visible => {
+  emit('shown', visible)
+  if (!visible) close()
+}, { immediate: true })
+
+// One request at a time: changes arriving meanwhile ask for one more read afterwards.
+let version = 0, controller, inflight = null, again = false, stream, clock, disposed = false
+async function load() {
+  const request = ++version
+  controller = new AbortController()
+  try {
+    const response = await props.transport.fetch(`/api/butler/overview?sessionId=${encodeURIComponent(props.sessionId)}`, { signal: controller.signal })
+    const body = await response.json().catch(() => ({}))
+    // A failed read keeps the last known overview; the next change notice tries again.
+    if (request === version && !disposed && response.ok && !body?.error) { overview.value = body; now.value = Date.now() }
+  } catch { /* Aborted or offline: keep what is shown. */ }
+}
+function refresh() {
+  if (disposed) return Promise.resolve()
+  if (inflight) { again = true; return inflight }
+  inflight = load().finally(() => {
+    inflight = null
+    if (again) { again = false; void refresh() }
+  })
+  return inflight
+}
+onMounted(() => {
+  void refresh()
+  try {
+    stream = props.transport.events(props.transport.resolve(`/api/butler/events?sessionId=${encodeURIComponent(props.sessionId)}`))
+    stream.addEventListener('butler.changed', () => void refresh())
+  } catch { /* No stream: the island still shows what was read. */ }
+  // Day labels (今天/明天) and the length of an incident follow the clock.
+  clock = setInterval(() => { now.value = Date.now() }, 30_000)
+  document.addEventListener('pointerdown', outside, true)
+})
+onBeforeUnmount(() => {
+  disposed = true; version++
+  controller?.abort(); stream?.close(); clearInterval(clock)
+  document.removeEventListener('pointerdown', outside, true)
+})
+
+function toggle() { if (open.value) close(); else open.value = true }
+function close(restoreFocus = false) {
+  if (!open.value) return
+  open.value = false
+  if (restoreFocus) pill.value?.focus({ preventScroll: true })
+}
+function outside(event) { if (open.value && !event.composedPath().includes(root.value)) close() }
+function toggleItem(item) { openKey.value = openKey.value === item.key ? '' : item.key }
+function reply(item) { close(); emit('reply', item.title) }
+function act(entry) {
+  close()
+  if (entry.action === 'resume') emit('resume')
+  else if (entry.action === 'configure') emit('configure')
+}
+async function cancel(item) {
+  const wakeId = item.cancel?.wakeId
+  if (!wakeId || cancelling.has(wakeId)) return
+  cancelling.add(wakeId)
+  try {
+    const response = await props.transport.fetch('/api/butler/cancel', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ wakeId }),
+    })
+    const body = await response.json().catch(() => ({}))
+    if (!response.ok || body?.error) emit('error', response.status === 404 ? '这次唤醒已经不在了' : '取消唤醒失败')
+  } catch { emit('error', '取消唤醒失败') }
+  finally {
+    cancelling.delete(wakeId)
+    await refresh()
+  }
+}
+</script>
+
+<template>
+  <div v-if="model.visible" ref="root" class="butler-island" :class="{ 'is-open': open }" @keydown.esc.stop.prevent="close(true)">
+    <button ref="pill" type="button" class="butler-summary" :class="`is-${model.tone}`" :aria-expanded="open" :aria-controls="sheetId" :aria-label="`值守：${summaryText}`" @click="toggle">
+      <span class="butler-summary-edge" aria-hidden="true"></span>
+      <span class="butler-summary-body">
+        <template v-for="(part, index) in model.summary.parts" :key="index">
+          <span v-if="index" class="butler-summary-sep" aria-hidden="true"></span>
+          <b v-if="part.strong" class="butler-summary-strong">{{ part.text }}</b>
+          <span v-else class="butler-summary-text" :class="{ 'is-numeric': part.numeric, 'is-title': part.title }">{{ part.text }}</span>
+        </template>
+        <span v-if="model.summary.more" class="butler-summary-more">{{ model.summary.more }}</span>
+      </span>
+    </button>
+    <div :id="sheetId" class="butler-sheet" :class="{ 'is-open': open }" role="region" aria-label="托管任务" :inert="!open">
+      <div v-for="entry in model.attention" :key="entry.kind" class="butler-attention" :data-kind="entry.kind">
+        <p><span>{{ entry.text }}</span><span v-if="entry.reason" class="butler-attention-reason">{{ entry.reason }}</span></p>
+        <button v-if="entry.action" type="button" class="butler-btn" @click="act(entry)">{{ entry.actionLabel }}</button>
+      </div>
+      <template v-for="section in sections" :key="section.key">
+        <div v-if="section.gap" class="butler-gap" aria-hidden="true"></div>
+        <button v-if="section.toggle" type="button" class="butler-done-toggle" :aria-expanded="doneOpen" @click="doneOpen = !doneOpen">{{ doneOpen ? '收起已结束' : `已结束 ${model.done.length}` }}</button>
+        <div v-for="item in section.items" :key="item.key" class="butler-task" :class="[`is-${item.status}`, { 'is-open': openKey === item.key }]" :data-key="item.key">
+          <button type="button" class="butler-task-row" :aria-expanded="openKey === item.key" @click="toggleItem(item)">
+            <span class="butler-task-name">{{ item.title }}</span>
+            <span class="butler-task-value">{{ item.value }}</span>
+          </button>
+          <div v-if="item.status === 'needs_user'" class="butler-task-ask">
+            <span v-if="item.ask">{{ item.ask }}</span>
+            <button type="button" class="butler-btn is-primary" @click="reply(item)">回复</button>
+          </div>
+          <div class="butler-task-more" :inert="openKey !== item.key">
+            <div>
+              <div class="butler-task-detail">
+                <p v-if="item.result" class="butler-detail-now">{{ item.result }}</p>
+                <p v-if="item.meta" class="butler-detail-meta">{{ item.meta }}</p>
+                <ul v-if="item.history.length" class="butler-detail-history">
+                  <li v-for="(entry, position) in item.history" :key="position"><time>{{ entry.when }}</time><span>{{ entry.text }}</span></li>
+                </ul>
+                <div v-if="item.reply || item.cancel" class="butler-detail-actions">
+                  <button v-if="item.reply" type="button" class="butler-btn" @click="reply(item)">在对话中提起</button>
+                  <button v-if="item.cancel" type="button" class="butler-btn" :disabled="cancelling.has(item.cancel.wakeId)" @click="cancel(item)">{{ item.cancel.label }}</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
+    </div>
+  </div>
+</template>

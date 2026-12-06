@@ -129,7 +129,7 @@ const quickListRevision = ref(0)
 // The sidebar renders independently of the transcript: every state sync replaces
 // sessionState.session, so hand the list only the fields it shows and keep the same
 // object while they are unchanged (no sidebar re-render per streaming sync).
-const QUICK_SESSION_FIELDS = ['sessionId', 'title', 'updatedAt', 'createdAt', 'ownerUsername', 'blank', 'draft', 'firstRequest']
+const QUICK_SESSION_FIELDS = ['sessionId', 'mode', 'title', 'updatedAt', 'createdAt', 'ownerUsername', 'blank', 'draft', 'firstRequest']
 const quickCurrentSession = computed((previous) => {
   if (!sessionState.session?.sessionId) return null
   const title = realSessionTitle.value
@@ -137,7 +137,7 @@ const quickCurrentSession = computed((previous) => {
   const firstRequest = title ? '' : String(mainView.value?.firstUserText || '').slice(0, 120)
   const blank = !title && !firstRequest
   const next = {
-    sessionId: sessionState.session.sessionId, title,
+    sessionId: sessionState.session.sessionId, mode: sessionState.session.mode === 'butler' ? 'butler' : undefined, title,
     updatedAt: sessionState.session.updatedAt, createdAt: sessionState.session.createdAt,
     ownerUsername: adminViewing.value ? authState.adminOwnerUsername : sessionState.session.ownerUsername,
     blank, draft: blank ? String(mainView.value?.draftText || '').replace(/\s+/g, ' ').trim().slice(0, 120) : '', firstRequest,
@@ -151,9 +151,10 @@ function setQuickFlagFilter(filter) {
   quickFlagFilter.value = normalizeFlagFilter(filter)
   saveFlagFilter(quickFlagFilter.value)
 }
-async function loadQuickPage({ page, pageSize, q, flag, signal }) {
+async function loadQuickPage({ page, pageSize, q, flag, mode, signal }) {
   const url = new URL(adminViewing.value ? '/api/admin/sessions' : runtimeUrl('/api/sessions'), location.href)
   url.searchParams.set('page', String(page)); url.searchParams.set('pageSize', String(pageSize))
+  if (mode) url.searchParams.set('mode', mode)
   if (q) url.searchParams.set('q', q)
   if (flag && !adminViewing.value) url.searchParams.set('flag', flag)
   const requestedAt = Date.now()
@@ -171,6 +172,21 @@ function openQuickSession(session) {
 function newSessionFromList() {
   closeDrawer()
   return newSession()
+}
+// A butler is created beside the open session (the server never moves this tab), then opened like any list row.
+let butlerCreating = false
+async function newButlerFromList() {
+  if (adminViewing.value || butlerCreating) return
+  closeDrawer()
+  butlerCreating = true
+  try {
+    const created = await postJson('/api/sessions/new', { mode: 'butler' })
+    if (!created?.sessionId) throw new Error('新建管家失败')
+    quickListRevision.value++
+    await resumeSession({ sessionId: created.sessionId, mode: 'butler' }, { quick: true })
+  } catch (error) {
+    notifyActionError(error, '新建管家失败')
+  } finally { butlerCreating = false }
 }
 
 // Phones: the session list is a drawer. It slides in from the left and pushes the chat aside, leaving its edge
@@ -1240,6 +1256,11 @@ provide(SESSION_HOST, createSessionHost({
   showChat: () => { state.activePanel = 'chat' },
   sessionsChanged: () => { quickListRevision.value++ },
   isDeleting: () => sessionDeleting.value,
+  openModelSettings: () => {
+    if (!canConfigureModel.value) return false
+    void openLogin(undefined, false, 'model')
+    return true
+  },
   clientVersion: handleClientVersion,
   clientReload: payload => { void handleClientReload(payload) },
 }))
@@ -1254,7 +1275,7 @@ provide(SESSION_HOST, createSessionHost({
         </button>
       </nav>
 
-      <SessionQuickList ref="quickList" :butlers="[]" @new-butler="() => {}" :load-page="loadQuickPage" :current="quickCurrentSession" :running-ids="quickRunningIds" :pending-key="quickPendingKey" :revision="quickListRevision" :hold="!!sessionContextTarget || !!renaming?.anchor" :admin="adminViewing" :flag-filter="activeQuickFlagFilter" :panel-numbers="panelNumbers" :flags="sessionFlags" :pending-draft="adminViewing ? null : mainView?.pendingDraft || null" :actions="!adminViewing" :splittable="!mobileViewport" @new="newSessionFromList" @manage="toggleSessionManager" @filter="setQuickFlagFilter" @open="openQuickSession" @context="openSessionContext" @split="openSessionBeside" @flag="openFlagMenu" @press="pressSessionRow" />
+      <SessionQuickList ref="quickList" @new-butler="newButlerFromList" :load-page="loadQuickPage" :current="quickCurrentSession" :running-ids="quickRunningIds" :pending-key="quickPendingKey" :revision="quickListRevision" :hold="!!sessionContextTarget || !!renaming?.anchor" :admin="adminViewing" :flag-filter="activeQuickFlagFilter" :panel-numbers="panelNumbers" :flags="sessionFlags" :pending-draft="adminViewing ? null : mainView?.pendingDraft || null" :actions="!adminViewing" :splittable="!mobileViewport" @new="newSessionFromList" @manage="toggleSessionManager" @filter="setQuickFlagFilter" @open="openQuickSession" @context="openSessionContext" @split="openSessionBeside" @flag="openFlagMenu" @press="pressSessionRow" />
 
       <div class="sidebar-footer">
         <SidebarActions :mode="appearance.state.config.mode" :can-create="!adminViewing" @theme="cycleTheme" @settings="openLogin()" @navigate="openMobilePanel" @create="createMobileSession" @controls="toggleControls" />

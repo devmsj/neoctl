@@ -45,6 +45,8 @@ import { originalImageResource, generatedImageMetadata, alphaChannelLabel } from
 import { SESSION_HOST, createSessionHost } from './session-host.mjs'
 import { createSessionState } from './session-state.mjs'
 import { agentViewSnapshot } from './agent-view.mjs'
+import { MAIN_AGENT_LABEL, mainAgentLabel } from './agent-names.mjs'
+import ButlerIsland from './components/ButlerIsland.vue'
 import { actionErrorMessage, formatSessionTime, requestError } from './app-actions.mjs'
 import { inject, provide, proxyRefs } from 'vue'
 
@@ -486,7 +488,11 @@ const observableAgents = computed(() => {
 const showAgentSwitch = computed(() => observableAgents.value.length > 0 || !!state.observing)
 /** Identity of what the transcript shows; per-view UI state (observation, signals) is keyed by it. */
 const agentViewKey = computed(() => `${state.session?.sessionId || ''}|${state.observing?.taskId || ''}`)
-const agentSwitchLabel = computed(() => state.observing ? `正在观察子代理：${agentDisplayName(state.observing)}` : '正在观察主代理')
+// A butler session's main agent is shown as the butler (only interface words; the model's prompts are unchanged).
+const isButlerSession = computed(() => state.session?.mode === 'butler')
+const mainAgentName = computed(() => mainAgentLabel(state.session))
+provide(MAIN_AGENT_LABEL, mainAgentName)
+const agentSwitchLabel = computed(() => state.observing ? `正在观察子代理：${agentDisplayName(state.observing)}` : `正在观察${mainAgentName.value}`)
 function agentDisplayName(task) { return task?.description || task?.agentType || '子代理' }
 // While the menu is open its rows keep the order they had when it opened (a task finishing moves it
 // from the running list to history), and syncs that change nothing it shows do not re-render it.
@@ -4096,6 +4102,32 @@ function scopedImageUrl(value) {
   return url.startsWith('/api/images/') ? runtimeUrl(url) : url
 }
 
+// The butler's duty island: only on a butler session's own view (not while observing a subagent, never for an
+// administrator viewing someone else's sessions). It talks to the user through this view's composer.
+const butlerIslandEnabled = computed(() => isButlerSession.value && !state.observing && !adminViewing.value && Boolean(state.session?.sessionId))
+const butlerIslandShown = ref(false)
+watch(butlerIslandEnabled, enabled => { if (!enabled) butlerIslandShown.value = false })
+/** Puts text into the composer (never sends it) and focuses it, the caret at the end. */
+function fillComposer(text) {
+  input.value = text
+  void nextTick(() => {
+    const el = composer.value
+    if (!el) return
+    el.focus({ preventScroll: true })
+    el.setSelectionRange?.(text.length, text.length)
+    autosize()
+  })
+}
+function resumeButler() {
+  // Pausing suspended the wakes; Continue lifts that. A stopped run cannot continue: the next message does.
+  if (state.runControl.canResume) return toggleRunPause()
+  fillComposer(input.value)
+}
+function openButlerModelSettings() {
+  // The page's model settings when this user may change them; otherwise this session's model.
+  if (!host.openModelSettings || host.openModelSettings() === false) openModelModal()
+}
+
 // What the session list shows for a session that has no title yet: the unsent draft, then the first request.
 const draftText = computed(() => input.value)
 const firstUserText = computed(() => {
@@ -4147,7 +4179,7 @@ provide(SESSION_VIEW, {
   visibleToolPreviews,
   // Composer and agent switch menu
   activeAppPromptTitle, agentMenuItems, agentSwitchMenu, autosize, canOpenAgentBeside, clearAppPrompt,
-  closeAgentMenu, compactButtonLabel, composer, composerAction, composerActionLabel, composerContextHint,
+  closeAgentMenu, compactButtonLabel, composer, composerAction, mainAgentName, composerActionLabel, composerContextHint,
   composerContextLevel, composerContextShare, composerContextValue, composerFolding, composerForm,
   composerHasDraft, composerIdle, composerInputHint, composerInputTokens, composerOutputHint,
   composerOutputTokens, composerRunVisible, composerRunning, compressSession, controls, fileAttachmentLabel,
@@ -4182,7 +4214,19 @@ provide(SESSION_VIEW, {
     @dragleave="handleComposerDragLeave"
     @drop="acceptsFileDrop ? handleComposerDrop($event) : hasDraggedFiles($event) && $event.preventDefault()"
   >
-        <div class="chat-panel">
+        <div class="chat-panel" :class="{ 'has-butler-island': butlerIslandShown }">
+          <ButlerIsland
+            v-if="butlerIslandEnabled"
+            :key="state.session.sessionId"
+            :session-id="state.session.sessionId"
+            :transport="transport"
+            :can-resume="state.runControl.canResume"
+            @shown="butlerIslandShown = $event"
+            @reply="title => fillComposer(`关于「${title}」：`)"
+            @resume="resumeButler"
+            @configure="openButlerModelSettings"
+            @error="message => notify(message)"
+          />
           <div v-if="state.composerDropActive" class="file-drop" aria-hidden="true"><span class="file-drop-area"><svg viewBox="0 0 20 20"><path d="m7 10 5-5a3 3 0 0 1 4 4l-7 7a4.25 4.25 0 0 1-6-6l7-7M6 11l6-6" /></svg></span></div>
           <button v-if="showModeToggle" type="button" :class="['transcript-mode-button', { brief: transcriptMode === 'brief' }]" :aria-pressed="transcriptMode === 'brief'" aria-label="简略显示" :data-tooltip="transcriptMode === 'brief' ? '简略' : '详尽'" @click="toggleTranscriptMode">
             <svg viewBox="0 0 20 20" aria-hidden="true"><g class="tm-a"><circle cx="4.5" cy="5" r="1.3" /><path d="M8 5h8" /></g><g class="tm-b"><circle cx="4.5" cy="10" r="1.3" /><path d="M8 10h8" /></g><g class="tm-c"><circle cx="4.5" cy="15" r="1.3" /><path d="M8 15h8" /></g></svg>
