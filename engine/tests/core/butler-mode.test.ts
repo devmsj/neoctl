@@ -31,13 +31,12 @@ test("immutable mode replaces only global sections; leased and preview registrie
     } }, session: { rootDir: root, sessionId: "s", mode: "butler" } });
   t.after(async () => { wakeHost(sessionRoots(root).butler).scheduler.dispose(); await rm(sessionRoots(root).butler, { force: true, recursive: true }); await rm(root, { force: true, recursive: true }); });
   await engine.initialize(); const prompt = await engine.getSessionPrompt();
-  assert.match(prompt.effectiveContent, /main agent of a butler session/); assert.match(prompt.effectiveContent, /Keep this plugin/); assert.match(prompt.effectiveContent, /Runtime Tool Capabilities/);
+  assert.match(prompt.effectiveContent, /running as a butler/); assert.doesNotMatch(prompt.effectiveContent, /Do not proactively delegate/); assert.match(prompt.effectiveContent, /Keep this plugin/); assert.match(prompt.effectiveContent, /Runtime Tool Capabilities/);
   await assert.rejects(engine.updateSessionPrompt({ mode: "replace_base", content: "replace", revision: prompt.revision }), /only allow appended/);
   const saved = await engine.updateSessionPrompt({ mode: "append", content: "Extra instruction.", revision: prompt.revision }); assert.match(saved.effectiveContent, /Extra instruction/);
   for await (const _ of engine.sendUserText("Schedule a check.")) { /* drain */ }
   assert.equal(requests.length, 1); const names = requests[0]!.tools.map(x => x.name);
-  for (const name of ["file_read", "plan_update", "subagent_run", "wake_me", "cancel_wake", "list_wakes"]) assert.ok(names.includes(name));
-  for (const name of ["terminal_run", "file_write", "plugin_write"]) assert.ok(!names.includes(name));
+  for (const name of ["file_read", "file_write", "terminal_run", "plugin_write", "plan_update", "subagent_run", "wake_me", "cancel_wake", "list_wakes", "duty_set"]) assert.ok(names.includes(name), `butler keeps ${name}`);
   assert.equal(wakeHost(sessionRoots(root).butler).scheduler.list("s").length, 1);
   const normal = engine.forkForSession("normal", false); await normal.initialize(); assert.equal(normal.snapshot().session?.mode, undefined);
   const restored = engine.forkForSession("s", true); await restored.initialize(); assert.equal(restored.snapshot().session?.mode, "butler");

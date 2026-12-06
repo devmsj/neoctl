@@ -5,8 +5,6 @@ import type { ToolRegistry } from "../registry.js";
 import type { JsonSchema, Tool, ToolUseContext } from "../tool.js";
 
 export const BUTLER_ONLY = ["wake_me", "cancel_wake", "list_wakes", "duty_set", "duty_list", "duty_remove"] as const;
-const allowed = new Set<string>([...BUTLER_ONLY, "file_read", "file_list", "file_search", "web_search", "image_inspect", "plan_update",
-  "subagent_run", "subagent_get", "subagent_list", "subagent_message", "subagent_output", "subagent_resume", "subagent_stop"]);
 
 function tool(name: typeof BUTLER_ONLY[number], description: string, properties: Record<string, JsonSchema>, required: string[],
   run: (args: Record<string, unknown>, session: NonNullable<ToolUseContext["session"]>) => unknown): Tool<Record<string, unknown>> {
@@ -59,10 +57,10 @@ const butlerOnlyTools = [
   tool("list_wakes", "List this session's alarms, including pending delivery reasons.", {}, [], (_, s) => store(s).list(s.sessionId).map(({ id: wakeId, ...rest }) => ({ wakeId, ...rest }))),
 ];
 
-/** Applied to the main query's actual execution registry, not just the provider schema. Child leases remain independent. */
+/** The butler keeps the full execution registry (delegation is a preference, not a restriction) plus its
+ * duty and alarm tools. Applied to the main query's actual execution registry; child leases remain independent. */
 export function butlerTools(full: ToolRegistry): ToolRegistry {
   const tools = full.clone();
-  for (const name of tools.names({ includeDisabled: true })) if (!allowed.has(name)) tools.unregister(name);
   for (const tool of butlerOnlyTools) { tools.unregister(tool.name); tools.register(tool); }
   return tools;
 }
