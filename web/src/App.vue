@@ -1254,7 +1254,7 @@ provide(SESSION_HOST, createSessionHost({
         </button>
       </nav>
 
-      <SessionQuickList ref="quickList" :load-page="loadQuickPage" :current="quickCurrentSession" :running-ids="quickRunningIds" :pending-key="quickPendingKey" :revision="quickListRevision" :hold="!!sessionContextTarget || !!renaming?.anchor" :admin="adminViewing" :flag-filter="activeQuickFlagFilter" :panel-numbers="panelNumbers" :flags="sessionFlags" :pending-draft="adminViewing ? null : mainView?.pendingDraft || null" :actions="!adminViewing" :splittable="!mobileViewport" @new="newSessionFromList" @manage="toggleSessionManager" @filter="setQuickFlagFilter" @open="openQuickSession" @context="openSessionContext" @split="openSessionBeside" @flag="openFlagMenu" @press="pressSessionRow" />
+      <SessionQuickList ref="quickList" :butlers="[]" @new-butler="() => {}" :load-page="loadQuickPage" :current="quickCurrentSession" :running-ids="quickRunningIds" :pending-key="quickPendingKey" :revision="quickListRevision" :hold="!!sessionContextTarget || !!renaming?.anchor" :admin="adminViewing" :flag-filter="activeQuickFlagFilter" :panel-numbers="panelNumbers" :flags="sessionFlags" :pending-draft="adminViewing ? null : mainView?.pendingDraft || null" :actions="!adminViewing" :splittable="!mobileViewport" @new="newSessionFromList" @manage="toggleSessionManager" @filter="setQuickFlagFilter" @open="openQuickSession" @context="openSessionContext" @split="openSessionBeside" @flag="openFlagMenu" @press="pressSessionRow" />
 
       <div class="sidebar-footer">
         <SidebarActions :mode="appearance.state.config.mode" :can-create="!adminViewing" @theme="cycleTheme" @settings="openLogin()" @navigate="openMobilePanel" @create="createMobileSession" @controls="toggleControls" />
