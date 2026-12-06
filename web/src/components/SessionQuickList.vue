@@ -330,13 +330,13 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
 .quick-sessions .quick-action.is-active{color:var(--chrome-accent)!important;background:var(--chrome-accent-soft)!important}
 .quick-sessions .quick-action.is-active .chrome-icon{color:var(--filter-tint);fill:currentColor;fill-opacity:.85}
 .quick-filter-menu{min-width:148px}
-.quick-filter-menu .quick-filter-option .chrome-icon{width:14px;height:14px;flex:0 0 14px;color:var(--chrome-faint,var(--chrome-muted))}
+/* Row icons keep the shared 15px menu size (SessionContextMenu.vue); only their tint is local. */
+.quick-filter-menu .quick-filter-option .chrome-icon{color:var(--chrome-faint,var(--chrome-muted))}
 .quick-filter-menu .quick-filter-option .chrome-icon.is-filled{color:var(--option-tint);fill:currentColor;fill-opacity:.85}
 .quick-filter-menu .quick-filter-option>span{flex:1;min-width:0;text-align:left}
 .quick-filter-menu .quick-filter-option[aria-checked='true']{color:var(--chrome-accent)}
 .quick-filter-menu .quick-filter-option .quick-filter-check{width:13px;height:13px;flex-basis:13px;margin-right:-2px;color:var(--chrome-accent);fill:none}
 .quick-filter-menu .quick-filter-manage{color:var(--chrome-muted,var(--chrome-text))}
-.quick-filter-menu .quick-filter-manage .chrome-icon{width:14px;height:14px;flex:0 0 14px}
 .quick-search{position:relative;margin:0 6px 10px;height:33px;flex-shrink:0;transform-origin:left center;}
 .quick-search::after{content:'';position:absolute;left:0;right:0;bottom:0;height:1px;background:var(--chrome-accent);transform-origin:left center;}
 :root[data-theme] .quick-sessions .quick-search input{width:100%;min-width:0;height:33px;min-height:0;padding:0 3px!important;border:0!important;border-radius:0!important;background:transparent!important;color:var(--chrome-text)!important;outline:none!important;box-shadow:none!important;font-size:calc(12px * var(--appearance-ui-scale,1))!important;}
