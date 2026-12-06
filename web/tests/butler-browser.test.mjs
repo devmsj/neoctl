@@ -114,13 +114,7 @@ async function fixture(t, { start = 'S', untitled = false, viewport = { width: 1
           if (!butlers.some(item => item.sessionId === id)) return json(res, { error: 'Butler session not found.' }, 404)
           return json(res, overviews[id] || { duties: [], upcoming: [], attention: [] })
         }
-        if (url.pathname === '/api/butler/cancel') {
-          for (const overview of Object.values(overviews)) {
-            overview.upcoming = overview.upcoming.filter(item => item.wakeId !== entry.body.wakeId)
-            for (const duty of overview.duties) duty.alarms = duty.alarms.filter(item => item.wakeId !== entry.body.wakeId)
-          }
-          return json(res, { ok: true, wakeId: entry.body.wakeId, dueAt: iso(0) })
-        }
+        if (url.pathname === '/api/butler/cancel') throw new Error('the island must not cancel alarms directly')
         if (url.pathname === '/api/sessions/new' && entry.body.mode === 'butler') {
           const created = { sessionId: `B${butlers.length + 1}`, mode: 'butler', createdAt: new Date().toISOString() }
           butlers.unshift(created)
@@ -274,8 +268,8 @@ test('the current butler paints its first request on the running sync and reveal
   assert.equal(await revealed.innerText(), '证书巡检')
 })
 
-test('the island: one line by priority, a sheet in place, cancel and change notices refetch, reply fills the composer', async t => {
-  const { page, requests, overviews, changed } = await fixture(t, { start: 'B1' })
+test('the island: one line by priority, a sheet in place, action requests go to the butler, only overview changes the island', async t => {
+  const { page, requests, overviews, changed, sync } = await fixture(t, { start: 'B1' })
   await pill(page).waitFor()
   const text = await pill(page).innerText()
   assert.match(text, /需要你\s*博客站可用性/)
@@ -300,8 +294,8 @@ test('the island: one line by priority, a sheet in place, cancel and change noti
   assert.equal(await pill(page).getAttribute('aria-expanded'), 'true')
   assert.deepEqual(await sheet.locator('.butler-task-name').allInnerTexts(), ['博客站可用性', '证书到期检查', '框架反馈整理', 'NAS 备份检查', '提醒你看周报草稿'])
   assert.equal(await sheet.locator('.butler-gap').count(), 4, 'needs you | on duty | paused | reminders | finished')
-  assert.equal((await sheet.locator('.butler-done-toggle').innerText()).trim(), '已结束 1')
-  assert.match(await sheet.locator('.butler-task.is-needs_user .butler-task-ask').innerText(), /证书已于 03:38 过期，续期需要你授权。\s*回复/)
+  assert.equal((await sheet.locator('.butler-done-toggle').innerText()).trim(), '展开已结束 1')
+  assert.match(await sheet.locator('.butler-task.is-needs_user .butler-task-ask').innerText(), /证书已于 03:38 过期，续期需要你授权。\s*写回复/)
   assert.equal(await sheet.locator('.butler-task-ask').count(), 1, 'only the duty that needs you speaks')
   const values = await sheet.locator('.butler-task-value').allInnerTexts()
   assert.equal(values[0], '需要你'); assert.equal(values[3], '已暂停')
@@ -319,26 +313,45 @@ test('the island: one line by priority, a sheet in place, cancel and change noti
   await until(async () => (await cert.locator('.butler-task-more').evaluate(el => el.getBoundingClientRect().height)) > 40, 'detail opens')
   assert.match(await cert.locator('.butler-task-detail').innerText(), /3 个域名的证书都还有 30 天以上。[\s\S]*每天 09:00[\s\S]*3 个域名的证书都正常[\s\S]*证书正常/)
   assert.equal(await cert.locator('.butler-detail-history li').count(), 2)
-  await cert.getByRole('button', { name: '取消下次唤醒' }).click()
-  await until(() => requests.some(r => r.path === '/api/butler/cancel' && r.body?.wakeId === 'w-cert'), 'cancel sent')
-  await until(async () => (await cert.locator('.butler-task-value').innerText()).trim() === '—', 'the list shows the cancelled wake')
-  assert.equal(await cert.getByRole('button', { name: '取消下次唤醒' }).count(), 0)
+  const draft = '不要发送的草稿', composer = page.locator('.composer textarea').first()
+  await composer.fill(draft); await reopen()
+  const before = await cert.locator('.butler-task-value').innerText()
+  await cert.getByRole('button', { name: '停止托管', exact: true }).click()
+  const messages = () => requests.filter(r => ['/api/submit', '/api/submit-now'].includes(r.path))
+  await until(() => messages().length === 1, 'one request sent to the butler')
+  assert.equal(messages()[0].path, '/api/submit'); assert.equal(messages()[0].params.sessionId, 'B1')
+  assert.deepEqual(messages()[0].body, { text: '停止托管「证书到期检查」（cert）。请先向我确认，等我回复后再操作。', attachments: [] })
+  assert.equal(await composer.inputValue(), draft)
+  await reopen(); assert.equal(await cert.locator('.butler-task-value').innerText(), before)
+  // The reminder request while running uses the same interrupt-and-send action as the web composer.
+  sync('B1', { busy: true, runControl: { state: 'running', canPause: true, canResume: false } })
+  await page.locator('.composer .run-visible, .composer.run-visible').first().waitFor()
+  const reminder = sheet.locator('[data-key="alarm:w-note"]')
+  await reminder.locator('.butler-task-row').click()
+  await reminder.getByRole('button', { name: '取消提醒' }).click()
+  await until(() => messages().length === 2, 'one scoped reminder request')
+  assert.equal(messages()[1].path, '/api/submit-now'); assert.equal(messages()[1].params.sessionId, 'B1')
+  assert.deepEqual(messages()[1].body, { text: '取消提醒「提醒你看周报草稿」（w-note）。请先向我确认，等我回复后再操作。', attachments: [] })
+  assert.equal(await composer.inputValue(), draft)
+  await reopen(); await reminder.waitFor(); assert.equal(await cert.evaluate(el => el.classList.contains('is-active')), true)
+  assert.ok(!requests.some(r => r.path === '/api/butler/cancel'))
 
   // The server's change notice refetches the overview.
-  overviews.B1.duties.find(duty => duty.id === 'feed').status = 'done'
+  overviews.B1.upcoming = []
+  overviews.B1.duties.find(duty => duty.id === 'cert').status = 'done'
   changed('B1')
-  await until(async () => (await sheet.locator('.butler-done-toggle').innerText()).trim() === '已结束 2', 'refetched after butler.changed')
+  await until(async () => (await sheet.locator('.butler-done-toggle').innerText()).trim() === '展开已结束 2', 'refetched after butler.changed')
+  await reminder.waitFor({ state: 'detached' })
   await sheet.locator('.butler-done-toggle').click()
   await sheet.locator('.butler-task.is-done').first().waitFor()
   assert.equal(await sheet.locator('.butler-task.is-done').count(), 2)
 
   // Reply fills the composer with the duty and focuses it; nothing is sent.
-  await sheet.locator('.butler-task.is-needs_user').getByRole('button', { name: '回复' }).click()
-  const composer = page.locator('.composer textarea').first()
-  assert.equal(await composer.inputValue(), '关于「博客站可用性」：')
+  await sheet.locator('.butler-task.is-needs_user').getByRole('button', { name: '写回复' }).click()
+  assert.equal(await composer.inputValue(), draft + '\n关于「博客站可用性」：')
   assert.equal(await composer.evaluate(el => document.activeElement === el), true)
   assert.equal(await pill(page).getAttribute('aria-expanded'), 'false')
-  assert.equal(requests.some(r => r.path === '/api/submit' || r.path === '/api/submit-now'), false)
+  assert.equal(messages().length, 2, 'writing a reply sends nothing')
 
   // Attention outranks everything; Escape closes the sheet.
   overviews.B1.attention = [{ kind: 'user_paused', reason: 'Automatic wakes wait for user input or Continue.' }]
@@ -348,8 +361,16 @@ test('the island: one line by priority, a sheet in place, cancel and change noti
   await pill(page).click()
   await sheet.locator('.butler-attention').waitFor()
   assert.match(await sheet.locator('.butler-attention').innerText(), /已停止，发消息后唤醒才会继续\s*写消息/)
-  await page.keyboard.press('Escape')
-  assert.equal(await pill(page).getAttribute('aria-expanded'), 'false')
+  await sheet.getByRole('button', { name: '写消息' }).click()
+  assert.equal(await composer.evaluate(el => document.activeElement === el), true)
+  assert.equal(messages().length, 2)
+  sync('B1', { busy: false, runControl: { state: 'paused', canPause: false, canResume: true } })
+  await reopen(); await sheet.getByRole('button', { name: '继续运行' }).click()
+  await until(() => requests.some(r => r.path === '/api/run/continue' && r.params.sessionId === 'B1'), 'resumes this session explicitly')
+  overviews.B1.attention = [{ kind: 'persistent_error', reason: 'HTTP 401' }]; changed('B1')
+  await reopen(); await sheet.getByRole('button', { name: '打开模型设置' }).click()
+  await page.locator('.model-settings-content').waitFor()
+  assert.equal(messages().length, 2)
 })
 
 test('a butler opens beside the current panel from its context menu and by dragging', async t => {

@@ -412,11 +412,12 @@ const queuedDisplayText = computed(() => stripHiddenAttachmentManifest(stripImag
 const queuedImages = computed(() => state.queuedAttachments.filter(item => item.kind === 'image' && item.previewUrl))
 const queuedFiles = computed(() => state.queuedAttachments.filter(item => item.kind === 'file'))
 const composerHasDraft = computed(() => Boolean(input.value.trim() || state.attachments.length))
-const composerAction = computed(() => composerRunAction({
-  running: composerRunning.value && !(state.demoMode && composerHasDraft.value),
-  control: state.runControl, hasDraft: composerHasDraft.value, queued: state.queuedInput,
+const sendAction = hasDraft => composerRunAction({
+  running: composerRunning.value && !(state.demoMode && hasDraft),
+  control: state.runControl, hasDraft, queued: state.queuedInput,
   pending: composerActionPending.value, uploading: state.uploadingFiles, queueByDefault: isDesktop(),
-}))
+})
+const composerAction = computed(() => sendAction(composerHasDraft.value))
 // Idle composer: nothing typed, attached, queued or dropped, and no one writing in it. It folds to
 // one line and keeps its status; the actions return as soon as it is used. Writing means the text
 // field has focus, or keyboard focus is anywhere inside; a pointer press on a status control (model,
@@ -455,11 +456,12 @@ function handleComposerSurfacePress(event) {
   event.preventDefault()
   composer.value?.focus()
 }
-async function handleComposerAction() {
-  if (composerAction.value.disabled) return
-  if (composerAction.value.action === 'continue' || composerAction.value.action === 'pause') return toggleRunPause()
-  if (composerRunning.value && !isDesktop()) return interruptAndSubmit()
-  return submit()
+async function handleComposerAction(message) {
+  const action = message === undefined ? composerAction.value : sendAction(true)
+  if (action.disabled) return
+  if (action.action === 'continue' || action.action === 'pause') return toggleRunPause()
+  if (action.action === 'send-now') return sendQueuedNow()
+  return submit({ message, immediate: action.action === 'interrupt-send' })
 }
 const historyView = computed(() => 'rows')
 const activityPaused = computed(()=>state.runControl.canResume || !state.connected)
@@ -1369,66 +1371,35 @@ async function onRuntimeContextClick() {
   */
 }
 
-async function submit() {
+async function submit({ message, immediate = false } = {}) {
   if (state.observing) return // a subagent view is read-only
   if (state.runControl.state === 'resuming') return
   if (composerActionPending.value) return
   if (adminViewing.value) return
-  const text = input.value
-  if (!text.trim() && state.attachments.length === 0) return
-  const attachments = [...state.attachments]
+  // An island request is its own user message, not the draft or attachments already in the composer.
+  const fromComposer = message === undefined
+  const text = fromComposer ? input.value : message
+  const attachments = fromComposer ? [...state.attachments] : []
+  if (!text.trim() && !attachments.length) return
   const imageAttachments = attachments.filter((attachment) => attachment.kind === 'image')
   const fileAttachments = attachments.filter((attachment) => attachment.kind === 'file' && attachment.absolutePath)
   const submitText = textWithAttachmentLabels(text, imageAttachments)
   cacheMessageImagePreviews(imageAttachments, submitText)
   const draftOwner = composerDrafts.owner
-  input.value = ''
-  state.attachments = []
-  resetComposerHeight()
+  if (fromComposer) {
+    input.value = ''
+    state.attachments = []
+    resetComposerHeight()
+  }
   composerActionPending.value = true
   try {
-    const res = await sessionClient.request('/api/submit', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: submitText, attachments: [...imageAttachments, ...fileAttachments] }),
-    })
-    const body = await res.json()
-    if (!res.ok || body?.error) throw new Error(body.error || `submit ${res.status}`)
+    await postJson(immediate ? '/api/submit-now' : '/api/submit', { text: submitText, attachments: [...imageAttachments, ...fileAttachments] })
   } catch (error) {
     // Restore into the session it was typed in; the user may have switched while sending.
-    if (!composerDrafts.isLive(draftOwner)) composerDrafts.stashIfEmpty(draftOwner, { text, attachments })
-    else if (!input.value && !state.attachments.length) {
-      input.value = text
-      state.attachments = attachments
+    if (fromComposer && !immediate) {
+      if (!composerDrafts.isLive(draftOwner)) composerDrafts.stashIfEmpty(draftOwner, { text, attachments })
+      else if (!input.value && !state.attachments.length) { input.value = text; state.attachments = attachments }
     }
-    notify(error.message || String(error))
-  } finally {
-    composerActionPending.value = false
-  }
-}
-
-async function interruptAndSubmit() {
-  if (state.observing) return
-  if (state.demoMode && composerHasDraft.value) return submit()
-  if (composerActionPending.value) return
-  if (!composerHasDraft.value) {
-    if (state.queuedInput) await sendQueuedNow()
-    else await toggleRunPause()
-    return
-  }
-  const text = input.value
-  const attachments = [...state.attachments]
-  const imageAttachments = attachments.filter((attachment) => attachment.kind === 'image')
-  const fileAttachments = attachments.filter((attachment) => attachment.kind === 'file' && attachment.absolutePath)
-  const submitText = textWithAttachmentLabels(text, imageAttachments)
-  cacheMessageImagePreviews(imageAttachments, submitText)
-  input.value = ''
-  state.attachments = []
-  resetComposerHeight()
-  composerActionPending.value = true
-  try {
-    await postJson('/api/submit-now', { text: submitText, attachments: [...imageAttachments, ...fileAttachments] })
-  } catch (error) {
     notify(error.message || String(error))
   } finally {
     composerActionPending.value = false
@@ -4124,10 +4095,8 @@ function fillComposer(text) {
     autosize()
   })
 }
-function resumeButler() {
-  // Pausing suspended the wakes; Continue lifts that. A stopped run cannot continue: the next message does.
-  if (state.runControl.canResume) return toggleRunPause()
-  fillComposer(input.value)
+function requestButlerChange(message) {
+  if (butlerIslandEnabled.value) return handleComposerAction(message)
 }
 function openButlerModelSettings() {
   // The page's model settings when this user may change them; otherwise this session's model.
@@ -4229,10 +4198,12 @@ provide(SESSION_VIEW, {
             :shared-events="sharedButlerEvents" :revision="butlerRevision"
             :can-resume="state.runControl.canResume"
             @shown="butlerIslandShown = $event"
-            @reply="title => fillComposer(`关于「${title}」：`)"
-            @resume="resumeButler"
+            :can-compose="controls.composer" :can-send="!sendAction(true).disabled"
+            @draft="title => fillComposer((input ? input + '\n' : '') + `关于「${title}」：`)"
+            @request="requestButlerChange"
+            @compose="fillComposer(input)"
+            @resume="state.runControl.canResume && performRunAction('/api/run/continue')"
             @configure="openButlerModelSettings"
-            @error="message => notify(message)"
           />
           <div v-if="state.composerDropActive" class="file-drop" aria-hidden="true"><span class="file-drop-area"><svg viewBox="0 0 20 20"><path d="m7 10 5-5a3 3 0 0 1 4 4l-7 7a4.25 4.25 0 0 1-6-6l7-7M6 11l6-6" /></svg></span></div>
           <button v-if="showModeToggle" type="button" :class="['transcript-mode-button', { brief: transcriptMode === 'brief' }]" :aria-pressed="transcriptMode === 'brief'" aria-label="简略显示" :data-tooltip="transcriptMode === 'brief' ? '简略' : '详尽'" @click="toggleTranscriptMode">

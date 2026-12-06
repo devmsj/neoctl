@@ -48,7 +48,7 @@ function dutyItem(duty, now) {
     ask: status === 'needs_user' ? result?.text || '' : '',
     result: status === 'needs_user' ? '' : result?.text || '',
     meta, history, reply: true,
-    cancel: status !== 'done' && next ? { wakeId: next.wakeId, label: '取消下次唤醒' } : null,
+    requestLabel: status !== 'done' && duty?.id ? '停止托管' : '',
   }
 }
 
@@ -58,7 +58,7 @@ function reminderItem(alarm, now) {
     key: `alarm:${alarm?.wakeId}`, kind: 'reminder', id: alarm?.wakeId, title: alarm?.note?.trim() || '提醒', status: 'reminder',
     value: alarm?.status === 'queued' ? '即将唤醒' : when, nextAt: timeOf(alarm?.dueAt), endedAt: 0,
     ask: '', result: '', meta: `提醒，${when}`, history: [], reply: false,
-    cancel: alarm?.wakeId ? { wakeId: alarm.wakeId, label: '取消提醒' } : null,
+    requestLabel: alarm?.wakeId ? '取消提醒' : '',
   }
 }
 
@@ -66,12 +66,12 @@ function attentionItem(entry, now, canResume) {
   if (entry?.kind === 'user_paused') return {
     kind: entry.kind, label: '已暂停',
     // Continue lifts a pause; after a stop the next message does.
-    text: canResume ? '已暂停，唤醒不会触发' : '已停止，发消息后唤醒才会继续', action: 'resume', actionLabel: canResume ? '恢复' : '写消息',
+    text: canResume ? '已暂停，唤醒不会触发' : '已停止，发消息后唤醒才会继续', action: canResume ? 'resume' : 'compose', actionLabel: canResume ? '继续运行' : '写消息',
   }
   if (entry?.kind === 'persistent_error') {
     const since = timeOf(entry.since)
     const span = Number.isFinite(since) ? ` ${formatSpan(now - since)}` : ''
-    return { kind: entry.kind, label: '唤醒连续出错', text: `唤醒连续出错${span}`, reason: entry.reason || '', action: 'configure', actionLabel: '模型配置' }
+    return { kind: entry.kind, label: '唤醒连续出错', text: `唤醒连续出错${span}`, reason: entry.reason || '', action: 'configure', actionLabel: '打开模型设置' }
   }
   // Kinds added later (decisions waiting for the user) still show, with what the server said.
   return { kind: String(entry?.kind || 'attention'), label: '需要处理', text: entry?.reason || '需要处理', action: null, actionLabel: '' }
