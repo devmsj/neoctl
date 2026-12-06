@@ -11,7 +11,7 @@ import { searchViewSize } from '../search-observation.mjs'
 const props = defineProps({ entries: { type: Array, default: () => [] }, currentId: [String, Number], renderText: Function, ownerSessionId: String, paused: Boolean, revisionOf: Function, imagesOf: Function })
 const CAP = 190
 // Earlier output is there to fill the slot; an earlier step that produced nothing is left out.
-const hasOutput = line => { const c = activityContent(line); if (c.file) return fileObservationSize(c) > 0; if (c.terminal) return terminalViewSize(c) > 0; if (c.search) return searchViewSize(c) > 0; return !!(String(c.text || '').trim() || c.command || c.items?.length || c.entries?.length || c.matches?.length || c.results?.length || c.tasks?.length) }
+const hasOutput = line => { const c = activityContent(line); if (c.mode === 'butler') return !!(c.rows.length || c.footer); if (c.file) return fileObservationSize(c) > 0; if (c.terminal) return terminalViewSize(c) > 0; if (c.search) return searchViewSize(c) > 0; return !!(String(c.text || '').trim() || c.command || c.items?.length || c.entries?.length || c.matches?.length || c.results?.length || c.tasks?.length) }
 const shown = computed(() => props.entries.filter(entry => entry.view.id === props.currentId || hasOutput(entry.view)))
 // A step with the same terminal as the one above continues it, like more lines in the same scrollback.
 const continued = computed(() => shown.value.map((entry, index) => { const session = terminalSessionOf(entry.view); return index > 0 && !!session && session === terminalSessionOf(shown.value[index - 1].view) }))

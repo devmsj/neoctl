@@ -4983,7 +4983,17 @@ function formatReasoningSetting(reasoning: ReasoningConfig | null | undefined): 
 }
 
 function renderMessage(message: Message, append: (line: Omit<UiLine, "id">) => number, activeAssistantId?: number, options: { includeToolUseBlocks?: boolean; includeThinkingBlocks?: boolean; presentToolResult?: UiToolResultPresenter } = {}): boolean {
-  if (message.metadata?.syntheticToolUse === true) return false;
+  if (message.metadata?.syntheticToolUse === true) {
+    // OpenAI adapters can emit a call without an assistant message. Core persists its arguments in
+    // this meta envelope. Live events already have the call; history needs it to join with the result.
+    if (!options.includeToolUseBlocks) return false;
+    let rendered = false;
+    for (const block of message.blocks) if (block.type === "tool_use") {
+      append({ ...formatToolUse(block), messageId: message.id });
+      rendered = true;
+    }
+    return rendered; // The envelope itself is never a visible assistant message.
+  }
   if (message.role === "progress" || message.isMeta) return renderTaskNotification(message, append);
   if (message.role === "assistant" && activeAssistantId !== undefined && message.blocks.some((block) => block.type === "text")) return true;
   const parentToolName = typeof message.metadata?.tool === "string" ? message.metadata.tool : undefined;
@@ -5486,7 +5496,7 @@ function buildToolResultDisplay(toolName: string, output: unknown, ok: boolean):
     if (toolName === "secret_list") pushToolFact(facts, "数量", `${arrayLength(data.secrets)} 项`);
   } else if (toolName === "subagent_report") {
   } else {
-    subject = subject || stringValue(data.path) || stringValue(data.id) || stringValue(data.name);
+    if (!BUTLER_ONLY.some(name => name === toolName)) subject = subject || stringValue(data.path) || stringValue(data.id) || stringValue(data.name);
   }
   return normalizeToolDisplay({ subject, purpose, facts, previews });
 }
@@ -5561,6 +5571,8 @@ function fileToolResultText(toolName: string, output: Record<string, unknown>, o
 }
 
 function formatToolResult(toolName: string, output: unknown, ok: boolean): { text: string; bodyTitle?: string; format?: UiLine["format"]; full?: boolean; summaryMaxLines?: number } {
+  // The structured observation owns the butler result. Do not duplicate raw alarms, IDs or history in line.text.
+  if (BUTLER_ONLY.some(name => name === toolName)) return { text: ok ? "" : toolErrorText(output, ok) };
   if (FILE_TOOLS.has(toolName) && isRecord(output)) return { text: fileToolResultText(toolName, output, ok) };
   if (TERMINAL_TOOLS.has(toolName) && isRecord(output)) return { text: terminalResultText(output, ok) };
   if (toolName === "web_search" && isRecord(output)) return { text: formatWebSearchToolResult(output, ok) };

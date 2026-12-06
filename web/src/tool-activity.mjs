@@ -1,4 +1,5 @@
 import { fallbackDescriptor, fallbackText } from './tool-fallback.mjs'
+import { butlerView } from './butler-observation.mjs'
 import { fileObservation } from './file-observation.mjs'
 import { terminalView } from './terminal-observation.mjs'
 import { searchView } from './search-observation.mjs'
@@ -37,6 +38,8 @@ export function activityContent(line) {
   const p = line.activity?.input || {}, phase = activityPhase(line), draft = phase === 'generating'
   // Image operations show only the model's prompt, never parameter/result JSON.
   if (line.toolName === 'image_create') return { mode: 'text', text: typeof p.prompt === 'string' ? p.prompt : '' }
+  const butler = butlerView(line, phase)
+  if (butler) return butler
   const file = fileObservation(line, phase)
   if (file) return file
   const terminal = terminalView(line, phase)
