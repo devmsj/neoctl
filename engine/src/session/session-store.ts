@@ -3,6 +3,7 @@ import { recordUserArchiveAppend } from "./user-message-archive.js";
 import { transcriptLines, reverseTranscriptLines, reverseTranscriptLinesAsync, readResumeCache, writeResumeCache, writeResumeCacheText, transcriptStamp, type TranscriptLine } from "./transcript-reader.js";
 import { readTranscriptSummary, forgetTranscriptSummary } from "./session-summary.js";
 import { cleanSessionTitle } from "./session-title.js";
+import { normalizeSessionCustomTitle, readSessionCustomTitle, readSessionCustomTitles, sessionCustomTitleTooLong, SESSION_CUSTOM_TITLE_MAX_LENGTH, writeSessionCustomTitle } from "./session-custom-titles.js";
 import { isExecutionState, type ExecutionState } from "../core/execution-state.js";
 import { isTimingRecord, restoredTiming, type TimingRecord } from "../core/query-timing.js";
 import fsp from "node:fs/promises";
@@ -69,11 +70,21 @@ export interface SessionDeleteOptions {
   rootDir?: string;
 }
 
+export interface SessionRenameOptions extends SessionDeleteOptions {
+  /** The user's title; blank (or absent) clears it so the automatic title shows again. */
+  title?: string | null;
+}
+
 export interface SessionSummary {
   sessionId: string;
   sessionDir: string;
   transcriptPath: string;
+  /** Shown title: the user's custom title when set, otherwise the automatic one. */
   title?: string;
+  /** Title set by the user; automatic naming never replaces it. */
+  customTitle?: string;
+  /** Automatic (model generated) title, present while a custom title hides it. */
+  autoTitle?: string;
   updatedAt?: string;
   entryCount: number;
   messages: number;
@@ -90,7 +101,12 @@ export interface SessionStoreSnapshot {
   sessionId: string;
   sessionDir: string;
   transcriptPath: string;
+  /** Shown title: the user's custom title when set, otherwise the automatic one. */
   title?: string;
+  /** Title set by the user (see SessionStore.rename). */
+  customTitle?: string;
+  /** Automatic (model generated) title, whether or not a custom title hides it. */
+  autoTitle?: string;
   titleKind?: SessionTitleKind;
   hasInitialTitle: boolean;
   hasTitleRefinement: boolean;
@@ -147,6 +163,7 @@ export class SessionStore {
   private readonly displayEntries: SessionDisplayEntry[];
   private readonly contentReplacements: ContentReplacementRecord[];
   private title?: string;
+  private customTitle?: string;
   private titleKind?: SessionTitleKind;
   private hasInitialTitle = false;
   private hasTitleRefinement = false;
@@ -226,6 +243,7 @@ export class SessionStore {
     await fsp.mkdir(sessionDir, { recursive: true });
     checkSessionPaths(sessionDir);
     const store = new SessionStore(options, sessionId, loaded);
+    store.customTitle = await readSessionCustomTitle(path.dirname(sessionDir), sessionId);
     // Read once on open, never stat the transcript on streaming snapshots.
     const transcriptStat = await fsp.stat(transcriptPath).catch(() => undefined);
     store.cacheSourceStamp = loaded.sourceStamp;
@@ -268,6 +286,7 @@ export class SessionStore {
     checkSessionDirectory(root);
     const entries = await fsp.readdir(root, { withFileTypes: true }).catch(() => []);
     const directories = entries.filter((entry) => entry.isDirectory());
+    const customTitles = directories.length ? await readSessionCustomTitles(root) : {};
     const summaries: (SessionSummaryWithUpdatedAtMs | undefined)[] = new Array(directories.length);
     let cursor = 0;
     // Bound disk reads and transient JSON allocations; warm lists only stat files.
@@ -286,10 +305,13 @@ export class SessionStore {
         const facts = await readTranscriptSummary(transcriptPath, stat, options.agentId)
           .catch((error: unknown) => { if (isNodeError(error) && error.code === "ENOENT") return undefined; throw error; });
         if (!facts) { forgetTranscriptSummary(transcriptPath); continue; }
+        const customTitle = Object.hasOwn(customTitles, sessionId) ? customTitles[sessionId] : undefined;
+        const { title: autoTitle, ...rest } = facts;
         summaries[index] = {
           sessionId, sessionDir, transcriptPath,
           updatedAt: stat.mtime.toISOString(), updatedAtMs: stat.mtimeMs,
-          ...facts,
+          ...rest,
+          ...withSessionTitles(autoTitle, customTitle),
         };
       }
     }));
@@ -319,6 +341,32 @@ export class SessionStore {
     transcriptWrites++;
     forgetTranscriptSummary(path.join(sessionDir, "transcript.jsonl"));
     return true;
+  }
+
+  /**
+   * Gives a session the user's own title, or with a blank title returns it to its automatic title. Stored beside
+   * the session folders: the transcript, its update time and the list order stay as they were. Open stores of the
+   * session pick the change up through applyCustomTitle. Returns the stored title (undefined when cleared).
+   */
+  static async rename(options: SessionRenameOptions): Promise<string | undefined> {
+    const sessionId = normalizeRequestedSessionId(options.sessionId);
+    if (!sessionId || sessionId === "latest") throw new Error("a concrete session id is required");
+    if (path.basename(sessionId) !== sessionId || sessionId.includes("/") || sessionId.includes("\\")) {
+      throw new Error(`invalid session id: ${options.sessionId}`);
+    }
+    if (options.title !== undefined && options.title !== null && typeof options.title !== "string") {
+      throw Object.assign(new Error("title must be a string"), { code: "INVALID_TITLE" });
+    }
+    const title = normalizeSessionCustomTitle(options.title);
+    if (title && sessionCustomTitleTooLong(title)) {
+      throw Object.assign(new Error(`title is longer than ${SESSION_CUSTOM_TITLE_MAX_LENGTH} characters`), { code: "TITLE_TOO_LONG" });
+    }
+    const root = resolveSessionRoot(options);
+    await checkSessionPathsAsync(path.join(root, sessionId));
+    transcriptWrites++;
+    await writeSessionCustomTitle(root, sessionId, title);
+    transcriptWrites++;
+    return title;
   }
 
   getInitialMessages(): Message[] {
@@ -522,8 +570,21 @@ export class SessionStore {
     }
   }
 
+  /** Automatic title (the one model naming writes); see getCustomTitle for the user's. */
   getTitle(): string | undefined {
     return this.title;
+  }
+
+  getCustomTitle(): string | undefined {
+    return this.customTitle;
+  }
+
+  /** Adopts a rename stored by SessionStore.rename (no write). Returns whether the shown title data changed. */
+  applyCustomTitle(title: string | undefined): boolean {
+    const next = normalizeSessionCustomTitle(title);
+    if (next === this.customTitle) return false;
+    this.customTitle = next;
+    return true;
   }
 
   getTitleState(): SessionTitleState {
@@ -643,7 +704,7 @@ export class SessionStore {
       sessionId: this.sessionId,
       sessionDir: this.sessionDir,
       transcriptPath: this.transcriptPath,
-      title: this.title,
+      ...withSessionTitles(this.title, this.customTitle),
       titleKind: this.titleKind,
       hasInitialTitle: this.hasInitialTitle,
       hasTitleRefinement: this.hasTitleRefinement,
@@ -1206,6 +1267,12 @@ function shouldPersistMessage(message: Message): boolean {
   if (message.role === "progress") return false;
   if (message.metadata?.systemInit === true) return false;
   return true;
+}
+
+/** The user's title wins over the automatic one; the automatic one stays available for restoring it. */
+function withSessionTitles(autoTitle: string | undefined, customTitle: string | undefined): Pick<SessionSummary, "title" | "customTitle" | "autoTitle"> {
+  if (!customTitle) return { title: autoTitle };
+  return { title: customTitle, customTitle, ...(autoTitle ? { autoTitle } : {}) };
 }
 
 // Stored titles written before cleaning existed are cleaned as they load.

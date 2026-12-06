@@ -46,6 +46,7 @@ export * from "./tools/tool.js";
 export * from "./session/session-store.js";
 export * from "./session/session-pagination.js";
 export * from "./session/session-flags.js";
+export { SESSION_CUSTOM_TITLE_MAX_LENGTH, normalizeSessionCustomTitle } from "./session/session-custom-titles.js";
 export * from "./session/session-export.js";
 export * from "./session/tool-result-memory.js";
 export * from "./session/simple-session-runtime.js";

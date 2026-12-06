@@ -325,6 +325,25 @@ export class QueryEngine {
     await setSessionFlag(resolveSessionRoot({ cwd: this.options.cwd ?? process.cwd(), rootDir: this.options.session.rootDir }), sessionId, flag);
   }
 
+  /**
+   * The user renames a session (a blank title restores the automatic one). Automatic naming keeps running and
+   * keeps its own title current, but never replaces the user's. Nothing of this reaches the model.
+   */
+  async renameSession(sessionId: string, title: string | null | undefined): Promise<string | undefined> {
+    if (this.options.session?.enabled === false || !this.options.session) throw new Error("session transcripts are disabled");
+    const stored = await SessionStore.rename({ cwd: this.options.cwd ?? process.cwd(), rootDir: this.options.session.rootDir, sessionId, title });
+    this.applySessionCustomTitle(sessionId, stored);
+    return stored;
+  }
+
+  /** Shows a rename stored elsewhere (another runtime of the same session); no write. Returns whether it changed. */
+  applySessionCustomTitle(sessionId: string, title: string | undefined): boolean {
+    const store = this.sessionStore;
+    if (!store || store.sessionId !== sessionId || !store.applyCustomTitle(title)) return false;
+    this.notifySessionTitleChange(store.snapshot());
+    return true;
+  }
+
   async settleSessionWrites(): Promise<void> {
     if (this.running) throw new Error("cannot release a running session");
     await this.sessionInitialization;

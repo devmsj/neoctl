@@ -348,6 +348,12 @@ interface UiLine {
 type WebActionFailure = { ok: false; error: string; errorCode: string };
 type WebActionResult<T extends object = object> = ({ ok: true } & T) | WebActionFailure;
 
+/** `customTitle` is null once the session shows its automatic title again. */
+export interface WebSessionRenameResult {
+  sessionId: string;
+  customTitle: string | null;
+}
+
 /** Explicit ids, or every listed session last updated before `before` (optionally narrowed by the list search `q`). */
 export interface WebSessionBatchDeleteRequest {
   sessionIds?: unknown;
@@ -1014,6 +1020,21 @@ export class WebRuntimeRouter {
       if (owners.length) repl.publishSessionDeletion(sessionId, result.replacementSessionId);
       return result;
     } finally { this.deletingSessions.delete(sessionId); }
+  }
+
+  /**
+   * Renames a session for every view of it: the caller's runtime stores the title, then each other runtime showing
+   * the session (another window, another split panel, a background run) adopts it and syncs its connected views.
+   */
+  async renameSession(scope: WebRuntimeScope, sessionId: string, title: unknown): Promise<WebActionResult<WebSessionRenameResult>> {
+    if (!sessionId) return actionFailure("INVALID_REQUEST", "sessionId is required");
+    if (this.deletingSessions.has(sessionId) || this.deletedSessions.has(sessionId)) return actionFailure("SESSION_NOT_FOUND", "会话已删除或正在删除");
+    const own = await this.get(scope);
+    const result = await own.renameSession(sessionId, title);
+    if (!result.ok) return result;
+    const live = (await Promise.allSettled([...this.repls.values()])).flatMap(entry => entry.status === "fulfilled" ? [entry.value] : []);
+    for (const repl of new Set(live)) if (repl !== own) repl.applySessionRename(sessionId, result.customTitle ?? undefined);
+    return result;
   }
 
   /**
@@ -2075,6 +2096,40 @@ export class WebRepl {
       return actionFailure("INVALID_REQUEST", error instanceof Error ? error.message : String(error));
     }
     return { ok: true, sessionId, flag };
+  }
+
+  /** The user's title for a session; null or blank restores the automatic title. The router shows it everywhere. */
+  async renameSession(sessionId: string, title: unknown): Promise<WebActionResult<WebSessionRenameResult>> {
+    if (!sessionId) return actionFailure("INVALID_REQUEST", "sessionId is required");
+    if (title !== null && title !== undefined && typeof title !== "string") return actionFailure("INVALID_REQUEST", "title must be a string");
+    let customTitle: string | undefined;
+    try {
+      customTitle = await this.runtime.engine.renameSession(sessionId, title ?? null);
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      if (code === "SESSION_NOT_FOUND") return actionFailure("SESSION_NOT_FOUND", `session not found: ${sessionId}`);
+      if (code === "TITLE_TOO_LONG") return actionFailure("TITLE_TOO_LONG", error instanceof Error ? error.message : String(error));
+      return actionFailure("INVALID_REQUEST", error instanceof Error ? error.message : String(error));
+    }
+    // engine.renameSession already showed it on this runtime's current session; a background run may still need it.
+    this.applySessionRename(sessionId, customTitle, true);
+    return { ok: true, sessionId, customTitle: customTitle ?? null };
+  }
+
+  /**
+   * A rename stored by any runtime: this runtime's views of the session (current, or running in background) follow,
+   * and connected views receive the new title at once.
+   */
+  applySessionRename(sessionId: string, customTitle: string | undefined, currentApplied = false): void {
+    let changed = currentApplied && this.currentSessionId() === sessionId;
+    if (this.runtime.engine.applySessionCustomTitle(sessionId, customTitle)) changed = true;
+    const run = this.backgroundSessionRuns.get(sessionId);
+    if (run) {
+      run.engine.applySessionCustomTitle(sessionId, customTitle);
+      run.title = run.engine.snapshot().session?.title;
+      changed = true;
+    }
+    if (changed) this.broadcastSync();
   }
 
   async resumeSession(sessionId: string): Promise<WebActionResult> {
@@ -3762,6 +3817,10 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     if (req.method === "POST" && url.pathname === "/api/sessions/delete-batch") {
       const body = await readJsonBody<WebSessionBatchDeleteRequest>(req);
       return sendJson(res, await router.deleteSessions(scope, body && typeof body === "object" ? body : {}));
+    }
+    if (req.method === "POST" && url.pathname === "/api/sessions/rename") {
+      const body = await readJsonBody<{ sessionId?: string; title?: unknown }>(req);
+      return sendJson(res, await router.renameSession(scope, String(body.sessionId ?? ""), body.title ?? null));
     }
     const repl = await router.get(scope);
     const observeTaskId = optionalSearchParam(url, "observe");
