@@ -469,6 +469,7 @@ export interface WebRuntimeScope {
 }
 
 export interface WebRuntimeRouterOptions {
+  idleMs?: number;
   createRuntime?: (options?: CreateWebRuntimeOptions) => Promise<WebRuntime>;
   createRepl?: (runtime: WebRuntime) => WebRepl;
 }
@@ -974,7 +975,55 @@ function parseResumeFlag(value: string | undefined): boolean {
 export class WebRuntimeRouter {
   private wakeRoot?: string;
   private wakeDelivery?: RouterWakeDelivery<WebRepl>;
-  private readonly wakeEvictions = new Map<string, NodeJS.Timeout>();
+  /** A binding contains only an id; live engines/task stores are held by exactly one hub. */
+  private readonly wakeCheckpoints = new Map<string, ReturnType<ParentWakeController["checkpoint"]>>();
+  private readonly bindings = new Map<string, string>();
+  private readonly bootstrapKeys = new Map<string, string>();
+  private readonly idleTimers = new Map<string, NodeJS.Timeout>();
+  private readonly idleMs: number;
+  readonly managesSessionHubs = true;
+  private retireLater(key: string, entry: Promise<WebRepl>) {
+    clearTimeout(this.idleTimers.get(key));
+    const timer = setTimeout(async () => {
+      this.idleTimers.delete(key);
+      const repl = await entry.catch(() => undefined);
+      if (!repl || this.repls.get(key) !== entry) return;
+      if (repl.hasViewers?.() || repl.runningSessionIds?.().length || repl.backgroundTaskCount || repl.hasPendingWake?.()) {
+        this.retireLater(key, entry); return;
+      }
+      this.repls.delete(key);
+      const id = this.sessionIdOf(repl);
+      if (id && repl.wakeCheckpoint) this.wakeCheckpoints.set(id, repl.wakeCheckpoint());
+      if (id && this.bootstrapKeys.get(id) === key) { this.bootstrapKeys.delete(id); this.bindings.set(key, id); }
+    }, this.idleMs);
+    timer.unref(); this.idleTimers.set(key, timer);
+  }
+  private sessionIdOf(repl: WebRepl) { return repl.currentSessionId?.() ?? (repl as unknown as { runtime?: WebRuntime }).runtime?.engine.snapshot().session?.sessionId; }
+  private promote(id: string) {
+    const bootstrap = this.bootstrapKeys.get(id);
+    if (bootstrap === undefined) return;
+    const entry = this.repls.get(bootstrap);
+    this.bootstrapKeys.delete(id);
+    if (!entry) return;
+    this.repls.delete(bootstrap); clearTimeout(this.idleTimers.get(bootstrap)); this.idleTimers.delete(bootstrap);
+    this.bindings.set(bootstrap, id); this.repls.set('session:' + id, entry); this.retireLater('session:' + id, entry);
+  }
+  /** Navigate a tab without mutating its old hub, even if its subagents still have live controllers. */
+  async selectSession(scope: WebRuntimeScope, requested?: string) {
+    const tab = scope.tabId ? 'tab:' + scope.tabId : DEFAULT_WEB_RUNTIME_KEY;
+    const current = await this.get(scope), old = this.sessionIdOf(current);
+    if (old) this.promote(old);
+    const next = requested ? await this.get({ sessionId: requested }) : await this.createHub();
+    const id = this.sessionIdOf(next); if (!id) throw new Error("Session storage is required.");
+    this.bindings.set(tab, id);
+    return { ok: true as const, sessionId: id };
+  }
+  private createHub(mode?: "butler") {
+    const sessionId = randomUUID(), key = 'session:' + sessionId;
+    const entry = this.createRuntime({ sessionId, resume: false, mode }).then(runtime => this.createRepl(runtime));
+    this.repls.set(key, entry); this.retireLater(key, entry);
+    void entry.catch(() => this.repls.delete(key)); return entry;
+  }
   /** Bind a trusted session root, including at startup before a user connects. */
   enableAlarmDelivery(root: string) {
     if (this.wakeDelivery) return;
@@ -985,26 +1034,9 @@ export class WebRuntimeRouter {
         if (!/^[a-zA-Z0-9_.-]+$/.test(id) || [".", "..", "latest"].includes(id)) return undefined;
         const stat = await fs.lstat(path.join(root, id)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
         if (!stat?.isDirectory() || this.deletedSessions.has(id)) return undefined;
-        const live = await Promise.allSettled(this.repls.values());
-        const owners = new Set(live.flatMap(r => r.status === "fulfilled" && (r.value.currentSessionId() === id || r.value.runningSessionIds().includes(id)) ? [r.value] : []));
-        if (owners.size > 1) throw new Error("Multiple session owners.");
-        const owner = [...owners][0];
-        if (owner) return owner;
         return this.get({ sessionId: id });
       },
-      release: (id, repl) => {
-        if (this.wakeEvictions.has(id)) return;
-        const retire = async () => {
-          this.wakeEvictions.delete(id);
-          const key = 'session:' + id, entry = this.repls.get(key);
-          if (!entry || await entry !== repl || entry !== this.repls.get(key)) return;
-          if (repl.currentSessionId() !== id) return;
-          if (repl.hasViewers() || repl.runningSessionIds().length || repl.backgroundTaskCount) { schedule(); return; }
-          this.repls.delete(key);
-        };
-        const schedule = () => { const timer = setTimeout(() => void retire().catch(() => {}), 60_000); timer.unref(); this.wakeEvictions.set(id, timer); };
-        schedule();
-      },
+      release: (id) => { const key = 'session:' + id, entry = this.repls.get(key); if (entry) this.retireLater(key, entry); },
     }, () => host.scheduler.poke());
     this.wakeDelivery = delivery;
     host.delivery.recipient = id => delivery.recipient(id);
@@ -1013,20 +1045,15 @@ export class WebRuntimeRouter {
   }
   closeAlarmDelivery() {
     this.wakeDelivery?.close(); if (this.wakeRoot) closeWakeHost(this.wakeRoot);
-    for (const timer of this.wakeEvictions.values()) clearTimeout(timer); this.wakeEvictions.clear();
+    for (const timer of this.idleTimers.values()) clearTimeout(timer); this.idleTimers.clear();
   }
 
   /** Create an independent hub, not a mutation of whichever tab called the API. */
   async createButler() {
-    const sessionId = randomUUID(), key = 'session:' + sessionId;
-    const entry = this.createRuntime({ sessionId, resume: false, mode: "butler" }).then(runtime => this.createRepl(runtime));
-    this.repls.set(key, entry);
-    try {
-      const repl = await entry;
-      const root = repl.alarmRoot(); if (!root || repl.currentSessionId() !== sessionId) throw new Error("Butler creation requires session storage.");
-      this.enableAlarmDelivery(root);
-      return { ok: true, sessionId, mode: "butler" };
-    } catch (error) { this.repls.delete(key); throw error; }
+    const repl = await this.createHub("butler");
+    const root = repl.alarmRoot(), sessionId = repl.currentSessionId();
+    if (!root || !sessionId) throw new Error("Butler creation requires session storage.");
+    this.enableAlarmDelivery(root); return { ok: true, sessionId, mode: "butler" };
   }
   private readonly repls = new Map<string, Promise<WebRepl>>();
   private readonly deletedSessions = new Set<string>();
@@ -1049,6 +1076,7 @@ export class WebRuntimeRouter {
       const entries = await Promise.all([...this.repls.entries()].map(async ([key, promise]) => ({ key, promise, repl: await promise.catch(() => undefined) })));
       const owners = [...new Set(entries.filter(entry => entry.repl?.currentSessionId() === sessionId).map(entry => entry.repl!))];
       // Shared hubs should have one owner. Never orphan a legacy second writer.
+      if (owners.some(owner => owner.backgroundTaskCount || owner.hasPendingWake?.())) return actionFailure("SESSION_RUNNING", "Session has active background work.");
       if (owners.length > 1) return actionFailure("SESSION_IN_USE", "会话被多个运行实例占用，请先关闭其它窗口");
       if (options.keepOpen && owners.some(owner => owner.hasViewers())) return actionFailure("SESSION_OPEN", "会话正在打开");
       // A cold current-session request must restore its owner without passing the deletion gate.
@@ -1067,6 +1095,10 @@ export class WebRuntimeRouter {
       const result = await repl.deleteSession(sessionId);
       if (!result.ok) return result;
       this.deletedSessions.add(sessionId);
+      this.bootstrapKeys.delete(sessionId); this.wakeCheckpoints.delete(sessionId);
+      for (const [key, id] of this.bindings) if (id === sessionId) {
+        if (result.replacementSessionId) this.bindings.set(key, result.replacementSessionId); else this.bindings.delete(key);
+      }
       // Retire every cache alias of the deleted writer, then publish only the replacement key.
       if (owners.length) {
         for (const entry of entries) if (entry.repl === repl && this.repls.get(entry.key) === entry.promise) this.repls.delete(entry.key);
@@ -1104,7 +1136,7 @@ export class WebRuntimeRouter {
       targets = filterSessions(sessions, { before, q: request.q }).map(session => session.sessionId);
     }
     const live = (await Promise.allSettled([...this.repls.values()])).flatMap(entry => entry.status === "fulfilled" ? [entry.value] : []);
-    const running = new Set(live.flatMap(repl => repl.runningSessionIds()));
+    const running = new Set(live.flatMap(repl => [...repl.runningSessionIds(), ...(repl.backgroundTaskCount || repl.hasPendingWake?.() ? [repl.currentSessionId()] : [])]));
     const open = new Set([scope.sessionId, own.currentSessionId(), ...ids(request.protectSessionIds), ...live.filter(repl => repl.hasViewers()).map(repl => repl.currentSessionId())]);
     const summary: WebSessionBatchDeleteSummary = { dryRun: request.dryRun === true, matched: targets.length, deletable: 0, deleted: 0, skippedRunning: 0, skippedOpen: 0, failed: 0 };
     const plan = targets.map(sessionId => ({ sessionId, skip: running.has(sessionId) ? "skipped-running" as const : open.has(sessionId) ? "skipped-open" as const : undefined }));
@@ -1143,19 +1175,29 @@ export class WebRuntimeRouter {
   private readonly coreVersion = process.env.NEO_CORE_VERSION?.trim() || CORE_VERSION;
 
   constructor(options: WebRuntimeRouterOptions = {}) {
+    this.idleMs = options.idleMs ?? (Math.max(60_000, Number(process.env.NEO_RUNTIME_IDLE_MS) || 900_000));
     this.createRuntime = options.createRuntime ?? createWebRuntime;
     this.createRepl = options.createRepl ?? ((runtime) => new WebRepl(runtime));
   }
 
   get(scope: WebRuntimeScope = {}): Promise<WebRepl> {
     this.assertSessionAvailable(scope.sessionId);
-    const key = webRuntimeScopeKey(scope);
+    const selection = scope.sessionId ?? this.bindings.get(webRuntimeScopeKey(scope));
+    if (selection) { this.assertSessionAvailable(selection); this.promote(selection); }
+    const key = selection ? 'session:' + selection : webRuntimeScopeKey(scope);
     let repl = this.repls.get(key);
     if (!repl) {
-      repl = this.createRuntime({ sessionId: scope.sessionId, resume: scope.sessionId ? true : scope.tabId ? false : undefined }).then((runtime) => this.createRepl(runtime));
+      repl = this.createRuntime({ sessionId: selection, resume: selection ? true : scope.tabId ? false : undefined }).then(runtime => {
+        const owner = this.createRepl(runtime), id = this.sessionIdOf(owner);
+        const saved = id && this.wakeCheckpoints.get(id);
+        if (id && saved) { owner.restoreWakeCheckpoint(saved); this.wakeCheckpoints.delete(id); }
+        if (!selection && id) this.bootstrapKeys.set(id, key);
+        return owner;
+      });
       this.repls.set(key, repl);
       repl.catch(() => this.repls.delete(key));
     }
+    this.retireLater(key, repl);
     return repl;
   }
 
@@ -1237,6 +1279,9 @@ export class WebRepl {
   replCommandsEnabled = true;
   currentSessionId(): string | undefined { return this.runtime.engine.snapshot().session?.sessionId; }
   /** A connected view (event stream) shows this runtime's session. */
+  wakeCheckpoint() { return this.parentWake.checkpoint(); }
+  restoreWakeCheckpoint(state: ReturnType<ParentWakeController["checkpoint"]>) { this.parentWake.restore(state); }
+  hasPendingWake(): boolean { return this.parentWake.hasPendingWake(); }
   hasViewers(): boolean { return [...this.subscribers].some(subscriber => !subscriber.response?.destroyed); }
   private deletingSession = false;
   private sessionMutations = 0;
@@ -3885,7 +3930,7 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
       const body = await readJsonBody<{ mode?: unknown }>(req);
       if (body?.mode === "butler") return sendJson(res, await router.createButler());
       if (body?.mode !== undefined) return sendJson(res, { error: "Invalid session mode." }, 400);
-      return sendJson(res, await (await router.get(scope)).newSession());
+      return sendJson(res, await router.selectSession(scope));
     }
     const repl = await router.get(scope);
     const observeTaskId = optionalSearchParam(url, "observe");
@@ -4056,6 +4101,7 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     }
     if (req.method === "POST" && url.pathname === "/api/submit") {
       const body = await readJsonBody<{ text?: string; attachments?: WebAttachmentPayload[] }>(req);
+      if (repl.replCommandsEnabled && String(body.text ?? "").trim() === "/new") return sendJson(res, await router.selectSession(scope));
       return sendJson(res, await repl.submit(String(body.text ?? ""), sanitizeWebAttachments(body.attachments)));
     }
     if (req.method === "POST" && url.pathname === "/api/submit-now") {
@@ -4070,7 +4116,8 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     if (req.method === "GET" && url.pathname === "/api/sessions") return sendJson(res, await repl.listSessions(sessionPageOptions(url.searchParams)));
     if (req.method === "POST" && url.pathname === "/api/sessions/resume") {
       const body = await readJsonBody<{ sessionId?: string }>(req);
-      return sendJson(res, await repl.resumeSession(String(body.sessionId ?? "")));
+      if (!body.sessionId) return sendJson(res, actionFailure("INVALID_REQUEST", "sessionId is required"), 400);
+      return sendJson(res, await router.selectSession(scope, body.sessionId));
     }
     if (req.method === "GET" && url.pathname === "/api/session-wakes") return sendJson(res, repl.alarms());
     if (req.method === "POST" && url.pathname === "/api/sessions/flag") {

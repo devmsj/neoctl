@@ -117,7 +117,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
       projectRoot: workRoot, workspaceRoot: workRoot, registryFile: path.join(root, 'workspaces.json'),
       createRuntime: options => core.createWebRuntime({
         frameworkFeedbackDir: path.join(dataRoot, 'framework-feedback'),
-        ...options, sessionId: options.sessionId || randomUUID(), sessionRootDir: sessionsRoot, resume: options.mode ? false : !!options.sessionId,
+        ...options, sessionId: options.sessionId || randomUUID(), sessionRootDir: sessionsRoot, resume: options.resume ?? !!options.sessionId,
         ...pluginHost.runtimePlugins(options.sessionId),
         globalToolOverrides: globalTools.globalOverrides(),
         resolveGlobalToolOverrides: () => globalTools.globalOverrides(),
@@ -128,7 +128,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
       }),
     });
     const router = new core.WebRuntimeRouter({
-      createRuntime: options => manager.createRuntime({ ...options, resume: options?.mode ? false : !!options?.sessionId }),
+      createRuntime: options => manager.createRuntime({ ...options, resume: options?.resume ?? !!options?.sessionId }),
       createRepl(runtime) {
         const repl = manager.createRepl(runtime);
         const snapshot = repl.snapshot.bind(repl);

@@ -127,6 +127,15 @@ export class ParentWakeController {
     return true;
   }
 
+  hasPendingWake(): boolean {
+    const key = this.host.sessionKey(), state = this.state(key);
+    return key !== undefined && !state.suppressed && state.wakes < this.limit
+      && this.host.isIdle() && this.host.candidates(key).some(candidate => !state.seen.has(candidate));
+  }
+
+  checkpoint() { const { wakes, suppressed, limitNoticed } = this.state(); return { wakes, suppressed, limitNoticed }; }
+  restore(checkpoint: ReturnType<ParentWakeController["checkpoint"]>) { Object.assign(this.state(), checkpoint); }
+
   wakeCount(): number { return this.state().wakes; }
   isSuppressed(): boolean { return this.state().suppressed; }
 
