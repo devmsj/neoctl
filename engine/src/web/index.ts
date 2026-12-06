@@ -65,6 +65,7 @@ import { createSubagentTools, type SubagentResumeHandler } from "../tasks/subage
 import { TaskStore } from "../tasks/task-store.js";
 import type { TaskNotificationSource } from "../core/query.js";
 import { RouterWakeDelivery } from "./wake-delivery.js";
+import { DutyStore } from "../agents/duty-store.js";
 import { BUTLER_ONLY } from "../tools/builtins/butler-tools.js";
 import { closeWakeHost, wakeHost, BUSY_REASON, type SystemWake, type WakeRecipient } from "../agents/wake-scheduler.js";
 import { ParentWakeController } from "../agents/parent-wake.js";
@@ -981,8 +982,9 @@ export class WebRuntimeRouter {
   async butlerOverview(sessionId: string) {
     if (!this.normalRoot || !this.wakeRoot) return undefined;
     const rows = await SessionStore.list({ rootDir: this.normalRoot, mode: "butler" });
-    if (!rows.some(s => s.sessionId === sessionId)) return undefined;
-    return wakeHost(this.wakeRoot).scheduler.overview(sessionId);
+    const session = rows.find(s => s.sessionId === sessionId);
+    if (!session) return undefined;
+    return wakeHost(this.wakeRoot).scheduler.overview(sessionId, new DutyStore(session.sessionDir).list());
   }
   async subscribeButlerEvents(res: ServerResponse, sessionId: string) {
     if (!await this.butlerOverview(sessionId)) return sendJson(res, { error: "Butler session not found." }, 404);

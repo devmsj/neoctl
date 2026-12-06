@@ -1,3 +1,4 @@
+import { BUTLER_ONLY } from "../tools/builtins/butler-tools.js";
 import { agentSettingsBoundary } from "../model/agent-settings-boundary.js";
 import path from "node:path";
 import type { TimingRecord, TimingClock } from "./query-timing.js";
@@ -215,7 +216,7 @@ export function resolveAgentTools(parentTools: ToolRegistry, agent: AgentDefinit
   const registry = parentTools.clone();
   const allowed = agent.tools;
   // Scheduling is reserved to the main agent, including custom/wildcard agents.
-  const disallowed = new Set([...(agent.disallowedTools ?? []), ...disallowedTools, "wake_me", "cancel_wake", "list_wakes", "subagent_run", "subagent_resume"]);
+  const disallowed = new Set([...(agent.disallowedTools ?? []), ...disallowedTools, ...BUTLER_ONLY, "subagent_run", "subagent_resume"]);
   for (const name of registry.names({ includeDisabled: true })) {
     if (disallowed.has(name) || (allowed && !allowed.includes("*") && !allowed.includes(name))) registry.unregister(name);
   }

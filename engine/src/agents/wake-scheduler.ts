@@ -1,3 +1,4 @@
+import { DutyStore, type Duty } from "./duty-store.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -6,7 +7,7 @@ export interface SystemWake { source: string; agenda: string }
 export type WakeStatus = "scheduled" | "pending" | "fired" | "missed" | "cancelled";
 export interface WakeRecord {
   id: string; sessionId: string; createdAt: string; dueAt: string; note: string; status: WakeStatus;
-  reason?: string; firedAt?: string; taskKey?: string;
+  reason?: string; firedAt?: string; taskKey?: string; kind?: "alarm";
 }
 interface WakeEvent { catchup?: boolean; batchId?: string; agenda?: string; wakeId: string; sessionId: string; at: string; status: Exclude<WakeStatus, "scheduled" | "pending"> | "error"; reason?: string }
 interface Counter { suppressed?: boolean; workersRunning?: boolean; failures?: number; retryAt?: number; failureSince?: number; lastError?: string }
@@ -20,11 +21,14 @@ export interface WakeDelivery { recipient(sessionId: string): WakeRecipient; swe
 const iso = (ms: number) => new Date(ms).toISOString();
 const delay = (raw: string | undefined, fallback: number) => raw?.trim() && Number.isSafeInteger(+raw) && +raw >= 0 ? +raw : fallback;
 const live = (r: WakeRecord) => r.status === "pending" || r.status === "scheduled";
+// Legacy worker intents carry taskKey but no kind. An explicitly typed alarm may carry a duty ID in the same field.
+const isWorker = (r: WakeRecord) => r.kind !== "alarm" && r.taskKey !== undefined;
+const alarmView = (r: WakeRecord) => ({ wakeId: r.id, note: r.note, dueAt: r.dueAt, status: r.status === "scheduled" ? "scheduled" : "queued" });
 // English runtime/model-facing agenda, not a synthesized user message. Notes are data supplied by the butler.
 export function alarmAgenda(records: WakeRecord[], now: number, recovered = false): SystemWake {
-  return { source: records.every(r => r.taskKey) ? "worker" : "alarm", agenda: "No user message: the runtime woke you. Handle only this agenda, then end the turn.\n"
+  return { source: records.every(isWorker) ? "worker" : "alarm", agenda: "No user message: the runtime woke you. Handle only this agenda, then end the turn.\n"
     + `Actual wake time: ${iso(now)}. ` + (recovered ? "This is catch-up delivery after a restart. Decide what to do next.\n" : "\n")
-    + records.map(r => r.taskKey ? r.note : `Scheduled for ${r.dueAt}; late by ${Math.max(0, now - Date.parse(r.dueAt))} ms. Note: ${JSON.stringify(r.note)}`).join("\n") };
+    + records.map(r => isWorker(r) ? r.note : `${r.taskKey ? `Duty: ${r.taskKey}. ` : ""}Scheduled for ${r.dueAt}; late by ${Math.max(0, now - Date.parse(r.dueAt))} ms. Note: ${JSON.stringify(r.note)}`).join("\n") };
 }
 
 export class WakeScheduler {
@@ -46,7 +50,7 @@ export class WakeScheduler {
   private timer?: NodeJS.Timeout;
   private closed = false;
   private readonly file: string;
-  constructor(root: string, private readonly delivery: WakeDelivery, private readonly now = Date.now) {
+  constructor(private readonly root: string, private readonly delivery: WakeDelivery, private readonly now = Date.now) {
     this.file = path.join(root, ".butler-wakes.json");
     try {
       const stat = fs.lstatSync(this.file);
@@ -60,7 +64,7 @@ export class WakeScheduler {
     // An agent may finish just before process death, or a running agent may be recovered as interrupted.
     for (const [key, c] of Object.entries(this.table.counters)) if (c.workersRunning) {
       const id = key.slice("session:".length);
-      if (!this.table.records.some(r => r.sessionId === id && r.taskKey === "restore" && live(r))) this.table.records.push(this.taskRecord(id, "restore", "Review recovered subagent state."));
+      if (!this.table.records.some(r => r.sessionId === id && isWorker(r) && r.taskKey === "restore" && live(r))) this.table.records.push(this.taskRecord(id, "restore", "Review recovered subagent state."));
     }
     for (const r of this.table.records) if (live(r) && Date.parse(r.dueAt) <= this.now()) this.recovering.add(r.id);
     this.poke();
@@ -78,21 +82,25 @@ export class WakeScheduler {
   list(sessionId: string) { return this.table.records.filter(r => r.sessionId === sessionId).map(r => ({ ...r })); }
   events(sessionId: string) { return this.table.events.filter(e => e.sessionId === sessionId).map(e => ({ ...e })); }
   /** Tagged attention entries can later include decisions. Transient model failures stay out of this view. */
-  overview(id: string) {
-    const upcoming = this.table.records.filter(r => r.sessionId === id && !r.taskKey && live(r)).map(r => ({
-      wakeId: r.id, note: r.note, dueAt: r.dueAt, status: r.status === "scheduled" ? "scheduled" : "queued",
-    })).sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+  linkedAlarms(sessionId: string, dutyId: string) {
+    return this.table.records.filter(r => r.sessionId === sessionId && !isWorker(r) && r.taskKey === dutyId && live(r)).map(alarmView);
+  }
+  overview(id: string, records: readonly Duty[] = []) {
+    const known = new Set(records.map(d => d.id));
+    const upcoming = this.table.records.filter(r => r.sessionId === id && !isWorker(r) && live(r) && (!r.taskKey || !known.has(r.taskKey)))
+      .map(alarmView).sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+    const duties = records.map(d => ({ ...d, history: d.history.slice(0, 3), alarms: this.linkedAlarms(id, d.id).sort((a, b) => a.dueAt.localeCompare(b.dueAt)) }));
     const state = this.table.counters['session:' + id];
     const attention: Array<{ kind: "user_paused" | "persistent_error"; reason: string; since?: string }> = [];
     if (state?.suppressed) attention.push({ kind: "user_paused", reason: "Automatic wakes wait for user input or Continue." });
     if ((state?.failures ?? 0) >= 2 && state?.failureSince !== undefined && this.now() >= state.failureSince + this.attentionMs)
       attention.push({ kind: "persistent_error", since: iso(state.failureSince), reason: state.lastError || "Repeated wake errors." });
-    return { upcoming, attention };
+    return { duties, upcoming, attention };
   }
   private attentionNotified = new Map<string, number>();
   private readonly attentionMs = delay(process.env.AGENT_BUTLER_ERROR_ATTENTION_MS, 30 * 60_000);
   cancelOwned(wakeId: string) {
-    const r = this.table.records.find(r => r.id === wakeId && !r.taskKey && live(r));
+    const r = this.table.records.find(r => r.id === wakeId && !isWorker(r) && live(r));
     return r ? this.cancel(r.sessionId, wakeId) : undefined;
   }
   private taskRecord(sessionId: string, taskKey: string, note: string): WakeRecord {
@@ -101,7 +109,7 @@ export class WakeScheduler {
   }
   /** Mirror only wake-worthy transitions, never model progress tokens. A stable key includes the run generation. */
   observeWorkers(id: string, running: boolean, candidates: Map<string, string>) {
-    const records = this.table.records.filter(r => r.sessionId === id && r.taskKey);
+    const records = this.table.records.filter(r => r.sessionId === id && isWorker(r));
     const add = [...candidates].filter(([key]) => !records.some(r => r.taskKey === key));
     const stale = records.filter(r => live(r) && !candidates.has(r.taskKey!));
     if (!add.length && (!stale.length || this.inflight.has(id)) && !!this.table.counters['session:' + id]?.workersRunning === running) return;
@@ -124,11 +132,12 @@ export class WakeScheduler {
     });
     this.poke();
   }
-  schedule(sessionId: string, due: number, note: string) {
+  schedule(sessionId: string, due: number, note: string, duty?: string) {
+    if (duty !== undefined && !new DutyStore(path.join(this.root, sessionId)).list().some(d => d.id === duty)) throw new Error("No duty with that ID in this session.");
     const now = this.now();
     if (!Number.isFinite(due) || due <= now || due > 8.64e15) throw new Error("Schedule a time in the future.");
     if (!note.trim() || note.length > 1000) throw new Error("Provide an English agenda of 1 to 1000 characters.");
-    const r: WakeRecord = { id: randomUUID(), sessionId, createdAt: iso(now), dueAt: iso(due), note, status: "scheduled" };
+    const r: WakeRecord = { id: randomUUID(), sessionId, createdAt: iso(now), dueAt: iso(due), note, status: "scheduled", ...(duty ? { kind: "alarm", taskKey: duty } as const : {}) };
     this.commit(sessionId, t => t.records.push(r)); this.poke(); return { ...r };
   }
   private finish(t: Table, r: WakeRecord, status: Exclude<WakeEvent["status"], "error">, at: string, reason?: string) {
@@ -137,7 +146,7 @@ export class WakeScheduler {
     t.events.push({ sessionId: r.sessionId, wakeId: r.id, at, status, reason });
   }
   cancel(sessionId: string, wakeId: string) {
-    const match = this.table.records.find(r => r.sessionId === sessionId && r.id === wakeId && !r.taskKey && live(r) && (!this.inflight.has(sessionId) || Date.parse(r.dueAt) > this.now()));
+    const match = this.table.records.find(r => r.sessionId === sessionId && r.id === wakeId && !isWorker(r) && live(r) && (!this.inflight.has(sessionId) || Date.parse(r.dueAt) > this.now()));
     if (!match) throw new Error("No active alarm with that ID in this session.");
     this.commit(sessionId, t => this.finish(t, t.records.find(r => r.id === wakeId)!, "cancelled", iso(this.now())));
     this.poke(); return { wakeId, dueAt: match.dueAt };
