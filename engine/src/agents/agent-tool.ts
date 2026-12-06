@@ -20,7 +20,7 @@ const SUBAGENT_WALL_TIMEOUT_PREFIX = "Subagent wall-clock timeout";
 
 export const AGENT_TOOL_PROMPT_RULES = [
   "Subagents do not inherit your conversation; the prompt must state goal, relevant files, constraints, allowed edits and expected output.",
-  "Tools: a subagent has your tools; block the ones it must not use with disallowed_tools (e.g. [\"file_edit\",\"file_write\"] for read-only work). Unknown names are rejected. subagent_report is always available; subagent_run/subagent_resume never are.",
+  "Tools: a worker uses the configured worker tool set; block the ones it must not use with disallowed_tools (e.g. [\"file_edit\",\"file_write\"] for read-only work). Unknown names are rejected. subagent_report is always available; subagent_run/subagent_resume never are.",
   "Concurrency: parallel=true runs several sync calls of one turn concurrently; run_in_background (or mode=background) returns a task_id immediately. Otherwise calls run one after another. Runs have no wall-clock limit unless AGENT_SUBAGENT_WALL_TIMEOUT_MS is set.",
   "Subagents cannot reach sibling agents; you relay every cross-agent question, decision and interface change. Give workers disjoint write scopes and settle shared contracts first.",
   "Workers report through subagent_report: draft for progress (does not pause), incomplete for a blocking question (ends the run; decide, then subagent_resume). Send additions with subagent_message; queued or delivered is not proof of implementation.",
@@ -71,7 +71,7 @@ export function createAgentTool(runtime?: AgentToolRuntime): Tool<AgentToolInput
         prompt: { type: "string", description: "Complete task instructions for the child agent." },
         description: { type: "string", description: "Short task label for progress and task lists." },
         model: { type: "string" },
-        disallowed_tools: { type: "array", items: { type: "string" }, description: "Your tools this subagent must not use. Omit to give it all of your tools." },
+        disallowed_tools: { type: "array", items: { type: "string" }, description: "Configured tools this subagent must not use. Omit for its default tool set." },
         run_in_background: { type: "boolean" },
         name: { type: "string", description: "Optional stable name for later subagent_message routing." },
         mode: { type: "string", enum: ["sync", "background"], description: "sync (default) or background." },

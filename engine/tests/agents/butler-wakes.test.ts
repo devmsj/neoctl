@@ -8,11 +8,11 @@ import { WakeScheduler, type WakeRecipient, type SystemWake } from "../../src/ag
 function fixture(t: import("node:test").TestContext) {
   const root = mkdtempSync(join(tmpdir(), "wake-"));
   let time = Date.UTC(2026, 0, 1), pending = false;
-  const agendas: SystemWake[] = [], notices: string[] = [];
+  const agendas: SystemWake[] = [];
   const recipient = (): WakeRecipient => pending ? { status: "pending", reason: "Session is busy." } : { status: "ready", deliver: async (wake, accept) => { accept(); agendas.push(wake); } };
   let store = new WakeScheduler(root, { recipient }, () => time);
   t.after(() => { store.dispose(); rmSync(root, { force: true, recursive: true }); });
-  return { get store() { return store; }, get time() { return time; }, agendas, notices,
+  return { get store() { return store; }, get time() { return time; }, agendas,
     advance(n: number) { time += n; }, busy(p: boolean) { pending = p; },
     restart() { store.dispose(); store = new WakeScheduler(root, { recipient }, () => time); },
     async tick() { store.tick(); await Promise.resolve(); await Promise.resolve(); store.dispose(); } };

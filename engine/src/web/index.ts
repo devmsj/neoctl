@@ -65,6 +65,7 @@ import { createSubagentTools, type SubagentResumeHandler } from "../tasks/subage
 import { TaskStore } from "../tasks/task-store.js";
 import type { TaskNotificationSource } from "../core/query.js";
 import { RouterWakeDelivery } from "./wake-delivery.js";
+import { BUTLER_ONLY } from "../tools/builtins/butler-tools.js";
 import { closeWakeHost, wakeHost, BUSY_REASON, type SystemWake, type WakeRecipient } from "../agents/wake-scheduler.js";
 import { ParentWakeController } from "../agents/parent-wake.js";
 import { isModelReasoningArgument, parseReplCommand, helpText, replCommandDefinitions, type ModelReasoningArgument } from "../repl/commands.js";
@@ -610,6 +611,7 @@ export async function createWebRuntime(options: CreateWebRuntimeOptions = {}): P
   const toolCatalog: WebRuntimeToolCatalogItem[] = [];
   const catalogedToolNames = new Set<string>();
   const catalogTool = (tool: Tool<any>, item: Omit<WebRuntimeToolCatalogItem, "name" | "presentation">) => {
+    if (BUTLER_ONLY.some(name => name === tool.name || tool.aliases?.includes(name))) throw new Error(`Reserved butler tool name: ${tool.name}`);
     if (catalogedToolNames.has(tool.name)) return;
     catalogedToolNames.add(tool.name);
     toolCatalog.push({ name: tool.name, presentation: toolPresentationForSource(tool.name, item.source), ...item });
@@ -651,7 +653,7 @@ export async function createWebRuntime(options: CreateWebRuntimeOptions = {}): P
   for (const tool of createSubagentTools(taskStore, resumeHandler)) registerTool(tool, { source: "builtin" });
 
   const pluginToolNames = new Set(pluginCatalog.flatMap(plugin => plugin.tools.map(tool => tool.name)));
-  options.reservePluginToolNames?.(tools.list(undefined, { includeDeferred: true }).filter(tool => !pluginToolNames.has(tool.name)).flatMap(tool => [tool.name, ...(tool.aliases ?? [])]).concat(toolCatalog.filter(tool => tool.source !== "plugin").map(tool => tool.name)));
+  options.reservePluginToolNames?.([...BUTLER_ONLY, ...tools.list(undefined, { includeDeferred: true }).filter(tool => !pluginToolNames.has(tool.name)).flatMap(tool => [tool.name, ...(tool.aliases ?? [])]).concat(toolCatalog.filter(tool => tool.source !== "plugin").map(tool => tool.name))]);
   agentRuntime.acquireTurnResources = (sessionId) => acquireWebPluginTurn(runtime, false, runtime.engine, sessionId);
 
   const globalToolOverrides = normalizeToolOverrides(options.globalToolOverrides, toolCatalog);
@@ -770,7 +772,7 @@ export async function createWebRuntime(options: CreateWebRuntimeOptions = {}): P
 function buildPluginRegistry(runtime: WebRuntime, catalog: readonly WebRuntimePluginDefinition[], overrides: Readonly<Record<string, boolean>>): ToolRegistry {
   const registry = runtime.tools.clone();
   for (const plugin of runtime.pluginSupport?.catalog ?? []) for (const tool of plugin.tools) registry.unregister(tool.name);
-  const names = new Set(registry.names({ includeDisabled: true }));
+  const names = new Set([...BUTLER_ONLY, ...registry.names({ includeDisabled: true })]);
   for (const plugin of catalog) for (const tool of plugin.tools) {
     if (names.has(tool.name)) throw new Error(`duplicate plugin/host tool: ${tool.name}`);
     names.add(tool.name);
@@ -978,6 +980,7 @@ export class WebRuntimeRouter {
   /** A binding contains only an id; live engines/task stores are held by exactly one hub. */
   private readonly wakeCheckpoints = new Map<string, ReturnType<ParentWakeController["checkpoint"]>>();
   private readonly bindings = new Map<string, string>();
+  private readonly owners = new Map<string, WeakRef<WebRepl>>();
   private readonly bootstrapKeys = new Map<string, string>();
   private readonly idleTimers = new Map<string, NodeJS.Timeout>();
   private readonly idleMs: number;
@@ -988,12 +991,15 @@ export class WebRuntimeRouter {
       this.idleTimers.delete(key);
       const repl = await entry.catch(() => undefined);
       if (!repl || this.repls.get(key) !== entry) return;
-      if (repl.hasViewers?.() || repl.runningSessionIds?.().length || repl.backgroundTaskCount || repl.hasPendingWake?.()) {
+      if (repl.hasViewers?.() || repl.runningSessionIds?.().length || repl.backgroundTaskCount || repl.hasPendingWake?.() || repl.isProcessing?.()) {
         this.retireLater(key, entry); return;
       }
       this.repls.delete(key);
       const id = this.sessionIdOf(repl);
-      if (id && repl.wakeCheckpoint) this.wakeCheckpoints.set(id, repl.wakeCheckpoint());
+      if (id) {
+        this.owners.delete(id); const checkpoint = repl.wakeCheckpoint?.();
+        if (checkpoint?.suppressed || checkpoint?.wakes) this.wakeCheckpoints.set(id, checkpoint);
+      }
       if (id && this.bootstrapKeys.get(id) === key) { this.bootstrapKeys.delete(id); this.bindings.set(key, id); }
     }, this.idleMs);
     timer.unref(); this.idleTimers.set(key, timer);
@@ -1020,7 +1026,9 @@ export class WebRuntimeRouter {
   }
   private createHub(mode?: "butler") {
     const sessionId = randomUUID(), key = 'session:' + sessionId;
-    const entry = this.createRuntime({ sessionId, resume: false, mode }).then(runtime => this.createRepl(runtime));
+    const entry = this.createRuntime({ sessionId, resume: false, mode }).then(runtime => {
+      const owner = this.createRepl(runtime); this.owners.set(sessionId, new WeakRef(owner)); return owner;
+    });
     this.repls.set(key, entry); this.retireLater(key, entry);
     void entry.catch(() => this.repls.delete(key)); return entry;
   }
@@ -1030,11 +1038,13 @@ export class WebRuntimeRouter {
     this.wakeRoot = root;
     const host = wakeHost(root);
     const delivery = new RouterWakeDelivery<WebRepl>({
+      foreground: id => { const owner = this.owners.get(id)?.deref(); return owner?.hasViewers?.() && owner.currentSessionId() === id ? owner : undefined; },
       resolve: async id => {
         if (!/^[a-zA-Z0-9_.-]+$/.test(id) || [".", "..", "latest"].includes(id)) return undefined;
         const stat = await fs.lstat(path.join(root, id)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
         if (!stat?.isDirectory() || this.deletedSessions.has(id)) return undefined;
-        return this.get({ sessionId: id });
+        const owner = await this.get({ sessionId: id });
+        return owner.currentSessionId() === id ? owner : undefined;
       },
       release: (id) => { const key = 'session:' + id, entry = this.repls.get(key); if (entry) this.retireLater(key, entry); },
     }, () => host.scheduler.poke());
@@ -1094,7 +1104,7 @@ export class WebRuntimeRouter {
       if (entries.some(entry => entry.repl?.runningSessionIds().includes(sessionId))) return actionFailure("SESSION_RUNNING", "运行中的会话不可删除");
       const result = await repl.deleteSession(sessionId);
       if (!result.ok) return result;
-      this.deletedSessions.add(sessionId);
+      this.deletedSessions.add(sessionId); this.owners.delete(sessionId);
       this.bootstrapKeys.delete(sessionId); this.wakeCheckpoints.delete(sessionId);
       for (const [key, id] of this.bindings) if (id === sessionId) {
         if (result.replacementSessionId) this.bindings.set(key, result.replacementSessionId); else this.bindings.delete(key);
@@ -1189,6 +1199,7 @@ export class WebRuntimeRouter {
     if (!repl) {
       repl = this.createRuntime({ sessionId: selection, resume: selection ? true : scope.tabId ? false : undefined }).then(runtime => {
         const owner = this.createRepl(runtime), id = this.sessionIdOf(owner);
+        if (id) this.owners.set(id, new WeakRef(owner));
         const saved = id && this.wakeCheckpoints.get(id);
         if (id && saved) { owner.restoreWakeCheckpoint(saved); this.wakeCheckpoints.delete(id); }
         if (!selection && id) this.bootstrapKeys.set(id, key);
@@ -1281,8 +1292,9 @@ export class WebRepl {
   /** A connected view (event stream) shows this runtime's session. */
   wakeCheckpoint() { return this.parentWake.checkpoint(); }
   restoreWakeCheckpoint(state: ReturnType<ParentWakeController["checkpoint"]>) { this.parentWake.restore(state); }
+  isProcessing() { return !!(this.busy || this.foregroundRun || this.compactingSession || this.deletingSession || this.stoppingRun || this.sessionMutations || this.pendingContinuation || this.queuedInput !== undefined); }
   hasPendingWake(): boolean { return this.parentWake.hasPendingWake(); }
-  hasViewers(): boolean { return [...this.subscribers].some(subscriber => !subscriber.response?.destroyed); }
+  hasViewers(): boolean { return [...this.subscribers].some(subscriber => !subscriber.response?.destroyed) || [...this.observers.values()].some(observer => observer.repl.hasViewers()); }
   private deletingSession = false;
   private sessionMutations = 0;
   private pendingContinuation: { engine: QueryEngine; text: string; attachments: WebAttachmentPayload[] } | undefined;
@@ -1636,7 +1648,7 @@ export class WebRepl {
     const engine = {
       snapshot: () => {
         const snapshot = main.engine.snapshot();
-        return { ...snapshot, messages: this.agentTask(taskId)?.messages.length ?? 0, session: snapshot.session && { ...snapshot.session, sessionDir: view.sessionDir } };
+        return { ...snapshot, messages: this.agentTask(taskId)?.messages.length ?? 0, session: snapshot.session && { ...snapshot.session, mode: undefined, sessionDir: view.sessionDir } };
       },
       redactDisplayValue: <T,>(value: T): T => main.engine.redactDisplayValue(value),
       getDisplayPage: (before?: number, limit?: number) => {
@@ -2094,11 +2106,11 @@ export class WebRepl {
 
   async submitImmediately(text: string, attachments: WebAttachmentPayload[] = []): Promise<{ ok: true; interrupted: boolean } | { ok: false; error: string }> {
     if (this.deletingSession) return actionFailure("SESSION_DELETING", "会话正在删除");
-    this.noteWakeInput();
     if (this.runControl().canResume) { const result = this.continueRun(text, attachments); return result.ok ? { ok: true, interrupted: false } : result; }
     if (this.isDemo()) { const result = await this.recordDemoInput(text, attachments); return result.ok ? { ok: true, interrupted: false } : result; }
     if (this.immediateSend) return { ok: false, error: "正在发送，请勿重复提交" };
     if (this.stoppingRun) return { ok: false, error: "正在停止上一轮请求，请稍后发送" };
+    this.noteWakeInput();
     if (!this.busy) {
       this.startRun(text, attachments);
       return { ok: true, interrupted: false };
@@ -2697,7 +2709,10 @@ export class WebRepl {
   }
 
   pauseRun(): WebActionResult {
-    if (this.runControl().canResume) return { ok: true };
+    if (this.runControl().canResume) {
+      if (this.butlerSession()) { this.suppressWakes(); this.runtime.engine.markExecutionPaused(); }
+      return { ok: true };
+    }
     if (!this.runControl().canPause) return actionFailure("INVALID_REQUEST", "当前没有可暂停的会话执行");
     this.suppressWakes();
     this.runtime.engine.markExecutionPaused();

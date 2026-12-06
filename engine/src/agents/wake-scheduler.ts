@@ -8,7 +8,7 @@ export interface WakeRecord {
   id: string; sessionId: string; createdAt: string; dueAt: string; note: string; status: WakeStatus;
   reason?: string; firedAt?: string; taskKey?: string;
 }
-interface WakeEvent { wakeId: string; sessionId: string; at: string; status: Exclude<WakeStatus, "scheduled" | "pending">; reason?: string }
+interface WakeEvent { batchId?: string; agenda?: string; wakeId: string; sessionId: string; at: string; status: Exclude<WakeStatus, "scheduled" | "pending">; reason?: string }
 interface Counter { suppressed?: boolean; workersRunning?: boolean; failures?: number; retryAt?: number }
 interface Table { version: 1; records: WakeRecord[]; events: WakeEvent[]; counters: Record<string, Counter> }
 /** Two-phase delivery: resolve a ready recipient, then submit the batch with a durable acceptance callback. */
@@ -32,6 +32,7 @@ export class WakeScheduler {
   private readonly recovering = new Set<string>();
   private readonly inflight = new Set<string>();
   private timer?: NodeJS.Timeout;
+  private closed = false;
   private readonly file: string;
   constructor(root: string, private readonly delivery: WakeDelivery, private readonly now = Date.now) {
     this.file = path.join(root, ".butler-wakes.json");
@@ -117,7 +118,7 @@ export class WakeScheduler {
     }); this.poke();
   }
   /** Called at startup, when a recipient changes, and at the next deadline. No model polling. */
-  poke() { this.arm(0); }
+  poke() { if (!this.closed) this.arm(0); }
   private arm(ms: number) {
     this.dispose();
     this.timer = setTimeout(() => {
@@ -133,7 +134,9 @@ export class WakeScheduler {
       if (this.inflight.has(id)) continue;
       const records = due.filter(r => r.sessionId === id);
       const c = this.table.counters[`session:${id}`];
-      const recipient: WakeRecipient = !c?.suppressed && (c?.retryAt ?? 0) > now ? { status: "pending", reason: "Waiting after an interrupted wake.", retry: true } : c?.suppressed ? { status: "missed", reason: "Session was stopped or paused." } : this.delivery.recipient(id);
+      const recipient: WakeRecipient = c?.suppressed ? { status: "missed", reason: "Session was stopped or paused." }
+        : (c?.retryAt ?? 0) > now ? { status: "pending", reason: "Waiting after an interrupted wake.", retry: true }
+        : this.delivery.recipient(id);
       if (!c?.suppressed && recipient.status === "pending") {
         if (records.some(r => r.status !== "pending" || r.reason !== recipient.reason)) this.commit(t => {
           for (const r of t.records) if (r.sessionId === id && live(r) && Date.parse(r.dueAt) <= now) { r.status = "pending"; r.reason = recipient.reason; }
@@ -144,9 +147,13 @@ export class WakeScheduler {
       }
       // Resolving a cold hub can supersede recovery placeholders with the real task IDs.
       const ids = new Set(records.map(r => r.id));
-      const finish = (status: WakeEvent["status"], reason?: string) => {
+      const finish = (status: WakeEvent["status"], reason?: string, wake?: SystemWake) => {
         this.commit(t => {
-          for (const r of t.records) if (ids.has(r.id) && live(r)) this.finish(t, r, status, iso(this.now()), reason);
+          const batchId = records[0]!.id;
+          for (const r of t.records) if (ids.has(r.id) && live(r)) {
+            this.finish(t, r, status, iso(this.now()), reason);
+            if (wake) Object.assign(t.events.at(-1)!, { batchId, ...(r.id === batchId ? { agenda: wake.agenda } : {}) });
+          }
         });
       };
       if (recipient.status !== "ready") { finish("missed", recipient.reason); continue; }
@@ -154,11 +161,14 @@ export class WakeScheduler {
       // An unacknowledged claim dies with this process; on restart it is eligible again.
       this.inflight.add(id);
       let acknowledged = false;
-      void recipient.deliver(alarmAgenda(records, now, records.some(r => this.recovering.has(r.id))), () => {
+      const wake = alarmAgenda(records, now, records.some(r => this.recovering.has(r.id)));
+      void recipient.deliver(wake, () => {
         if (acknowledged) return;
-        finish("fired"); acknowledged = true;
+        finish("fired", undefined, wake); acknowledged = true;
       }).finally(() => {
-        try { if (!acknowledged) finish("missed", "Wake turn ended before its first model request."); } finally { this.inflight.delete(id); }
+        this.inflight.delete(id);
+        if (!acknowledged && this.table.counters['session:' + id]?.suppressed) finish("missed", "Session was stopped or paused.");
+        else if (!acknowledged && (this.table.counters['session:' + id]?.retryAt ?? 0) <= this.now()) this.result(id, true);
         this.poke();
       }).catch(error => console.error("Wake delivery failed", error));
     }
@@ -166,12 +176,13 @@ export class WakeScheduler {
     const future = this.table.records.filter(r => r.status === "scheduled" && !this.inflight.has(r.sessionId)).map(r => Date.parse(r.dueAt));
     if (future.length || retry) this.arm(Math.min(retry ? 1000 : Infinity, future.reduce((min, time) => Math.min(min, time - now), Infinity)));
   }
+  close() { this.closed = true; this.dispose(); }
   dispose() { clearTimeout(this.timer); this.timer = undefined; }
 }
 
 export function closeWakeHost(root: string) {
   const key = path.resolve(root), host = hosts.get(key);
-  host?.scheduler.dispose(); hosts.delete(key);
+  host?.scheduler.close(); hosts.delete(key);
 }
 export const BUSY_REASON = "Session is busy.";
 /** A single scheduler per trusted, user-specific session root, never per tab or worker. */

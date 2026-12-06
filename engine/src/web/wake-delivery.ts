@@ -7,6 +7,7 @@ export interface AlarmRuntime {
 export interface AlarmRouter<R extends AlarmRuntime> {
   /** Return a loaded owner or load its canonical session hub without changing another view. */
   resolve(id: string): Promise<R | undefined>;
+  foreground?(id: string): R | undefined;
   /** Host owns its own eviction policy; never evict a hub with viewers or active work. */
   release(id: string, runtime: R): void;
 }
@@ -51,6 +52,8 @@ export class RouterWakeDelivery<R extends AlarmRuntime> implements WakeDelivery 
       } };
     }
     if (!this.preparing.has(id)) {
+      const viewed = this.router.foreground?.(id);
+      if (viewed) return viewed.alarmRecipient(id);
       this.preparing.add(id);
       void (async () => {
         const release = await slots.acquire();

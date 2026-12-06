@@ -502,3 +502,16 @@ test('history paging uses the authenticated session ownership boundary', async t
   assert.equal(response.status, 200);
   assert.equal((await response.json()).sessionId, id);
 });
+
+test('butler creation, filtered lists and alarm inspection stay inside the owning user router', async t => {
+  const f = await fixture(t), alice = await f.login('Alice'), bob = await f.login('Bob');
+  const before = (await (await f.request('/api/state?tabId=main', alice)).json()).session.sessionId;
+  const result = await f.request('/api/sessions/new?tabId=main', alice, { mode: 'butler' });
+  assert.equal(result.status, 200); const { sessionId, mode } = await result.json(); assert.equal(mode, 'butler'); assert.ok(sessionId);
+  assert.equal((await (await f.request('/api/state?tabId=main', alice)).json()).session.sessionId, before);
+  const listed = await (await f.request('/api/sessions?mode=butler', alice)).json(); assert.deepEqual(listed.sessions.map(s => s.sessionId), [sessionId]);
+  assert.deepEqual((await (await f.request('/api/sessions?mode=butler', bob)).json()).sessions, []);
+  const alarms = '/api/session-wakes?sessionId=' + sessionId;
+  assert.deepEqual(await (await f.request(alarms, alice)).json(), { wakes: [], events: [] });
+  assert.equal((await f.request(alarms, bob)).status, 404);
+});

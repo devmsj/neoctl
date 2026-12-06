@@ -146,7 +146,7 @@ export class QueryEngine {
 
   private setExecutionState(state: ExecutionState): void {
     const elapsedMs = state.elapsedMs ?? this.getExecutionState()?.elapsedMs ?? 0;
-    this.executionState = { ...state, ...(this.sessionStore?.mode ? { observedAt: new Date().toISOString() } : {}), elapsedMs, ...(this.executionState?.resumeCompaction ? { resumeCompaction: true } : {}) };
+    this.executionState = { ...state, ...(this.sessionStore?.mode ? { observedAt: new Date().toISOString() } : {}), elapsedMs, ...(this.executionState?.resumeCompaction && state.reason !== "closed_before_wake" ? { resumeCompaction: true } : {}) };
     this.executionStartedAt = state.status === "running" ? this.executionNow() : undefined;
     this.sessionStore?.recordExecutionState(this.executionState);
   }

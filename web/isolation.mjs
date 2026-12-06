@@ -149,7 +149,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
     });
     const getRuntime = router.get.bind(router);
     router.get = scope => withModelConfigLock(() => getRuntime(scope));
-    router.enableAlarmDelivery?.(sessionsRoot);
+    if (!user.deleted && config.users.some(owner => owner.username === user.username)) router.enableAlarmDelivery?.(sessionsRoot);
     async function checkedWorkspace(target, allowMissing = false) {
       const absolute = path.resolve(target);
       if (!inside(workRoot, absolute)) throw httpError(403, '工作区访问被拒绝');
@@ -212,7 +212,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
   }
   return {
     enabled: true,
-    close: () => { auth.close(); for (const context of users.values()) void context.then(u => u.router.closeAlarmDelivery?.()); },
+    close: () => { auth.close(); for (const context of users.values()) void context.then(u => u.router.closeAlarmDelivery?.(), () => {}); },
     async route(req, res, url) {
       // Static application assets contain no user data. Every dynamic route is handled here.
       if (!/^\/(api(?:\/|$)|events(?:\/|$)|vendor(?:\/|$))/.test(url.pathname)) return false;
