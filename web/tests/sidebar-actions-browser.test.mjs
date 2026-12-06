@@ -41,12 +41,15 @@ for (const desktop of [false, true]) test(`sidebar footer reserves its own track
       assert.notEqual(bounds.mask, 'none')
       const actions = await page.locator('.quick-head').evaluate(el => {
         const head = el.getBoundingClientRect()
-        const buttons = [...el.querySelectorAll('button')].map(button => {
+        const buttons = [...el.querySelectorAll('.quick-actions button')].map(button => {
           const rect = button.getBoundingClientRect()
           return { left: rect.left, right: rect.right, text: button.textContent.trim(), label: button.getAttribute('aria-label') }
         })
-        return { left: head.left, right: head.right, headingRight: head.left, buttons }
+        const tabs = el.querySelector('.quick-tabs')
+        return { left: head.left, right: head.right, headingRight: tabs.getBoundingClientRect().right, buttons,
+          tabs: [...tabs.querySelectorAll('[role=tab]')].map(tab => tab.textContent.trim()) }
       })
+      assert.deepEqual(actions.tabs, ['会话', '管家'])
       assert.deepEqual(actions.buttons.map(b => b.label), ['搜索最近会话', '按旗帜筛选', '新建会话'])
       assert.ok(actions.buttons.every(b => !b.text && b.left >= actions.headingRight && b.right <= actions.right), JSON.stringify(actions))
       if (desktop) {
