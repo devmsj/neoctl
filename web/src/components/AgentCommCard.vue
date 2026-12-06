@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
+import { useMainAgentLabel } from '../agent-names.mjs'
 
 /**
  * What the main agent and a subagent said to each other (assignment, message, resume directive, progress
@@ -34,11 +35,12 @@ const LONG_LINES = 8
 
 const expanded = ref(false)
 const replyExpanded = ref(false)
+const mainLabel = useMainAgentLabel()
 
 /** Sender then recipient; the subagent side carries its name (or a generic label when it is not known). */
 function route(direction, peer) {
   const agent = { key: 'agent', label: peer || '子代理', named: Boolean(peer) }
-  const main = { key: 'main', label: '主代理' }
+  const main = { key: 'main', label: mainLabel() }
   return direction === 'up' ? [agent, main] : [main, agent]
 }
 const canOpen = computed(() => Boolean(props.openAgent && props.comm.taskId))

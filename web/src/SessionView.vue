@@ -45,6 +45,7 @@ import { originalImageResource, generatedImageMetadata, alphaChannelLabel } from
 import { SESSION_HOST, createSessionHost } from './session-host.mjs'
 import { createSessionState } from './session-state.mjs'
 import { agentViewSnapshot } from './agent-view.mjs'
+import { MAIN_AGENT_LABEL, mainAgentLabel } from './agent-names.mjs'
 import { actionErrorMessage, formatSessionTime, requestError } from './app-actions.mjs'
 import { inject, provide, proxyRefs } from 'vue'
 
@@ -486,7 +487,11 @@ const observableAgents = computed(() => {
 const showAgentSwitch = computed(() => observableAgents.value.length > 0 || !!state.observing)
 /** Identity of what the transcript shows; per-view UI state (observation, signals) is keyed by it. */
 const agentViewKey = computed(() => `${state.session?.sessionId || ''}|${state.observing?.taskId || ''}`)
-const agentSwitchLabel = computed(() => state.observing ? `正在观察子代理：${agentDisplayName(state.observing)}` : '正在观察主代理')
+// A butler session's main agent is shown as the butler (only interface words; the model's prompts are unchanged).
+const isButlerSession = computed(() => state.session?.mode === 'butler')
+const mainAgentName = computed(() => mainAgentLabel(state.session))
+provide(MAIN_AGENT_LABEL, mainAgentName)
+const agentSwitchLabel = computed(() => state.observing ? `正在观察子代理：${agentDisplayName(state.observing)}` : `正在观察${mainAgentName.value}`)
 function agentDisplayName(task) { return task?.description || task?.agentType || '子代理' }
 // While the menu is open its rows keep the order they had when it opened (a task finishing moves it
 // from the running list to history), and syncs that change nothing it shows do not re-render it.
@@ -4147,7 +4152,7 @@ provide(SESSION_VIEW, {
   visibleToolPreviews,
   // Composer and agent switch menu
   activeAppPromptTitle, agentMenuItems, agentSwitchMenu, autosize, canOpenAgentBeside, clearAppPrompt,
-  closeAgentMenu, compactButtonLabel, composer, composerAction, composerActionLabel, composerContextHint,
+  closeAgentMenu, compactButtonLabel, composer, composerAction, mainAgentName, composerActionLabel, composerContextHint,
   composerContextLevel, composerContextShare, composerContextValue, composerFolding, composerForm,
   composerHasDraft, composerIdle, composerInputHint, composerInputTokens, composerOutputHint,
   composerOutputTokens, composerRunVisible, composerRunning, compressSession, controls, fileAttachmentLabel,
