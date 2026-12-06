@@ -50,6 +50,9 @@ test('popup menus share the session context menu frame, rows, icons, divider, ho
     { name: 'text', frame: '.text-context-menu', row: '.text-context-menu .session-menu-item', open: async () => { await selectText(); await p.locator('.message-text').last().dispatchEvent('contextmenu', { clientX: 640, clientY: 320, bubbles: true }) } },
     // The focus ring colour is the legacy --line token, which the sidebar maps to --chrome-line, so focus compares fill, width, offset and shadow.
     { name: 'app', frame: '.sidebar-actions-menu', row: '.sidebar-actions-menu .session-menu-item:not(.theme-mode-action)', divider: '.sidebar-actions-menu hr', open: () => p.getByRole('button', { name: '应用菜单', exact: true }).click() },
+    { name: 'narrow-nav', frame: '.topbar .mobile-nav-menu nav', row: '.mobile-nav-menu nav .session-menu-item:not(.active)', divider: '.mobile-nav-menu nav hr', icon: false,
+      open: async () => { await p.setViewportSize({ width: 700, height: 750 }); await p.locator('.mobile-nav-menu > summary').click() },
+      after: async () => { await p.locator('.mobile-nav-menu').evaluate(e => e.removeAttribute('open')); await p.setViewportSize({ width: 1440, height: 1000 }) } },
   ]
   try {
     for (const mode of ['light', 'dark', 'glass']) {
@@ -60,9 +63,11 @@ test('popup menus share the session context menu frame, rows, icons, divider, ho
       // Reference: the session context menu on the current session (its split entry is disabled there).
       await p.locator('.quick-session[aria-current="true"]').click({ button: 'right' })
       const reference = p.getByRole('menu', { name: '会话操作' }); await reference.waitFor()
-      const base = { frame: await style('.session-context-menu', FRAME), row: await row('.session-context-menu .session-menu-item:not([aria-disabled="true"])'), divider: await style('.session-context-menu .session-menu-divider', DIVIDER),
-        disabled: await style('.session-context-menu .session-menu-item[aria-disabled="true"]', ['opacity', 'color', 'cursor']) }
+      const ref = '.session-context-menu[aria-label="会话操作"]'
+      const base = { frame: await style(ref, FRAME), row: await row(ref + ' .session-menu-item:not([aria-disabled="true"])'), divider: await style(ref + ' .session-menu-divider', DIVIDER),
+        disabled: await style(ref + ' .session-menu-item[aria-disabled="true"]', ['opacity', 'color', 'cursor']) }
       if (mode === 'glass') assert.match(base.frame.backgroundColor, /\/ 0\.952\)$/, 'reference uses --glass-popup')
+      if (shots) { await p.mouse.move(1, 1); await p.evaluate(() => document.activeElement?.blur()) }
       if (shots) await reference.screenshot({ path: join(shots, `${mode}-session.png`) })
       await close()
       for (const menu of menus) {
@@ -75,8 +80,8 @@ test('popup menus share the session context menu frame, rows, icons, divider, ho
           assert.deepEqual(actual, expected, `${label} row`)
         }
         if (menu.divider) assert.deepEqual(await style(menu.divider, DIVIDER), base.divider, `${label} divider`)
-        if (shots) { await p.mouse.move(1, 1); await frame.screenshot({ path: join(shots, `${mode}-${menu.name}.png`) }) }
-        await close()
+        if (shots) { await p.mouse.move(1, 1); await p.evaluate(() => document.activeElement?.blur()); await frame.screenshot({ path: join(shots, `${mode}-${menu.name}.png`) }) }
+        await menu.after?.(); await close()
       }
       // Native :disabled text menu rows match the reference's aria-disabled rows.
       const input = p.locator('.composer textarea'); await input.fill(''); await input.dispatchEvent('contextmenu', { clientX: 500, clientY: 600, bubbles: true })
