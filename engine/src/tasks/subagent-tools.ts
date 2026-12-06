@@ -118,7 +118,7 @@ export function createSubagentListTool(taskStore: TaskStore = globalTaskStore): 
 export function createSubagentGetTool(taskStore: TaskStore = globalTaskStore): Tool<SubagentGetInput> {
   return {
     name: "subagent_get",
-    description: "Check a subagent's current state: status, elapsed time, the tool it is running now, its latest report, and what changed since your last check (new reports, tool counts, failures; never repeated). wait_ms waits for the next report, failure or status change instead of polling. detail=true adds the prompt, all reports and results; subagent_output reads the final result. Delivered messages are not proof of implementation.",
+    description: "Check a subagent's current state: status, elapsed time, the tool it is running now, its latest report, and what changed since your last check (new reports, repeated failures, status; never repeated). wait_ms waits for the next report, repeated failure or status change instead of polling. detail=true adds the prompt, all reports and results; subagent_output reads the final result. Delivered messages are not proof of implementation.",
     inputSchema: {
       type: "object",
       properties: {

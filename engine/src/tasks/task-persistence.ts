@@ -101,10 +101,15 @@ function journal(value: any) {
   if (!object(value) || !Number.isSafeInteger(value.seq)) return undefined;
   const failure = value.lastFailure;
   return { seq: value.seq, tools: tallies(value.tools),
+    ...(Number.isSafeInteger(value.failStreak) && value.failStreak >= 0 ? { failStreak: value.failStreak } : {}),
     milestones: Array.isArray(value.milestones) ? value.milestones.filter((m: any) => object(m) && Number.isSafeInteger(m.seq) && typeof m.report === "string")
       .map((m: any) => ({ seq: m.seq, at: m.at, status: m.status === "completed" || m.status === "incomplete" ? m.status : "draft", report: m.report })) : [],
+    // Records without a streak predate failure-run alerts (one per isolated failure) and are dropped.
     lastFailure: object(failure) && Number.isSafeInteger(failure.seq) && typeof failure.tool === "string"
-      ? { seq: failure.seq, at: failure.at, tool: failure.tool, ...(typeof failure.purpose === "string" ? { purpose: failure.purpose } : {}) } : undefined };
+      && Number.isSafeInteger(failure.streak) && failure.streak > 0
+      ? { seq: failure.seq, at: failure.at, tool: failure.tool, streak: failure.streak,
+        ...(typeof failure.purpose === "string" ? { purpose: failure.purpose } : {}),
+        ...(failure.recovered === true ? { recovered: true } : {}) } : undefined };
 }
 function cursor(value: any): LocalAgentTask["parentCursor"] {
   if (!object(value) || !Number.isSafeInteger(value.seq) || !Number.isSafeInteger(value.runGeneration)) return undefined;

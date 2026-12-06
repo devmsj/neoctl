@@ -29,7 +29,7 @@ export interface AgentProgressSnapshot {
   /** Runtime only (never persisted): tools executing right now, with the purpose the subagent stated. */
   activeTools?: Record<string, { name: string; purpose?: string }>;
   steps?: AgentProgressStep[];
-  /** Semantic progress for the main agent: milestones, tool tallies, latest failure. */
+  /** Semantic progress for the main agent: milestones, tool tallies, latest unresolved failure run. */
   journal?: ProgressJournal;
 }
 

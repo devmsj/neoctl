@@ -21,35 +21,90 @@ function fixture() {
   return { dir, store, task, ctx, cleanup: () => { store.flush(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
-const toolResult = (task: any, name: string, ok: boolean, description?: string) => updateProgressFromEvent(task,
-  { type: 'tool.result.available', toolUse: { id: `${name}-${Math.random()}`, name, input: { description } }, ok } as any, task.runGeneration);
+const toolResult = (task: any, name: string, ok: boolean, description?: string, error?: unknown) => {
+  const id = `${name}-${Math.random()}`;
+  const messages = error === undefined ? [] : [{ id: `r-${id}`, role: 'tool_result', createdAt: new Date().toISOString(),
+    blocks: [{ type: 'tool_result', toolUseId: id, name, ok, output: error }] }];
+  updateProgressFromEvent(task, { type: 'tool.result.available', toolUse: { id, name, input: { description } }, ok, messages } as any, task.runGeneration);
+};
 
 const report = (text: string, status = 'draft'): Message => ({ id: `m-${Math.random()}`, role: 'tool_result', createdAt: new Date().toISOString(),
   blocks: [{ type: 'tool_result', toolUseId: 'r', name: 'subagent_report', ok: true, output: { report: text, status } } as any] });
 
-test('ordinary tool churn is tallied, never pushed; reports and failures are pushed exactly once', () => {
+test('pushed updates carry reports only: no tool counts, no status echo, no isolated failures', () => {
   const f = fixture();
   try {
     for (let i = 0; i < 200; i += 1) toolResult(f.task, 'file_read', true);
     f.store.updateProgress(f.task);
-    assert.deepEqual(f.store.collectProgressUpdates(f.dir), [], '200 successful calls must not wake the main agent');
+    assert.deepEqual(f.store.collectProgressUpdates(f.dir), [], '200 successful calls must not reach the main agent');
+
+    toolResult(f.task, 'terminal_run', false, 'Run unit tests', { error: 'npm.ps1 cannot be loaded' });
+    toolResult(f.task, 'terminal_run', true, 'Run unit tests with npm.cmd');
+    f.store.updateProgress(f.task);
+    assert.deepEqual(f.store.collectProgressUpdates(f.dir), [], 'a failure the subagent recovered from is not news');
 
     updateProgressFromMessage(f.task, report('Step 1 done; next: step 2'));
-    toolResult(f.task, 'terminal_run', false, 'Run unit tests');
     f.store.updateProgress(f.task);
     const [update, ...rest] = f.store.collectProgressUpdates(f.dir);
     assert.equal(rest.length, 0);
-    assert.match(update.content, /report \(draft\): Step 1 done; next: step 2/);
-    assert.match(update.content, /file_read×200/);
-    assert.match(update.content, /latest failure: terminal_run — Run unit tests/);
-    assert.ok(update.content.length < 400, 'a 200-call burst stays one compact line');
+    assert.equal(update.content, 'report: Step 1 done; next: step 2', 'just the report: the header already says running');
     assert.deepEqual(f.store.collectProgressUpdates(f.dir), [], 'consumed updates never repeat');
+  } finally { f.cleanup(); }
+});
 
-    toolResult(f.task, 'file_read', true);
-    updateProgressFromMessage(f.task, report('Step 2 done'));
-    const [next] = f.store.collectProgressUpdates(f.dir);
-    assert.doesNotMatch(next.content, /Step 1/);
-    assert.match(next.content, /file_read×1\b/);
+test('an unresolved run of failed calls is pushed once; each doubling again; a success resets it', () => {
+  const f = fixture();
+  try {
+    toolResult(f.task, 'terminal_run', false, 'Build', 'boom 1');
+    toolResult(f.task, 'file_read', false, 'Read config', 'ENOENT: no such file');
+    f.store.updateProgress(f.task);
+    assert.deepEqual(f.store.collectProgressUpdates(f.dir), [], 'two failures are still routine');
+    toolResult(f.task, 'terminal_run', false, 'Run unit tests', { error: 'TOKEN=sk-secret-value leaked in output' });
+    f.store.updateProgress(f.task);
+    const [alert] = f.store.collectProgressUpdates(f.dir);
+    assert.equal(alert.content, 'repeated failures: 3 tool calls failed in a row, still failing; latest terminal_run (Run unit tests)');
+    assert.doesNotMatch(alert.content, /sk-secret/, 'raw tool output never crosses into the main agent context');
+
+    for (let i = 0; i < 2; i += 1) toolResult(f.task, 'terminal_run', false, 'Retry', 'still failing');
+    f.store.updateProgress(f.task);
+    assert.deepEqual(f.store.collectProgressUpdates(f.dir), [], 'no repeat before the run doubles');
+    toolResult(f.task, 'terminal_run', false, 'Retry', 'x');
+    f.store.updateProgress(f.task);
+    const [doubled] = f.store.collectProgressUpdates(f.dir);
+    assert.equal(doubled.content, 'repeated failures: 6 tool calls failed in a row, still failing; latest terminal_run (Retry)');
+
+    toolResult(f.task, 'terminal_run', true, 'Fixed');
+    for (let i = 0; i < 2; i += 1) toolResult(f.task, 'terminal_run', false, 'Again', 'nope');
+    f.store.updateProgress(f.task);
+    assert.deepEqual(f.store.collectProgressUpdates(f.dir), [], 'a success starts the count over');
+
+    f.store.flush();
+    const [reloaded] = loadTasks(f.dir).tasks;
+    assert.equal(reloaded.progress.journal?.failStreak, 2, 'the running count survives a restart');
+    assert.equal(reloaded.progress.journal?.lastFailure?.streak, 6);
+  } finally { f.cleanup(); }
+});
+
+test('a failure run that recovers before the main agent reads it is not pushed', () => {
+  const f = fixture();
+  try {
+    for (let i = 0; i < 3; i += 1) toolResult(f.task, 'terminal_run', false, 'Install deps', 'proxy refused');
+    toolResult(f.task, 'terminal_run', true, 'Install deps via mirror');
+    f.store.updateProgress(f.task);
+    assert.deepEqual(f.store.collectProgressUpdates(f.dir), [], 'already self-healed: no longer news');
+    f.store.flush();
+    assert.equal(loadTasks(f.dir).tasks[0].progress.journal?.lastFailure?.recovered, true, 'recovery survives a restart');
+  } finally { f.cleanup(); }
+});
+
+test('legacy per-failure records (no streak) are dropped on load instead of resurfacing', () => {
+  const f = fixture();
+  try {
+    f.task.progress.journal = { seq: 1, milestones: [], tools: { terminal_run: { calls: 1, failed: 1 } },
+      lastFailure: { seq: 1, at: new Date().toISOString(), tool: 'terminal_run', purpose: 'dry check' } } as any;
+    persistTask(f.task);
+    const [reloaded] = loadTasks(f.dir).tasks;
+    assert.equal(reloaded.progress.journal?.lastFailure, undefined);
   } finally { f.cleanup(); }
 });
 
@@ -64,7 +119,7 @@ test('child loop states (model stream opened, turn started) never reach the main
     const [update] = f.store.collectProgressUpdates(f.dir);
     assert.doesNotMatch(update.content, /model stream opened|messages prepared|turn 2 started|current:/);
     const quiet = (await createSubagentGetTool(f.store).call!({ task_id: f.task.taskId }, f.ctx(), {})).output as any;
-    assert.equal(quiet.since_last_check, 'No change since your last check (status: running).');
+    assert.equal(quiet.since_last_check, 'No new report since your last check (status: running).');
   } finally { f.cleanup(); }
 });
 
@@ -106,7 +161,7 @@ test('main-agent reads consume; subagent reads and list never hide updates', asy
     const read = (await createSubagentGetTool(f.store).call!({ task_id: f.task.taskId }, f.ctx(), {})).output as any;
     assert.match(read.since_last_check, /milestone A/);
     const again = (await createSubagentGetTool(f.store).call!({ task_id: f.task.taskId }, f.ctx(), {})).output as any;
-    assert.match(again.since_last_check, /No change since your last check/);
+    assert.match(again.since_last_check, /No new report since your last check/);
     assert.deepEqual(f.store.collectProgressUpdates(f.dir), [], 'an explicit read already delivered it');
   } finally { f.cleanup(); }
 });
@@ -124,7 +179,7 @@ test('wait_ms resolves on the next milestone instead of polling, and on timeout'
     const idle = Date.now();
     const timedOut = (await createSubagentGetTool(f.store).call!({ task_id: f.task.taskId, wait_ms: 50 }, f.ctx(), {})).output as any;
     assert.ok(Date.now() - idle >= 40);
-    assert.match(timedOut.since_last_check, /No change/);
+    assert.match(timedOut.since_last_check, /No new report/);
   } finally { f.cleanup(); }
 });
 

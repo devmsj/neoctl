@@ -377,8 +377,9 @@ export class TaskStore {
   }
 
   /**
-   * Running agents with something the main agent should know (a new report or failure), as compact deltas.
-   * Collecting consumes them: each update reaches the main agent once. Plain tool churn is never pushed.
+   * Running agents with something the main agent should know (a new report or a run of failed tool calls), as
+   * compact deltas. Collecting consumes them: each update reaches the main agent once. Tool churn and isolated
+   * failures are never pushed.
    */
   collectProgressUpdates(...scope: [sessionDir?: string]): { taskId: string; agentId: string; content: string }[] {
     const owner = scope.length ? (scope[0] ? resolve(scope[0]) : undefined) : this.sessionDir;
@@ -397,7 +398,7 @@ export class TaskStore {
   /**
    * Undelivered events that justify waking an idle main agent, as stable keys (each event wakes at most once):
    * finished runs (completed, including a blocking incomplete report, or failed) and running agents with a new
-   * final/blocking report. Progress drafts, tool failures of running agents and stopped (killed) runs never wake:
+   * final/blocking report. Progress drafts, repeated-failure alerts of running agents and stopped (killed) runs never wake:
    * they still reach the main agent before its next model request. Read-only.
    */
   wakeCandidates(sessionDir?: string): string[] {

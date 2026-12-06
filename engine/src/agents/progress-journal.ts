@@ -3,20 +3,32 @@
  *
  * The main agent follows a subagent through *semantic* events, not raw output tails:
  * - milestones: what the subagent itself states with subagent_report (draft/final);
- * - tool activity: cumulative per-tool call/failure tallies, plus the latest failure;
+ * - trouble: a run of consecutive failed tool calls (an isolated failure is routine and recovers on its own);
  * - status changes.
  * Every main-agent read returns only what changed since its previous read (a cursor), so repeated
- * checks never re-inject the same content. Ordinary tool calls are tallied, never pushed; milestones,
- * failures and status changes are what wakes or informs the main agent.
+ * checks never re-inject the same content. Tool calls are counted for liveness, never pushed or itemised.
  */
 export interface ProgressMilestone { seq: number; at: string; status: "draft" | "completed" | "incomplete"; report: string }
 export interface ToolTally { calls: number; failed: number }
+/** Only the subagent-authored call purpose is kept; raw tool output never crosses into the main agent's context here. */
+export interface ProgressFailure { seq: number; at: string; tool: string; purpose?: string; streak: number; recovered?: boolean }
 export interface ProgressJournal {
-  /** Bumped by semantic events only: milestones and tool failures. */
+  /** Bumped by semantic events only: milestones and failure runs. */
   seq: number;
   milestones: ProgressMilestone[];
   tools: Record<string, ToolTally>;
-  lastFailure?: { seq: number; at: string; tool: string; purpose?: string };
+  /** Consecutive failed tool calls since the last successful one (any tool). */
+  failStreak?: number;
+  /** The latest failure run that reached an alert point (see FAILURE_RUN_ALERT). */
+  lastFailure?: ProgressFailure;
+}
+
+/** A run of this many failed tool calls in a row is news for the main agent; so is each doubling of it. */
+export const FAILURE_RUN_ALERT = 3;
+function failureRunAlert(streak: number): boolean {
+  if (streak < FAILURE_RUN_ALERT || streak % FAILURE_RUN_ALERT) return false;
+  const multiple = streak / FAILURE_RUN_ALERT;
+  return (multiple & (multiple - 1)) === 0;
 }
 /** The main agent's last read position for one task. */
 export interface ParentCursor { runGeneration: number; seq: number; tools: Record<string, ToolTally>; status?: string }
@@ -49,11 +61,19 @@ export function recordToolOutcome(host: JournalHost, tool: string, ok: boolean, 
   const journal = journalOf(host);
   const tally = journal.tools[tool] ??= { calls: 0, failed: 0 };
   tally.calls += 1;
-  if (!ok) {
-    tally.failed += 1;
-    journal.seq += 1;
-    journal.lastFailure = { seq: journal.seq, at: new Date().toISOString(), tool, ...(typeof purpose === "string" && purpose.trim() ? { purpose: purpose.trim() } : {}) };
+  if (ok) {
+    // A run that ends in success has resolved itself; an unread alert about it is no longer news.
+    if ((journal.failStreak ?? 0) >= FAILURE_RUN_ALERT && journal.lastFailure) journal.lastFailure.recovered = true;
+    journal.failStreak = 0;
+    return;
   }
+  tally.failed += 1;
+  const streak = (journal.failStreak ?? 0) + 1;
+  journal.failStreak = streak;
+  if (!failureRunAlert(streak)) return;
+  journal.seq += 1;
+  journal.lastFailure = { seq: journal.seq, at: new Date().toISOString(), tool, streak,
+    ...(typeof purpose === "string" && purpose.trim() ? { purpose: purpose.trim() } : {}) };
 }
 
 export function recordMilestone(host: JournalHost, report: string, status: ProgressMilestone["status"]): void {
@@ -90,7 +110,7 @@ export function progressDelta(host: CursorHost): ProgressDelta {
     .map(([name, tally]) => ({ name, calls: tally.calls - (cursor.tools[name]?.calls ?? 0), failed: tally.failed - (cursor.tools[name]?.failed ?? 0) }))
     .filter(tally => tally.calls > 0)
     .sort((left, right) => right.calls - left.calls || left.name.localeCompare(right.name));
-  const failure = journal.lastFailure && journal.lastFailure.seq > cursor.seq ? journal.lastFailure : undefined;
+  const failure = journal.lastFailure && journal.lastFailure.seq > cursor.seq && !journal.lastFailure.recovered ? journal.lastFailure : undefined;
   const statusChanged = cursor.status !== undefined && cursor.status !== host.status;
   const semantic = milestones.length > 0 || !!failure || statusChanged;
   return { status: host.status, statusChanged, milestones, tools, failure,
@@ -104,15 +124,18 @@ export function advanceParentCursor(host: CursorHost): void {
     tools: Object.fromEntries(Object.entries(journal.tools).map(([name, tally]) => [name, { ...tally }])) };
 }
 
-/** Compact, line-oriented text for the main agent's context. Runtime loop states (model calls,
- * turn boundaries) are internal and never included. */
+/** Compact, line-oriented text for the main agent's context: only what needs its attention. Tool counts,
+ * isolated failures and runtime loop states (model calls, turn boundaries) are never included. */
 export function formatProgressDelta(delta: ProgressDelta): string {
-  if (!delta.changed) return `No change since your last check (status: ${delta.status}).`;
-  const lines = [`status: ${delta.status}${delta.statusChanged ? " (changed)" : ""}`];
-  for (const milestone of delta.milestones) lines.push(`report (${milestone.status}): ${milestone.report}`);
-  if (delta.tools.length) {
-    lines.push(`tools since last check: ${delta.tools.map(tool => `${tool.name}×${tool.calls}${tool.failed ? ` (${tool.failed} failed)` : ""}`).join(", ")} — ${delta.totalToolCalls} total`);
+  const lines: string[] = [];
+  if (delta.statusChanged) lines.push(`status: ${delta.status}`);
+  for (const milestone of delta.milestones) lines.push(milestone.status === "draft" ? `report: ${milestone.report}` : `report (${milestone.status}): ${milestone.report}`);
+  const failure = delta.failure;
+  if (failure) {
+    lines.push(`repeated failures: ${failure.streak} tool calls failed in a row, still failing; latest ${failure.tool}`
+      + `${failure.purpose ? ` (${failure.purpose})` : ""}`);
   }
-  if (delta.failure) lines.push(`latest failure: ${delta.failure.tool}${delta.failure.purpose ? ` — ${delta.failure.purpose}` : ""}`);
-  return lines.join("\n");
+  if (lines.length) return lines.join("\n");
+  const calls = delta.tools.reduce((sum, tool) => sum + tool.calls, 0);
+  return `No new report since your last check (status: ${delta.status}${calls ? `; ${calls} tool calls since` : ""}).`;
 }
