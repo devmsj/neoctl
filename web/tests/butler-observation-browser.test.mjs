@@ -38,7 +38,14 @@ test('butler transcript labels, observations and errors read the same in light a
     const { page } = f
     const transcript = page.locator('.transcript'), pinned = transcript.locator('.tool-observation.is-pinned')
     for (const theme of ['light', 'dark']) {
-      await page.evaluate(theme => localStorage.setItem('neoctl-web.theme', theme), theme)
+      // The running page may write its current theme back while unloading, so choose the theme in a
+      // pre-load script (first run of this test registers it) rather than in the page being replaced.
+      await page.emulateMedia({ colorScheme: theme })
+      await page.evaluate(theme => sessionStorage.setItem('butler-test-theme', theme), theme)
+      if (theme === 'light') await page.addInitScript(() => {
+        const wanted = sessionStorage.getItem('butler-test-theme')
+        if (wanted) { localStorage.clear(); localStorage.setItem('neoctl-web.theme', wanted) }
+      })
       await page.reload()
       await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme)
       for (const [i, [name, purpose, , output, expected]] of cases.entries()) {
