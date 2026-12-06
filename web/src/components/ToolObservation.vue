@@ -4,6 +4,7 @@ import { activityContent, activityPhase } from '../tool-activity.mjs'
 import ActivityPlan from './ActivityPlan.vue'
 import AgentCommCard from './AgentCommCard.vue'
 import FileObservation from './FileObservation.vue'
+import ButlerObservation from './ButlerObservation.vue'
 import TerminalObservation from './TerminalObservation.vue'
 import SearchObservation from './SearchObservation.vue'
 import ToolActivityIcon from './ToolActivityIcon.vue'
@@ -46,7 +47,7 @@ onMounted(()=>{
 // What is actually shown, by value. Snapshots, re-projections and parent re-renders hand over new but equal
 // objects (and a fresh images array); comparing identities made an idle-hidden preview reappear for nothing.
 const listKey=list=>Array.isArray(list)?`${list.length}:${JSON.stringify(list.at(-1)??null)}`:''
-const contentKey=computed(()=>{const c=content.value;if(c.file||c.terminal||c.search)return c.key;return [c.mode,c.text??'',c.command??'',c.draft?1:0,c.mode==='plan'?JSON.stringify(c.items??null):'',listKey(c.entries),listKey(c.matches),listKey(c.results),listKey(c.tasks)].join('\u0000')})
+const contentKey=computed(()=>{const c=content.value;if(c.file||c.terminal||c.search||c.mode==='butler')return c.key;return [c.mode,c.text??'',c.command??'',c.draft?1:0,c.mode==='plan'?JSON.stringify(c.items??null):'',listKey(c.entries),listKey(c.matches),listKey(c.results),listKey(c.tasks)].join('\u0000')})
 const imagesKey=computed(()=>props.images.map(i=>i.imageId||i.previewUrl).join(','))
 watch(()=>[props.line?.id,contentKey.value,phase.value,props.terminalRevision,imagesKey.value,props.paused].join('\u0001'),()=>{idle.changed();nextTick(idle.check)},{flush:'post'})
 onBeforeUnmount(()=>{idle.dispose();contentObserver?.disconnect()})
@@ -72,6 +73,7 @@ const transport = useSessionTransport()
 <div v-else-if="content.mode==='thinking' && renderText" class="observation-thinking" v-html="renderText(line)"></div>
 <CompactionMarkdown v-else-if="content.mode==='markdown' && renderMarkdown" :text="content.text" :render="renderMarkdown" :live-window="automatic"/>
 <ActivityPlan v-else-if="content.mode==='plan'" :items="content.items"/>
+<ButlerObservation v-else-if="content.mode==='butler'" :view="content"/>
 <FileObservation v-else-if="content.file" :view="content" :input="line?.activity?.input"/>
 <div v-else-if="content.mode==='entries'" class="observation-list"><div v-for="(entry,i) in content.entries" :key="i"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path v-if="entry.type==='directory'" d="M3 7V4h7l3 3h8v13H3z"/><path v-else d="M6 3h8l4 4v14H6zM14 3v5h4"/></svg><span>{{entry.name||entry.path}}</span></div></div>
 <SearchObservation v-else-if="content.search" :view="content" :clamp="variant==='main'"/>

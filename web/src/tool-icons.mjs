@@ -1,5 +1,13 @@
 // Static SVG authored for the tool history design. Never accepts tool-supplied markup.
+const clock = '<circle cx="14" cy="15" r="9"/><path d="M4 7l4-4m12 0 4 4"/>'
+const clipboard = '<rect x="5" y="5" width="18" height="20" rx="2"/><path d="M10 5V3h8v4h-8z"/>'
 export const toolIcons = {
+  wake_me: { name: '设定唤醒', body: clock + '<path class="motion draw" d="M14 9v6l4 2"/>' },
+  cancel_wake: { name: '取消唤醒', body: clock + '<path class="motion draw" d="m11 12 6 6m0-6-6 6"/>' },
+  list_wakes: { name: '查看唤醒', body: clock + '<path class="motion reveal" d="M10 13h8m-8 4h6"/>' },
+  duty_set: { name: '更新值守', body: clipboard + '<path class="motion tick" d="m9 15 3 3 7-7"/>' },
+  duty_list: { name: '查看值守', body: clipboard + '<path class="motion reveal" d="M9 12h10M9 16h10M9 20h7"/>' },
+  duty_remove: { name: '删除值守', body: clipboard + '<path class="motion draw" d="M9 15h10"/>' },
   "thinking": {
     "name": "思考",
     "body": "<path d=\"M14 6a4 4 0 0 0-7-2.2 4.4 4.4 0 0 0-3.2 6.8 4.8 4.8 0 0 0 .7 8.4A4.6 4.6 0 0 0 14 22V6Z M14 6a4 4 0 0 1 7-2.2 4.4 4.4 0 0 1 3.2 6.8 4.8 4.8 0 0 1-.7 8.4A4.6 4.6 0 0 1 14 22\"/><path d=\"M7 9a4 4 0 0 1 4 4v2 M5 18a4 4 0 0 0 4-4 M9 21v-2\" class=\"motion thought\"/><path d=\"M21 9a4 4 0 0 0-4 4v2 M23 18a4 4 0 0 1-4-4 M19 21v-2\" class=\"motion thought thought-next\"/>"

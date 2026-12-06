@@ -75,6 +75,7 @@ const files = [
   'tool-settings.test.mjs',
   'tool-guidance.test.mjs',
   'tool-activity.test.mjs',
+  'butler-observation.test.mjs',
   'terminal-ansi.test.mjs',
   'transcript-follow.test.mjs',
   'transcript-history.test.mjs',

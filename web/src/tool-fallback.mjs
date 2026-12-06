@@ -1,5 +1,7 @@
 // Complete translation units with named parameters.
 const fallbackMessages = {
+  'butler.wake_me': '设定唤醒', 'butler.cancel_wake': '取消唤醒', 'butler.list_wakes': '查看唤醒',
+  'butler.duty_set': '更新值守', 'butler.duty_list': '查看值守', 'butler.duty_remove': '删除值守',
   'file.read': '读取 {path}', 'file.readFrom': '从第 {line} 行读取 {path}',
   'file.list': '列出 {path} 中的文件', 'file.listCurrent': '列出当前工作目录中的文件',
   'file.search': '搜索“{query}”', 'file.searchIn': '在 {path} 中搜索“{query}”',
@@ -32,6 +34,7 @@ function fallbackDescriptor(tool, input = {}) {
   const d = (key, params = {}) => ({key, params});
   const generic = () => d('tool.generic', {name: tool});
   switch (tool) {
+    case 'wake_me': case 'cancel_wake': case 'list_wakes': case 'duty_set': case 'duty_list': case 'duty_remove': return d(`butler.${tool}`);
     case 'file_read': return text('path') ? (p.offset > 1 ? d('file.readFrom', {path:p.path, line:p.offset}) : d('file.read', {path:p.path})) : generic();
     case 'file_list': return text('path') ? d('file.list', {path:p.path}) : d('file.listCurrent');
     case 'file_search': return text('query') ? (text('path') ? d('file.searchIn',{path:p.path,query:p.query}) : d('file.search',{query:p.query})) : generic();

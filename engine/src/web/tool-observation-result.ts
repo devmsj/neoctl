@@ -13,8 +13,19 @@ type Projection = Record<string, unknown>;
 
 export function toolObservationResult(name: string, output: unknown): Projection | undefined {
   const data = sanitizeAgentToolPayload(name, output).value;
+  // Lists are top-level arrays. Project these before the object-only tools below.
+  if (name === 'list_wakes' && Array.isArray(data)) {
+    // Scheduler records are appended in creation order; show the most recent alarms first.
+    return { wakes: data.slice(-8).reverse().map(item => wakeSummary(item, true)), more: Math.max(0, data.length - 8) };
+  }
+  if (name === 'duty_list' && Array.isArray(data)) return { duties: data.slice(0, 32).map(dutySummary) };
   if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
   const record = data as Projection;
+  if (name === 'wake_me' || name === 'cancel_wake') return wakeSummary(record);
+  if (name === 'duty_set' || name === 'duty_remove') return compact({
+    id: str(record.id), status: str(record.status), removed: record.removed === true || undefined,
+    remaining: Array.isArray(record.alarms) ? record.alarms.length : undefined,
+  });
   const file = FILE_PROJECTIONS[name];
   if (file) return file(record);
   if (name === 'terminal_run' || name === 'terminal_control') return { ...terminalProjection(name, record) };
@@ -55,6 +66,21 @@ function searchProjection(record: Projection): Projection {
 const str = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined;
 const num = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 const compact = (value: Projection): Projection => Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined));
+
+// The opaque keys are only joins for the transcript (e.g. cancel → original note), not labels.
+function wakeSummary(value: unknown, listed = false): Projection {
+  const r = (value ?? {}) as Projection;
+  // Worker intents have runtime-generated notes containing task and agent IDs. Never display that prose.
+  const worker = listed && r.taskKey !== undefined && r.kind !== 'alarm';
+  return compact({ wakeId: str(r.wakeId), dueAt: str(r.dueAt), status: str(r.status),
+    taskKey: worker ? undefined : str(r.taskKey), worker: worker || undefined,
+    note: worker ? undefined : str(r.note)?.slice(0, 1000) });
+}
+function dutySummary(value: unknown): Projection {
+  const r = (value ?? {}) as Projection;
+  return compact({ id: str(r.id), title: str(r.title)?.slice(0, 160), status: str(r.status),
+    result: str((r.result as Projection | null)?.text)?.slice(0, 1000) });
+}
 
 /** Keep whole lines up to the observation budget. */
 function boundLines(lines: string[]): { lines: string[]; clipped: boolean } {

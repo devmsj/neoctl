@@ -5,6 +5,7 @@ import { reconcileActivitySnapshot, runtimeActivitySignal, terminalObservation, 
 import { applyActivityInput } from "./tool-input-changes.mjs"
 import { useToolConnections } from './tool-concurrency.mjs'
 import { useTranscriptMode, createProcessFolder, isProcessLine } from "./transcript-mode.mjs"
+import { withButlerContext } from './butler-observation.mjs'
 import { isActivityLine, agentObservation } from "./tool-activity.mjs"
 import { useToolObservation, hasUnansweredToolActivity } from "./use-tool-observation.mjs"
 import { createRuntimeLines, indexRuntimeTasks } from './runtime-lines.mjs'
@@ -635,7 +636,10 @@ async function toggleTranscriptMode() {
     if (motion) setTimeout(() => { if (modeMotion.value === 'enter') modeMotion.value = '' }, 220)
   } finally { modeBusy = false }
 }
-function projectActivityObservation(line){return agentObservation(terminalObservation(line,[...(state.backgroundTasks||[]),...(state.terminalTaskHistory||[]),...(state.observedBackgroundTasks||[]),...(state.observedTerminalTaskHistory||[])],activityLines.value),[...(state.backgroundTasks||[]),...(state.agentTaskHistory||[])])}
+function projectActivityObservation(line){
+  const named = withButlerContext(line, activityLines.value)
+  return agentObservation(terminalObservation(named,[...(state.backgroundTasks||[]),...(state.terminalTaskHistory||[]),...(state.observedBackgroundTasks||[]),...(state.observedTerminalTaskHistory||[])],activityLines.value),[...(state.backgroundTasks||[]),...(state.agentTaskHistory||[])])
+}
 const pinnedActivityLine=computed(()=>projectActivityObservation(activityPinnedLine.value))
 const compactionObservation = computed(() => state.status?.phase === 'compacting' ? { id: `compaction:${state.session?.sessionId}`, kind: 'system', format: 'markdown', text: state.status.compactionText || '', live: true } : null)
 // The automatic preview belongs to live work: a run in progress in this view (the main agent, or the subagent
