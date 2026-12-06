@@ -7,7 +7,7 @@ import SessionView from './SessionView.vue'
 import ChromeIcon from './components/ChromeIcon.vue'
 import AgentTreeIcon from './components/AgentTreeIcon.vue'
 import { SESSION_HOST, createSessionHost } from './session-host.mjs'
-import { cleanSessionTitle } from './session-title.mjs'
+import { sessionTitleOf } from './session-title.mjs'
 import { flagColor, flagName } from './session-flags.mjs'
 import {
   PRIMARY_KEY, closePanel, createLayout, dropAction, focusPanel, insertPanel, isSplit, movePanel, openBeside,
@@ -18,6 +18,8 @@ const props = defineProps({
   visible: Boolean,
   /** sessionId -> flag, as known to the page. */
   flags: { type: Object, default: () => ({}) },
+  /** A panel's session title as the page shows it (a rename here shows before the view's state catches up). */
+  titleOf: { type: Function, default: sessionTitleOf },
   /** Splitting needs pointer space; read-only administrator viewing never splits. */
   splittable: { type: Boolean, default: true },
 })
@@ -95,7 +97,7 @@ function panelLabel(panel) {
   const agent = view?.state.observing
   if (agent) return { state: 'title', text: agent.description || agent.agentType || '子代理', agent: true }
   if (panel.observe && !view?.state.session) return { state: 'naming', text: panel.title || '子代理', agent: true }
-  const title = cleanSessionTitle(view?.state.session?.title)
+  const title = props.titleOf(view?.state.session)
   if (title) return { state: 'title', text: title }
   const request = view?.firstUserText || ''
   if (request) return { state: 'naming', text: request }

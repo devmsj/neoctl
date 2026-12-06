@@ -21,7 +21,7 @@ import { createDemoTrigger } from './demo-trigger.js'
 import { resourceActionText } from './local-resources.mjs'
 import { imageFileType } from './attachment-input.mjs'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
-import { cleanSessionTitle } from './session-title.mjs'
+import { sessionTitleOf } from './session-title.mjs'
 import { marked } from './markdown.mjs'
 import { renderMath } from './math-markdown.mjs'
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/vue-virtual'
@@ -171,7 +171,7 @@ function currentComposerDraftKey() {
 /** The shown session was created here and has nothing persisted yet (no transcript, title or request). */
 function sessionFresh() {
   const session = state.session
-  return Boolean(session?.sessionId) && !adminViewing.value && !state.observing && !session.updatedAt && !cleanSessionTitle(session.title) && !firstUserText.value
+  return Boolean(session?.sessionId) && !adminViewing.value && !state.observing && !session.updatedAt && !sessionTitleOf(session) && !firstUserText.value
 }
 function switchComposerDraft(key, { toFresh = false } = {}) {
   const next = composerDrafts.switchTo(key, { text: input.value, attachments: state.attachments }, { fresh: sessionFresh(), toFresh })
@@ -1742,7 +1742,7 @@ async function resumeSession(sessionOrId, { quick = false } = {}) {
     }
     sessionClient.bindSession(sessionId)
     const opened = snapshot.session
-    switchComposerDraft(key, { toFresh: !owner && !opened.updatedAt && !cleanSessionTitle(opened.title) && !(snapshot.lines || []).some(line => line.kind === 'user') })
+    switchComposerDraft(key, { toFresh: !owner && !opened.updatedAt && !sessionTitleOf(opened) && !(snapshot.lines || []).some(line => line.kind === 'user') })
     applySync(snapshot)
     host.showChat()
     connectEvents()
