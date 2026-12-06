@@ -1,6 +1,7 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { useQuickPager } from './useQuickPager.mjs'
+import { useSessionPages } from './useSessionPages.mjs'
 import LoadingRing from './LoadingRing.vue'
 import ChromeIcon from './ChromeIcon.vue'
 import { sessionKey as key, sessionDateGroup, mergeSessionActivity, sortSessionActivity } from '../session-recency.mjs'
@@ -8,8 +9,10 @@ import { SESSION_FLAGS, flagColor, flagName } from '../session-flags.mjs'
 import { FLAG_FILTER_ANY, flagFilterLabel, matchesFlagFilter } from '../session-flag-filter.mjs'
 import { formatSessionTime } from '../app-actions.mjs'
 const props = defineProps({
-  loadPage: Function, current: Object, runningIds: { type: Array, default: () => [] }, pendingKey: String, revision: Number,
-  butlers: { type: Array, default: () => [] },
+  /** ({ page, pageSize, q, flag, mode, signal }) -> list page; mode 'butler' lists butlers. */
+  loadPage: Function,
+  /** The open session (mode 'butler' for a butler): its row is current in its own list. */
+  current: Object, runningIds: { type: Array, default: () => [] }, pendingKey: String, revision: Number,
   hold: Boolean, admin: Boolean,
   /** sessionId -> panel number while the chat area is split. */
   panelNumbers: { type: Object, default: () => ({}) },
@@ -25,39 +28,61 @@ const props = defineProps({
   flagFilter: { type: String, default: '' },
 })
 const emit = defineEmits(['open', 'context', 'new', 'new-butler', 'manage', 'split', 'flag', 'press', 'filter'])
-const rows = ref([]), query = ref(''), searchOpen = ref(false), searchInput = ref(null), searchArea = ref(null), searchToggle = ref(null)
-const viewport = ref(null), sentinel = ref(null), loading = ref(false), error = ref(''), finished = ref(false)
+const query = ref(''), searchOpen = ref(false), searchInput = ref(null), searchArea = ref(null), searchToggle = ref(null)
+const viewport = ref(null), butlerViewport = ref(null), sentinels = [null, null]
 const id = useId(), labels = ['会话', '管家']
 const { root, pager, active, settle, pointerDown, touchStart, clickCapture, onWheel } = useQuickPager(beginSplit)
-const butlerQuery = ref(''), butlerKey = ref(''), butlerViewport = ref(null)
+const butlerQuery = ref('')
 const searchQuery = computed({ get: () => active.value ? butlerQuery.value : query.value, set: q => { (active.value ? butlerQuery : query).value = q } })
-const runningButler = computed(() => props.butlers.some(item => props.runningIds.includes(item.sessionId)))
-const visibleButlers = computed(() => {
-  const q = butlerQuery.value.trim().toLocaleLowerCase()
-  return sortSessionActivity(q ? props.butlers.filter(item => item.title?.toLocaleLowerCase().includes(q)) : props.butlers)
-})
-let page = 0, version = 0, controller, observer, resizeObserver, debounce, disposed = false
+const flagOf = item => props.flags[item.sessionId] !== undefined ? props.flags[item.sessionId] : item.flag
+// The open session belongs to one of the two lists, by its mode.
+const isButler = item => item?.mode === 'butler'
+const currentSession = computed(() => props.current && !isButler(props.current) ? props.current : null)
+const currentButler = computed(() => isButler(props.current) ? props.current : null)
+// Both pages load the same way: a page at a time as the end comes into view, refreshed in place.
+const sessions = reactive(useSessionPages({
+  load: options => props.loadPage(options),
+  params: () => ({ q: query.value.trim(), flag: props.flagFilter }),
+  merge: mergeCurrent,
+  viewport,
+}))
+const butlers = reactive(useSessionPages({
+  load: options => props.loadPage({ ...options, mode: 'butler' }),
+  params: () => ({ q: butlerQuery.value.trim() }),
+  merge: mergeButler,
+  viewport: butlerViewport,
+}))
+const lists = [sessions, butlers]
+let observer, resizeObserver
 const calendarDay = ref(new Date().toDateString())
-let calendarTimer, refreshTimer, refreshing = false
+let calendarTimer, refreshTimer
 // Retain newly persisted sessions when switching away; do not inject unrelated search or filter results.
-const currentListed = () => !query.value.trim() && !!props.current && matchesFlagFilter(flagOf(props.current), props.flagFilter)
+const currentListed = () => !query.value.trim() && !!currentSession.value && matchesFlagFilter(flagOf(currentSession.value), props.flagFilter)
 function mergeCurrent(items) {
-  return mergeSessionActivity(items, props.current, { insert: currentListed() && !!props.current?.updatedAt })
+  return mergeSessionActivity(items, currentSession.value, { insert: currentListed() && !!currentSession.value?.updatedAt })
 }
-watch(() => [key(props.current), props.current?.updatedAt, props.current?.title], () => {
-  rows.value = mergeCurrent(rows.value)
+const butlerListed = () => !butlerQuery.value.trim() && !!currentButler.value
+function mergeButler(items) {
+  return mergeSessionActivity(items, currentButler.value, { insert: butlerListed() && !!currentButler.value?.updatedAt })
+}
+watch(() => [key(props.current), props.current?.updatedAt, props.current?.title, props.current?.mode], () => {
+  sessions.rows = mergeCurrent(sessions.rows)
+  butlers.rows = mergeButler(butlers.rows)
 }, { immediate: true })
 const currentKey = computed(() => key(props.current))
 // Flags changed here since the page loaded apply at once: a session unflagged under a filter leaves the list.
 const liveRows = computed(() => {
-  const merged = mergeSessionActivity(rows.value, props.current, { insert: currentListed() })
+  const merged = mergeSessionActivity(sessions.rows, currentSession.value, { insert: currentListed() })
   return props.flagFilter ? merged.filter(item => matchesFlagFilter(flagOf(item), props.flagFilter)) : merged
 })
+const liveButlers = computed(() => mergeSessionActivity(butlers.rows, currentButler.value, { insert: butlerListed() }))
+const runningButler = computed(() => liveButlers.value.some(item => props.runningIds.includes(item.sessionId)))
 // While a row's context menu is open, activity elsewhere (a running session
 // moving to the top, background refresh) must not shift rows under the menu.
 const heldRows = shallowRef(null)
-watch(() => props.hold, hold => { heldRows.value = hold ? liveRows.value : null }, { immediate: true })
-const visibleRows = computed(() => heldRows.value || liveRows.value)
+watch(() => props.hold, hold => { heldRows.value = hold ? [liveRows.value, liveButlers.value] : null }, { immediate: true })
+const visibleRows = computed(() => heldRows.value?.[0] || liveRows.value)
+const visibleButlers = computed(() => heldRows.value?.[1] || liveButlers.value)
 // A new session left with an unsent draft is not a saved session: it keeps a row of its own, which opens a new
 // session with that draft (the + button does the same).
 const PENDING_DRAFT_ID = '__pending-new__'
@@ -79,8 +104,8 @@ function group(item) {
  * blank (a caret waiting for input) -> draft (the unsent text) -> naming (the first request while the
  * title is generated) -> titled. Other untitled rows show when they were last active.
  */
-function titleState(item, list) {
-  const current = !list && key(item) === currentKey.value ? props.current : null
+function titleState(item) {
+  const current = key(item) === currentKey.value ? props.current : null
   if (item.title || current?.title) return { kind: 'title', text: current?.title || item.title }
   if (current?.blank) return current.draft ? { kind: 'draft', text: current.draft } : { kind: 'blank', text: '' }
   if (current?.firstRequest) return { kind: 'naming', text: current.firstRequest }
@@ -95,9 +120,6 @@ watch(() => [currentKey.value, props.current?.title || ''], ([nextKey, title], [
   clearTimeout(revealTimer)
   revealTimer = setTimeout(() => { revealKey.value = '' }, 900)
 })
-const flagOf = item => props.flags[item.sessionId] !== undefined ? props.flags[item.sessionId] : item.flag
-
-const rowFlag = (item, list) => list ? item.flag : flagOf(item)
 
 // One selection indicator for the whole list: it moves between rows instead of being redrawn per row, so an
 // interrupted move turns smoothly. Opening a session selects its row at once; a session that is still not
@@ -113,7 +135,7 @@ watch(() => props.pendingKey, pending => {
   if (pending) slowTimer = setTimeout(() => { slowOpen.value = true }, SLOW_OPEN_MS)
 })
 function placeSelection(i) {
-  const selected = i ? butlerKey.value : selectedKey.value
+  const selected = selectedKey.value
   const el = i ? butlerViewport.value : viewport.value
   const row = selected && el?.querySelector(`.quick-session[data-key="${CSS.escape(selected)}"]`)
   if (!row) { selections.value[i] = { ...selections.value[i], visible: false, instant: true }; return }
@@ -123,95 +145,28 @@ function placeSelection(i) {
   selections.value[i] = next
 }
 watch([selectedKey, listRows, calendarDay], () => placeSelection(0), { flush: 'post' })
-watch([butlerKey, visibleButlers, calendarDay], () => placeSelection(1), { flush: 'post' })
+watch([selectedKey, visibleButlers, calendarDay], () => placeSelection(1), { flush: 'post' })
 
-function nearEnd() {
-  const el = viewport.value
-  return el && el.clientHeight > 0 && el.scrollHeight - el.clientHeight - el.scrollTop <= 4
-}
-function checkEnd() { if (nearEnd() && !error.value) void more() }
-async function more() {
-  if (disposed || loading.value || refreshing || finished.value) return
-  loading.value = true; error.value = ''
-  const request = version, nextPage = page + 1
-  controller = new AbortController()
-  try {
-    const result = await props.loadPage({ page: nextPage, pageSize: 10, q: query.value.trim(), flag: props.flagFilter, signal: controller.signal })
-    if (disposed || request !== version) return
-    const batch = Array.isArray(result.sessions) ? result.sessions : []
-    const known = new Set(rows.value.map(key))
-    rows.value = mergeCurrent([...rows.value, ...batch.filter(item => { const id = key(item); if (known.has(id)) return false; known.add(id); return true })])
-    page = nextPage
-    finished.value = batch.length === 0 || (Number.isFinite(result.totalPages) ? nextPage >= result.totalPages : nextPage * 10 >= (result.total ?? batch.length)) || (result.page && result.page < nextPage)
-  } catch (cause) {
-    if (request === version && cause.name !== 'AbortError') error.value = '加载失败，重试'
-  } finally {
-    if (request === version && !disposed) { loading.value = false; await nextTick(); checkEnd() }
-  }
-}
-// Refresh loaded pages in place: background titles/new sessions must not require
-// reopening the app, and refreshing must not reset the scroll or pagination.
-// Everything loaded comes back in one request when it fits the server's page size limit.
-const MAX_PAGE_SIZE = 100
-let refreshQueued = false
-async function refresh({ force = false } = {}) {
-  if (disposed || !page || (!force && document.hidden)) return
-  // Asked while busy (a deletion, a new session): run once more afterwards instead of dropping the request.
-  if (loading.value || refreshing) { refreshQueued = refreshQueued || force; return }
-  refreshing = true
-  const request = version, loadedPages = page
-  controller = new AbortController()
-  try {
-    const batches = []
-    let last
-    if (loadedPages * 10 <= MAX_PAGE_SIZE) {
-      last = await props.loadPage({ page: 1, pageSize: loadedPages * 10, q: query.value.trim(), flag: props.flagFilter, signal: controller.signal })
-      if (disposed || request !== version) return
-      batches.push(...(last.sessions || []))
-    } else {
-      for (let n = 1; n <= loadedPages; n++) {
-        last = await props.loadPage({ page: n, pageSize: 10, q: query.value.trim(), flag: props.flagFilter, signal: controller.signal })
-        if (disposed || request !== version) return
-        batches.push(...(last.sessions || []))
-        if (last.totalPages && n >= last.totalPages) break
-      }
-    }
-    const unique = [...new Map(batches.map(item => [key(item), item])).values()]
-    rows.value = mergeCurrent(unique)
-    const total = Number.isFinite(last?.total) ? last.total : undefined
-    page = Math.max(1, Math.min(loadedPages, Math.ceil(unique.length / 10)))
-    finished.value = total !== undefined ? unique.length >= total : unique.length < loadedPages * 10
-  } catch { /* Keep the last usable list on transient refresh failures. */ }
-  finally {
-    if (request === version) {
-      refreshing = false
-      if (refreshQueued) { refreshQueued = false; void refresh({ force: true }) }
-      await nextTick(); checkEnd()
-    }
-  }
-}
+// The butler page loads when it is first shown: until then nothing on it needs a request.
+let butlersStarted = false
+function startButlers() { if (!butlersStarted) { butlersStarted = true; butlers.reset() } }
+watch(active, i => { if (i === 1) startButlers() })
+watch(currentButler, butler => { if (butler) startButlers() })
+const startedLists = () => butlersStarted ? lists : [sessions]
+function refresh() { for (const list of startedLists()) void list.refresh() }
 /** A session is gone (deleted here): drop its row now; the next refresh confirms or restores it. */
 function forget(sessionId) {
-  rows.value = rows.value.filter(item => item.sessionId !== sessionId)
-  if (heldRows.value) heldRows.value = heldRows.value.filter(item => item.sessionId !== sessionId)
+  for (const list of lists) list.forget(sessionId)
+  if (heldRows.value) heldRows.value = heldRows.value.map(rows => rows.filter(item => item.sessionId !== sessionId))
 }
-defineExpose({ refresh: () => refresh({ force: true }), forget })
-function reset() {
-  version++; controller?.abort(); clearTimeout(debounce)
-  rows.value = []; page = 0; finished.value = false; error.value = ''; loading.value = false; refreshing = false
-  if (viewport.value) viewport.value.scrollTop = 0
-  void more()
-}
-watch(query, () => {
-  version++; controller?.abort(); clearTimeout(debounce)
-  loading.value = true; error.value = ''
-  debounce = setTimeout(reset, 250)
-})
+defineExpose({ refresh: () => { for (const list of startedLists()) void list.refresh({ force: true }) }, forget })
+watch(query, () => sessions.search())
+watch(butlerQuery, () => { if (butlersStarted) butlers.search() })
 // Another view of the data changed (new session, deletion, replacement): update in place, keep the scroll.
 // A different owner list (administrator) is a different list and starts over.
-watch(() => props.revision, () => { if (page) void refresh({ force: true }); else reset() })
-watch(() => props.admin, reset)
-watch(() => props.flagFilter, reset)
+watch(() => props.revision, () => { for (const list of startedLists()) list.changed() })
+watch(() => props.admin, () => { for (const list of startedLists()) list.reset() })
+watch(() => props.flagFilter, () => sessions.reset())
 
 // Filtering by flag: a small menu under the head's flag button. The list's own '会话管理' entry moved here.
 const FILTER_OPTIONS = [{ id: '', name: '全部' }, { id: FLAG_FILTER_ANY, name: '已标记' }, ...SESSION_FLAGS]
@@ -263,9 +218,9 @@ function closeSearch(event) {
 }
 function clearSearch() { if (!searchOpen.value) { query.value = ''; butlerQuery.value = '' } }
 function beginSplit(event) {
-  if (active.value || props.admin || !props.splittable || event.pointerType === 'touch' || event.target.closest('.quick-acts')) return false
+  if (props.admin || !props.splittable || event.pointerType === 'touch' || event.target.closest('.quick-acts')) return false
   const rowKey = event.target.closest('.quick-session')?.dataset.key
-  const item = rowKey && visibleRows.value.find(item => key(item) === rowKey)
+  const item = rowKey && (active.value ? visibleButlers : visibleRows).value.find(item => key(item) === rowKey)
   if (!item) return false
   emit('press', event, item)
   return true
@@ -279,13 +234,17 @@ onMounted(() => {
   document.addEventListener('pointerdown', filterOutside, true)
   window.addEventListener('resize', closeFilterQuietly)
   window.addEventListener('blur', closeFilterQuietly)
-  observer = new IntersectionObserver(checkEnd, { root: viewport.value, rootMargin: '0px 0px 36px 0px' })
-  observer.observe(sentinel.value)
-  resizeObserver = new ResizeObserver(() => { checkEnd(); placeSelection(0); placeSelection(1) })
+  // Each page has its own scroll root, so each needs its own observer for its end.
+  observer = lists.map((list, i) => {
+    const watcher = new IntersectionObserver(() => { if (startedLists().includes(list)) list.checkEnd() }, { root: i ? butlerViewport.value : viewport.value, rootMargin: '0px 0px 36px 0px' })
+    watcher.observe(sentinels[i])
+    return watcher
+  })
+  resizeObserver = new ResizeObserver(() => { for (const list of startedLists()) list.checkEnd(); placeSelection(0); placeSelection(1) })
   resizeObserver.observe(viewport.value); resizeObserver.observe(butlerViewport.value)
-  void more()
+  void sessions.more()
 })
-onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer); clearTimeout(slowTimer); clearTimeout(revealTimer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); document.removeEventListener('click', closeSearch); document.removeEventListener('pointerdown', filterOutside, true); window.removeEventListener('resize', closeFilterQuietly); window.removeEventListener('blur', closeFilterQuietly); disposed = true; version++; controller?.abort(); clearTimeout(debounce); observer?.disconnect(); resizeObserver?.disconnect() })
+onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer); clearTimeout(slowTimer); clearTimeout(revealTimer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); document.removeEventListener('click', closeSearch); document.removeEventListener('pointerdown', filterOutside, true); window.removeEventListener('resize', closeFilterQuietly); window.removeEventListener('blur', closeFilterQuietly); for (const list of lists) list.dispose(); for (const watcher of observer || []) watcher.disconnect(); resizeObserver?.disconnect() })
 </script>
 
 <template>
@@ -306,35 +265,35 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
     <Transition name="quick-search-reveal" @after-leave="clearSearch"><div v-if="searchOpen" ref="searchArea" class="quick-search"><input ref="searchInput" v-model="searchQuery" type="search" :placeholder="`搜索${labels[active]}`" :aria-label="`搜索最近${labels[active]}标题`" autocomplete="off" @keydown.esc="searchOpen = false; searchToggle?.focus()" /></div></Transition>
     <div ref="pager" class="quick-pager" @pointerdown="pointerDown" @wheel="onWheel" @click.capture="clickCapture" @touchstart.passive="touchStart">
       <div class="quick-track">
-        <div v-for="(items, i) in pages" :key="i" :ref="el => setViewport(i, el)" :id="`${id}-page-${i}`" class="quick-page" :class="i ? 'butler-scroll' : 'quick-scroll'" role="tabpanel" :aria-labelledby="`${id}-tab-${i}`" :inert="active !== i" tabindex="0" :aria-busy="!i && loading" @scroll.passive="!i && checkEnd()">
+        <div v-for="(items, i) in pages" :key="i" :ref="el => setViewport(i, el)" :id="`${id}-page-${i}`" class="quick-page" :class="i ? 'butler-scroll' : 'quick-scroll'" role="tabpanel" :aria-labelledby="`${id}-tab-${i}`" :inert="active !== i" tabindex="0" :aria-busy="lists[i].loading" @scroll.passive="startedLists().includes(lists[i]) && lists[i].checkEnd()">
           <template v-for="(item, index) in items" :key="key(item)">
             <div v-if="index === 0 || group(item) !== group(items[index - 1])" class="quick-group">{{ group(item) }}</div>
             <button v-if="!i && item.pendingDraft" type="button" class="quick-session" data-state="pending-draft" :data-key="key(item)" :aria-label="`新会话草稿：${pendingDraftText(item.pendingDraft)}`" :data-tooltip="pendingDraftText(item.pendingDraft)" @click="emit('new')">
               <span class="quick-draft-mark" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M4 16h3.2l8.3-8.3a2 2 0 0 0-2.9-2.9L4.3 13.1z"/><path d="m11.5 5.9 2.6 2.6"/></svg></span>
               <span class="quick-title" data-state="pending"><span>{{ pendingDraftText(item.pendingDraft) }}</span></span>
             </button>
-            <button v-else type="button" class="quick-session" :data-key="key(item)" :aria-current="key(item) === (i ? butlerKey : currentKey) ? 'true' : undefined" :aria-busy="!i && pendingKey === key(item)" :data-tooltip="`${titleState(item, i).text || `新${labels[i]}`}${admin ? ' / ' + item.ownerUsername : ''}`" @click="i ? butlerKey = key(item) : emit('open', item, $event)" @contextmenu.prevent.stop="!i && emit('context', $event, item)" @keydown.shift.f10.prevent.stop="!i && emit('context', $event, item)">
-              <span v-if="rowFlag(item, i)" class="quick-flag" :style="{ '--flag': flagColor(rowFlag(item, i)) }" :aria-label="`标记：${flagName(rowFlag(item, i))}`" role="img"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 17V3.5"/><path d="M5.5 4h9l-2.2 3.5 2.2 3.5h-9z"/></svg></span>
-              <span class="quick-title" :data-state="titleState(item, i).kind"><span :class="{ 'quick-title-reveal': !i && revealKey === key(item) }">{{ titleState(item, i).text }}</span></span>
+            <button v-else type="button" class="quick-session" :data-key="key(item)" :aria-current="key(item) === currentKey ? 'true' : undefined" :aria-busy="pendingKey === key(item)" :data-tooltip="`${titleState(item).text || `新${labels[i]}`}${admin ? ' / ' + item.ownerUsername : ''}`" @click="emit('open', item, $event)" @contextmenu.prevent.stop="emit('context', $event, item)" @keydown.shift.f10.prevent.stop="emit('context', $event, item)">
+              <span v-if="flagOf(item)" class="quick-flag" :style="{ '--flag': flagColor(flagOf(item)) }" :aria-label="`标记：${flagName(flagOf(item))}`" role="img"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 17V3.5"/><path d="M5.5 4h9l-2.2 3.5 2.2 3.5h-9z"/></svg></span>
+              <span class="quick-title" :data-state="titleState(item).kind"><span :class="{ 'quick-title-reveal': revealKey === key(item) }">{{ titleState(item).text }}</span></span>
               <span v-if="admin" class="quick-owner">{{ item.ownerUsername }}</span>
-              <span v-if="!i && panelNumbers[item.sessionId]" class="quick-panel-number" :aria-label="`显示在面板 ${panelNumbers[item.sessionId]}`">{{ panelNumbers[item.sessionId] }}</span>
+              <span v-if="panelNumbers[item.sessionId]" class="quick-panel-number" :aria-label="`显示在面板 ${panelNumbers[item.sessionId]}`">{{ panelNumbers[item.sessionId] }}</span>
               <span v-if="runningIds.includes(item.sessionId)" class="quick-running" role="img" aria-label="运行中" data-tooltip="运行中"><i/><i/></span>
-              <span v-if="!i && actions && !admin" class="quick-acts">
+              <span v-if="actions && !admin" class="quick-acts">
                 <span role="button" tabindex="-1" class="quick-act" aria-label="标记" data-tooltip="标记" @click.stop="emit('flag', $event, item)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 17V3.5M5.5 4h9l-2.2 3.5 2.2 3.5h-9"/></svg></span>
                 <span v-if="splittable && !panelNumbers[item.sessionId] && key(item) !== currentKey" role="button" tabindex="-1" class="quick-act" aria-label="分屏打开" data-tooltip="分屏打开" @click.stop="emit('split', item)"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M9 4v12M13 8.3v3.4M11.3 10h3.4"/></svg></span>
               </span>
             </button>
           </template>
-          <div v-if="!items.length && (i || !loading && !error)" class="quick-empty">
+          <div v-if="!items.length && !lists[i].loading && !lists[i].error" class="quick-empty">
             <span>{{ (i ? butlerQuery.trim() : query.trim() || flagFilter) ? `没有匹配的${labels[i]}` : `暂无${labels[i]}` }}</span>
             <button v-if="!i && flagFilter && !query.trim()" type="button" class="quick-empty-action" @click="emit('filter', '')">显示全部</button>
           </div>
-          <div v-if="!i" :ref="el => sentinel = el" class="quick-load" role="status" aria-live="polite">
-            <LoadingRing v-if="loading" aria-label="正在加载会话" />
-            <button v-else-if="error" class="quick-retry" type="button" @click="more">{{ error }}</button>
-            <span v-else-if="finished && items.length > 10">已显示全部</span>
+          <div :ref="el => sentinels[i] = el" class="quick-load" role="status" aria-live="polite">
+            <LoadingRing v-if="lists[i].loading" :aria-label="`正在加载${labels[i]}`" />
+            <button v-else-if="lists[i].error" class="quick-retry" type="button" @click="lists[i].more()">{{ lists[i].error }}</button>
+            <span v-else-if="lists[i].finished && items.length > 10">已显示全部</span>
           </div>
-          <span v-if="!i || items.length" class="quick-selection" :class="{ 'is-loading': !i && slowOpen && pendingKey, 'is-instant': selections[i].instant, 'is-hidden': !selections[i].visible }" :style="{ transform: `translateY(${selections[i].top}px)`, height: `${selections[i].height}px` }" aria-hidden="true"></span>
+          <span v-if="!i || items.length" class="quick-selection" :class="{ 'is-loading': slowOpen && pendingKey, 'is-instant': selections[i].instant, 'is-hidden': !selections[i].visible }" :style="{ transform: `translateY(${selections[i].top}px)`, height: `${selections[i].height}px` }" aria-hidden="true"></span>
         </div>
       </div>
     </div>
