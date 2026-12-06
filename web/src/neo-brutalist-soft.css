@@ -78,8 +78,9 @@
   -webkit-backdrop-filter: none !important;
 }
 
-/* Remove legacy blurred shadows; explicit components below receive hard offset shadows. */
-.shell * { box-shadow: none !important; }
+/* Remove legacy blurred shadows; explicit components below receive hard offset shadows.
+   Popup menus keep the shared menu elevation (SessionContextMenu.vue). */
+.shell *:where(:not(.session-context-menu)) { box-shadow: none !important; }
 
 html { background: var(--bg); }
 body {

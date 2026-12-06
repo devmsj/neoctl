@@ -82,7 +82,7 @@
   border-bottom: var(--appearance-border-width, 1px) solid var(--chrome-line-soft) !important;
 }
 :root[data-theme] .sidebar .nav { padding: 16px 12px; gap: 4px; }
-:root[data-theme] :is(.sidebar, .composer, .right-panel, .panel-page, .topbar, [role='dialog'], [role='alertdialog']) :where(button, summary, a.image-download) {
+:root[data-theme] :is(.sidebar, .composer, .right-panel, .panel-page, .topbar, [role='dialog'], [role='alertdialog']) :where(button:not(.session-menu-item), summary, a.image-download) {
   border: var(--appearance-border-width, 1px) solid var(--chrome-line) !important;
   border-radius: var(--appearance-radius, 5px) !important;
   background: transparent !important;
@@ -93,12 +93,12 @@
   text-decoration: none;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease !important;
 }
-:root[data-theme] :is(.sidebar, .composer, .right-panel, .panel-page, .topbar, [role='dialog'], [role='alertdialog']) :where(button, summary, a.image-download):is(:hover, :active):not(:disabled) {
+:root[data-theme] :is(.sidebar, .composer, .right-panel, .panel-page, .topbar, [role='dialog'], [role='alertdialog']) :where(button:not(.session-menu-item), summary, a.image-download):is(:hover, :active):not(:disabled) {
   background: var(--chrome-hover) !important;
   box-shadow: none !important;
   transform: none !important;
 }
-:root[data-theme] :is(.sidebar, .composer, .right-panel, .panel-page, .topbar, [role='dialog'], [role='alertdialog']) :is(button, summary, a, [tabindex]):where(:not(input):not(textarea):not(.neo-select-trigger)):focus-visible {
+:root[data-theme] :is(.sidebar, .composer, .right-panel, .panel-page, .topbar, [role='dialog'], [role='alertdialog']) :is(button, summary, a, [tabindex]):where(:not(input):not(textarea):not(.neo-select-trigger):not(.session-menu-item)):focus-visible {
   outline: 2px solid var(--chrome-accent) !important;
   outline-offset: 2px;
   box-shadow: none !important;
