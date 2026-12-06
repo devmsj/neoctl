@@ -1,5 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { inMenuTriangle, runMenuItems } from '../src/run-menu.mjs'
+
+test('safe corridor widens from the exit point to the bottom menu corners', () => {
+  const origin = { x: 50, y: 50 }, menu = { left: 0, right: 60, bottom: 30 }
+  for (const [x, y, inside] of [[50, 50, true], [25, 40, true], [55, 40, true], [24, 40, false], [56, 40, false], [0, 30, true], [60, 30, true], [50, 51, false], [50, 29, false]]) {
+    assert.equal(inMenuTriangle({ x, y }, origin, menu), inside)
+  }
+  assert.equal(inMenuTriangle(origin, null, menu), false)
+  assert.equal(inMenuTriangle(origin, origin, { ...menu, bottom: 50 }), false)
+})
+
+test('offer stop all only for live agents, not background sessions, terminals or image jobs', () => {
+  const others = [{ kind: 'terminal' }, { kind: 'session' }, { kind: 'agent', type: 'image' }]
+  assert.deepEqual(runMenuItems(others).map(i => i.path), ['/api/run/pause', '/api/interrupt'])
+  assert.equal(runMenuItems([...others, { kind: 'agent', type: 'agent' }]).at(-1).path, '/api/run/stop-all')
+})
+
 import { composerRunAction } from '../src/run-control.mjs'
 
 for (const state of ['paused', 'interrupted']) {

@@ -416,7 +416,6 @@ const composerAction = computed(() => composerRunAction({
   control: state.runControl, hasDraft: composerHasDraft.value, queued: state.queuedInput,
   pending: composerActionPending.value, uploading: state.uploadingFiles, queueByDefault: isDesktop(),
 }))
-const composerActionLabel = computed(() => composerAction.value.label)
 // Idle composer: nothing typed, attached, queued or dropped, and no one writing in it. It folds to
 // one line and keeps its status; the actions return as soon as it is used. Writing means the text
 // field has focus, or keyboard focus is anywhere inside; a pointer press on a status control (model,
@@ -1433,13 +1432,16 @@ async function interruptAndSubmit() {
   }
 }
 
-async function toggleRunPause() {
+function toggleRunPause() {
+  return performRunAction(state.runControl.canResume ? '/api/run/continue' : '/api/run/pause')
+}
+async function performRunAction(path) {
   if (composerActionPending.value || state.observing) return
   composerActionPending.value = true
   try {
-    await postJson(state.runControl.canResume ? '/api/run/continue' : '/api/run/pause', {})
+    await postJson(path, {})
   } catch (error) {
-    notifyActionError(error, '暂停或继续失败')
+    notifyActionError(error, '运行操作失败')
   } finally {
     composerActionPending.value = false
   }
@@ -4179,7 +4181,7 @@ provide(SESSION_VIEW, {
   visibleToolPreviews,
   // Composer and agent switch menu
   activeAppPromptTitle, agentMenuItems, agentSwitchMenu, autosize, canOpenAgentBeside, clearAppPrompt,
-  closeAgentMenu, compactButtonLabel, composer, composerAction, mainAgentName, composerActionLabel, composerContextHint,
+  closeAgentMenu, compactButtonLabel, composer, composerAction, mainAgentName, performRunAction, composerContextHint,
   composerContextLevel, composerContextShare, composerContextValue, composerFolding, composerForm,
   composerHasDraft, composerIdle, composerInputHint, composerInputTokens, composerOutputHint,
   composerOutputTokens, composerRunVisible, composerRunning, compressSession, controls, fileAttachmentLabel,

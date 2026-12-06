@@ -25,7 +25,7 @@
     const CONTROL = 'button,a,summary,[role="button"]';
     let target, timer, closeTimer, observer, suppressed;
     // Icon controls without an explicit hint fall back to their accessible name.
-    const text = el => el?.getAttribute?.('data-tooltip') || (el?.matches?.(CONTROL) && iconOnly(el) ? (el.getAttribute('aria-label') || '').trim() : '');
+    const text = el => el?.matches?.('[aria-haspopup="menu"][aria-expanded="true"]') ? '' : el?.getAttribute?.('data-tooltip') || (el?.matches?.(CONTROL) && iconOnly(el) ? (el.getAttribute('aria-label') || '').trim() : '');
     function position() {
       if (!target?.isConnected) { hide(); return; }
       const r=target.getBoundingClientRect(), w=tip.offsetWidth,h=tip.offsetHeight;
@@ -44,7 +44,7 @@
       const ids=new Set((target.getAttribute('aria-describedby')||'').split(/\s+/).filter(Boolean));ids.add(description.id);target.setAttribute('aria-describedby',[...ids].join(' '));
       position();
       observer=new MutationObserver(()=>{if(!text(target)){hide();return;}tip.textContent=description.textContent=text(target);position();});
-      observer.observe(target,{attributes:true,attributeFilter:['data-tooltip','aria-label']});
+      observer.observe(target,{attributes:true,attributeFilter:['data-tooltip','aria-label','aria-expanded']});
     }
     // Icon controls (no visible words) show their hint after a hover pause or
     // keyboard focus; text titles/paths still expand the same way.

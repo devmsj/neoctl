@@ -23,6 +23,7 @@ const files = [
   'chrome-theme-browser.test.mjs',
   'composer-metrics-browser.test.mjs',
   'composer-idle-browser.test.mjs',
+  'composer-run-menu-browser.test.mjs',
   'sdk-browser.test.mjs',
   'desktop-composer-browser.test.mjs',
   'elapsed-clock-browser.test.mjs',

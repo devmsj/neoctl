@@ -3,6 +3,7 @@
 // Part of SessionView: its setup owns all state; this renders with what it provides (session-view-context.mjs).
 import { inject } from 'vue'
 import { SESSION_VIEW } from '../session-view-context.mjs'
+import ComposerRunButton from './ComposerRunButton.vue'
 import ChromeIcon from './ChromeIcon.vue'
 import LoadingRing from './LoadingRing.vue'
 import AgentTreeIcon from './AgentTreeIcon.vue'
@@ -10,7 +11,7 @@ import TaskStatusIcon from './TaskStatusIcon.vue'
 
 export default {
   name: 'SessionComposer',
-  components: { ChromeIcon, LoadingRing, AgentTreeIcon, TaskStatusIcon },
+  components: { ComposerRunButton, ChromeIcon, LoadingRing, AgentTreeIcon, TaskStatusIcon },
   setup() { return inject(SESSION_VIEW) },
 }
 </script>
@@ -113,22 +114,8 @@ export default {
         type="button" class="ghost composer-pause-toggle"
         :disabled="composerActionPending" @click="toggleRunPause" data-tooltip="立即暂停当前执行" aria-label="暂停"
       ><svg class="composer-button-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4v12M14 4v12" stroke-width="3" /></svg></button>
-      <button
-        type="button"
-        :class="['primary', 'composer-action', { stop: composerRunning }]"
-        :disabled="composerAction.disabled"
-        :aria-busy="composerAction.action === 'waiting'"
-        :aria-label="composerActionLabel"
-        :data-tooltip="composerActionLabel"
-        @click="handleComposerAction"
-      >
-        <LoadingRing v-if="composerAction.action === 'waiting'" class="composer-button-icon" data-action="waiting" />
-        <svg v-else-if="composerAction.action === 'send'" class="composer-button-icon" data-action="send" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4m-5 5 5-5 5 5" /></svg>
-        <svg v-else-if="composerAction.action === 'interrupt-send'" class="composer-button-icon" data-action="interrupt-send" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5v10M11 16V4m-4 4 4-4 4 4" /></svg>
-        <svg v-else-if="composerAction.action === 'send-now'" class="composer-button-icon" data-action="send-now" viewBox="0 0 20 20" aria-hidden="true"><path d="m4 5 7 5-7 5Zm10 0v10" /></svg>
-        <svg v-else-if="composerAction.action === 'continue'" class="composer-button-icon" data-action="continue" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 4 10 6-10 6Z" /></svg>
-        <svg v-else class="composer-button-icon" data-action="pause" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4v12M14 4v12" stroke-width="3" /></svg>
-      </button>
+      <ComposerRunButton :key="state.session?.sessionId" :action="composerAction" :running="composerRunning && controls.composer && !state.observing"
+        :background-tasks="state.backgroundTasks" :teleport-to="teleportTo" @activate="handleComposerAction" @choose="performRunAction" />
     </div>
   </div>
 </form>

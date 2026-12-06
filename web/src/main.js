@@ -26,6 +26,7 @@ import './select-chrome.css'
 import './picker-chrome.css'
 import './form-controls.css'
 import './window-material.css'
+import './context-menu.css'
 import './agent-observation.css'
 import { isDesktop } from './local-resources.mjs'
 document.documentElement.dataset.desktop = String(isDesktop())
