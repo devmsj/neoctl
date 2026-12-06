@@ -4,6 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createObservabilityBrowser, observabilitySnapshot } from './observability-browser-fixture.mjs'
 import { emptyAppearance } from '../shared/appearance.mjs'
 
@@ -87,6 +88,17 @@ test('popup menus share the session context menu frame, rows, icons, divider, ho
       const input = p.locator('.composer textarea'); await input.fill(''); await input.dispatchEvent('contextmenu', { clientX: 500, clientY: 600, bubbles: true })
       assert.deepEqual(await style('.text-context-menu .session-menu-item:disabled', ['opacity', 'color', 'cursor']), base.disabled, `${mode} text disabled`)
       await close()
+      // Desktop title-bar app menu: a Shadow DOM copy fed by the page's tokens (the desktop init script on this page).
+      // The native side reports whether glass is on; keep the material this mode set.
+      await p.evaluate(glass => { window.__TAURI_INTERNALS__ = { invoke: async command => command.endsWith('|sync_surface') ? glass : null } }, mode === 'glass')
+      await p.addScriptTag({ path: fileURLToPath(new URL('../../desktop/ui/window-chrome.js', import.meta.url)) })
+      await p.getByRole('button', { name: '应用菜单', exact: true }).click()
+      const desktopMenu = p.locator('neo-window-chrome .menu'); await desktopMenu.waitFor()
+      assert.deepEqual(await style('neo-window-chrome .menu', FRAME), base.frame, `${mode} desktop menu frame`)
+      assert.deepEqual(await row('neo-window-chrome .menu [data-app="check_updates"]'), base.row, `${mode} desktop menu row`)
+      assert.deepEqual(await style('neo-window-chrome .menu hr:not([hidden])', DIVIDER), base.divider, `${mode} desktop menu divider`)
+      if (shots) { await p.mouse.move(1, 1); await p.evaluate(() => document.querySelector('neo-window-chrome').shadowRoot.activeElement?.blur()); await desktopMenu.screenshot({ path: join(shots, `${mode}-desktop-app.png`) }) }
+      await p.keyboard.press('Escape')
     }
     assert.deepEqual(f.errors, [])
   } finally { await f.close() }
