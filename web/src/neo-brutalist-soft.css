@@ -190,8 +190,7 @@ a { color: #9d2f69; }
 .image2-detail-button,
 .image-download,
 .queued button,
-.mobile-nav-menu summary,
-.mobile-nav-menu nav button {
+.mobile-nav-menu summary {
   border: 2px solid var(--line) !important;
   background: var(--appearance-surface, #ffffff) !important;
   color: var(--text) !important;
@@ -215,8 +214,7 @@ a { color: #9d2f69; }
 .image2-detail-button:hover:not(:disabled),
 .image-download:hover,
 .queued button:hover:not(:disabled),
-.mobile-nav-menu summary:hover,
-.mobile-nav-menu nav button:hover:not(:disabled) {
+.mobile-nav-menu summary:hover {
   background: var(--appearance-accent-hover, #fce7f3) !important;
   box-shadow: none !important;
   transform: translate(2px, 2px) !important;
@@ -1372,7 +1370,6 @@ input[type='radio'] {
 :root[data-theme='dark'] .image-download,
 :root[data-theme='dark'] .queued button,
 :root[data-theme='dark'] .mobile-nav-menu summary,
-:root[data-theme='dark'] .mobile-nav-menu nav button,
 :root[data-theme='dark'] .composer,
 :root[data-theme='dark'] .composer textarea,
 :root[data-theme='dark'] input:not([type='checkbox']):not([type='radio']),
@@ -1491,12 +1488,8 @@ input[type='radio'] {
   .tool-result-primary { white-space: normal; }
   .tool-result-facts { width: 100%; }
   .tool-result-fact dd { max-width: calc(100vw - 160px); }
-  .mobile-nav-menu nav { border: 2px solid var(--line) !important; background: var(--surface) !important; color: var(--text); box-shadow: var(--soft-shadow) !important; }
-  :root[data-theme] .mobile-nav-menu nav button { background: transparent !important; color: var(--text) !important; border: 0 !important; box-shadow: none !important; transform: none !important; }
   :root[data-theme] .mobile-nav-menu nav button.active,
-  :root[data-theme] .mobile-nav-menu nav button:hover:not(:disabled),
   :root[data-theme] .mobile-nav-menu[open] > summary { background: var(--purple-soft) !important; color: var(--purple) !important; }
-  :root[data-theme] .mobile-nav-menu nav button:focus-visible { outline: 2px solid var(--purple); outline-offset: -2px; }
   :root[data-theme] .mobile-nav-menu .mobile-core-version { color: var(--purple) !important; }
 }
 

@@ -133,7 +133,7 @@ test('without room for readable panels they stack as tabs; width coming back put
     await page.getByRole('tab').filter({ hasText: 'Beta' }).click()
     await page.getByRole('tab').filter({ hasText: 'Gamma' }).click({ button: 'right' })
     await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 2)
-    assert.equal(await page.locator('.session-context-menu').count(), 0, 'no menu, the tab just closes')
+    assert.equal(await page.getByRole('menu').count(), 0, 'no menu, the tab just closes')
     assert.equal(await page.getByRole('tab', { selected: true }).innerText().then(text => text.includes('Beta')), true, 'the shown panel stays')
     await page.getByRole('tab').filter({ hasNotText: 'Beta' }).click({ button: 'right' })
     await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 1 && document.querySelector('.split-panel')?.dataset.sessionId === 'beta')
