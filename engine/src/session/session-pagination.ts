@@ -2,6 +2,7 @@ import type { SessionSummary } from "./session-store.js";
 import { isSessionFlag, type SessionFlag } from "./session-flags.js";
 
 export interface SessionPageOptions {
+  mode?: unknown;
   page?: unknown;
   pageSize?: unknown;
   q?: unknown;
@@ -11,7 +12,7 @@ export interface SessionPageOptions {
   flag?: unknown;
 }
 
-type ListedSession = Pick<SessionSummary, "sessionId" | "title" | "updatedAt"> & { ownerUsername?: string; createdAt?: string; flag?: string };
+type ListedSession = Pick<SessionSummary, "sessionId" | "mode" | "title" | "updatedAt"> & { ownerUsername?: string; createdAt?: string; flag?: string };
 
 /** Last activity used for ordering and time filters; unknown times sort last and count as oldest. */
 export function sessionActivityTime(session: { updatedAt?: string; createdAt?: string }): number {
@@ -31,11 +32,12 @@ export function parseSessionFlagFilter(value: unknown): SessionFlag | "any" | un
 }
 
 /** Search, time and flag filters shared by the list pages and batch deletion, so a batch deletes what the list shows. */
-export function filterSessions<T extends ListedSession>(sessions: T[], options: Pick<SessionPageOptions, "q" | "before" | "flag"> = {}): T[] {
+export function filterSessions<T extends ListedSession>(sessions: T[], options: Pick<SessionPageOptions, "q" | "before" | "flag" | "mode"> = {}): T[] {
   const query = String(options.q ?? "").trim().toLocaleLowerCase();
   const before = parseSessionBefore(options.before);
   const flag = parseSessionFlagFilter(options.flag);
   return sessions.filter(session => (before === undefined || sessionActivityTime(session) < before)
+    && (options.mode !== "butler" && options.mode !== "normal" || (session.mode ?? "normal") === options.mode)
     && (flag === undefined || (flag === "any" ? isSessionFlag(session.flag) : session.flag === flag)) && (!query || [
     session.title || "未命名会话", session.sessionId, session.ownerUsername, session.updatedAt, session.createdAt,
   ].some(value => String(value ?? "").toLocaleLowerCase().includes(query))));
@@ -58,6 +60,6 @@ export function paginateSessions<T extends ListedSession>(sessions: T[], options
 
 /** Omitted paging parameters preserve the legacy list API for older clients. */
 export function sessionPageOptions(params: URLSearchParams): SessionPageOptions | undefined {
-  if (!["page", "pageSize", "q", "before", "flag"].some(key => params.has(key))) return undefined;
-  return { page: params.get("page"), pageSize: params.get("pageSize"), q: params.get("q"), before: params.get("before"), flag: params.get("flag") };
+  if (!["page", "pageSize", "q", "before", "flag", "mode"].some(key => params.has(key))) return undefined;
+  return { ...(params.has("mode") ? { mode: params.get("mode") } : {}), page: params.get("page"), pageSize: params.get("pageSize"), q: params.get("q"), before: params.get("before"), flag: params.get("flag") };
 }

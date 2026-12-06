@@ -1,7 +1,7 @@
 import { inheritedModelReasoning } from "../model/reasoning-switch.js";
 import { registerSettingsConsumer, settingsGatewayConnections } from "../model/settings-sync.js";
 import { loadModelCatalog, type ModelCatalog } from "../model/context-window.js";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { executionRecoveryHint, isResumableExecution, type ExecutionState } from "./execution-state.js";
@@ -11,7 +11,10 @@ import { InMemoryAppState } from "../app/app-state.js";
 import { InMemoryAppPromptStore, type AppPromptInput, type AppPromptSnapshot, type AppPromptStore } from "../app/app-prompt.js";
 import { AppPromptContextManager, DefaultContextManager, readProjectMemoryDocuments, type ContextManager } from "../context/context-manager.js";
 import { AdditionalPromptContextManager } from "../context/context-manager.js";
-import type { PromptSection } from "../context/prompts.js";
+import { butlerTools } from "../tools/builtins/butler-tools.js";
+import { wakeHost, type SystemWake } from "../agents/wake-scheduler.js";
+import { readFileSync } from "node:fs";
+import { buildEffectiveSystemPrompt, type PromptSection } from "../context/prompts.js";
 import type { CompactionResult, Compactor, ContextBudgetOptions } from "../context/compaction.js";
 import { ModelDrivenCompactor, withCompactionReport } from "../context/compaction.js";
 import type { ModelGateway, ReasoningConfig } from "../model/model-gateway.js";
@@ -31,7 +34,7 @@ import { SessionImageStore } from "./session-images.js";
 import { applyImageRetention, query } from "./query.js";
 import { finalizeAgentTool } from "./run-agent.js";
 import type { TerminalReason } from "./state.js";
-import { SessionStore, resolveSessionRoot, type SessionDisplayEntry, type SessionStoreSnapshot, type SessionSummary, type SessionTitleKind } from "../session/session-store.js";
+import { SessionStore, resolveSessionRoot, locateSessionRoot, sessionRoots, type SessionDisplayEntry, type SessionStoreSnapshot, type SessionSummary, type SessionTitleKind } from "../session/session-store.js";
 import { readSessionFlags, setSessionFlag, type SessionFlag } from "../session/session-flags.js";
 import { cleanSessionTitle } from "../session/session-title.js";
 import type { SessionPromptExportSnapshot } from "../session/session-export.js";
@@ -80,6 +83,7 @@ export interface QueryEngineOptions {
   onCwdTransitionConsumed?: () => void | Promise<void>;
   appPromptStore?: AppPromptStore;
   session?: {
+    mode?: "butler";
     enabled?: boolean;
     sessionId?: string;
     rootDir?: string;
@@ -142,7 +146,7 @@ export class QueryEngine {
 
   private setExecutionState(state: ExecutionState): void {
     const elapsedMs = state.elapsedMs ?? this.getExecutionState()?.elapsedMs ?? 0;
-    this.executionState = { ...state, elapsedMs, ...(this.executionState?.resumeCompaction ? { resumeCompaction: true } : {}) };
+    this.executionState = { ...state, ...(this.sessionStore?.mode ? { observedAt: new Date().toISOString() } : {}), elapsedMs, ...(this.executionState?.resumeCompaction && state.reason !== "closed_before_wake" ? { resumeCompaction: true } : {}) };
     this.executionStartedAt = state.status === "running" ? this.executionNow() : undefined;
     this.sessionStore?.recordExecutionState(this.executionState);
   }
@@ -236,7 +240,13 @@ export class QueryEngine {
 
   private async buildWorkspaceContext(input: Parameters<ContextManager["build"]>[0]) {
     const paths = this.options.workspacePaths ? this.getWorkspacePaths() : undefined;
-    const context = await this.baselineContextManager.build({ ...input, cwd: this.options.cwd, omitProjectMemory: paths ? true : input.omitProjectMemory });
+    let context = await this.baselineContextManager.build({ ...input, cwd: this.options.cwd, omitProjectMemory: paths ? true : input.omitProjectMemory });
+    if (this.sessionStore?.mode === "butler") {
+      const content = readFileSync(new URL("../context/butler.md", import.meta.url), "utf8");
+      const sections = context.promptSections.map(section => section.source === "global" ? { ...section, content } : section);
+      if (!sections.some(section => section.source === "global")) sections.unshift({ name: "System Prompt", source: "global", content });
+      context = { ...context, promptSections: sections, systemPrompt: buildEffectiveSystemPrompt(sections) };
+    }
     if (!paths) return context;
     const documents = input.omitProjectMemory ? [] : paths.flatMap(cwd => readProjectMemoryDocuments(cwd));
     const { projectMemory, memoryFiles, ...userContext } = context.userContext;
@@ -247,7 +257,11 @@ export class QueryEngine {
     };
   }
 
-  forkForSession(sessionId?: string, resume = true): QueryEngine {
+  private mainTools(tools = this.simulation?.tools ?? this.options.tools) {
+    return this.sessionStore?.mode === "butler" ? butlerTools(tools) : tools;
+  }
+
+  forkForSession(sessionId?: string, resume = true, mode?: "butler"): QueryEngine {
     const fork = new QueryEngine({
       ...this.options,
       model: this.currentModel,
@@ -255,7 +269,7 @@ export class QueryEngine {
       modelGateway: this.currentModelGateway,
       appPromptStore: this.appPromptStore,
       session: this.options.session
-        ? { ...this.options.session, sessionId, resume }
+        ? { ...this.options.session, sessionId, resume, mode }
         : undefined,
     });
     fork.modelSelectionCleared = this.modelSelectionCleared;
@@ -280,7 +294,7 @@ export class QueryEngine {
     if (this.sessionInitialized) return;
     const initialization = (async () => {
       if (this.options.session?.enabled !== false && this.options.session) {
-        await this.openSession({ sessionId: this.options.session.sessionId, resume: this.options.session.resume });
+        await this.openSession({ sessionId: this.options.session.sessionId, resume: this.options.session.resume, mode: this.options.session.mode });
       }
       this.imageStore ??= await SessionImageStore.open(undefined, this.agentId);
       this.sessionInitialized = true;
@@ -290,11 +304,11 @@ export class QueryEngine {
     finally { this.sessionInitialization = undefined; }
   }
 
-  async newSession(): Promise<SessionStoreSnapshot> {
+  async newSession(mode?: "butler"): Promise<SessionStoreSnapshot> {
     if (this.running) throw new Error("cannot switch session while query engine is running");
     const mutation = this.settingsMutation.then(async () => {
       await this.sessionInitialization;
-      await this.openSession({ resume: false });
+      await this.openSession({ resume: false, mode });
       this.sessionInitialized = true;
       const snapshot = this.sessionStore?.snapshot();
       if (!snapshot) throw new Error("session transcripts are disabled");
@@ -305,24 +319,28 @@ export class QueryEngine {
     return mutation;
   }
 
-  async listSessions(limit = 10): Promise<SessionSummary[]> {
+  sessionRoots() { return sessionRoots(resolveSessionRoot({ rootDir: this.options.session?.rootDir })); }
+
+  async listSessions(limit = 10, mode: "normal" | "butler" = "normal"): Promise<SessionSummary[]> {
     if (this.options.session?.enabled === false || !this.options.session) return [];
     return SessionStore.list({
       agentId: this.agentId,
       cwd: this.options.cwd ?? process.cwd(),
       rootDir: this.options.session.rootDir,
-      limit,
+      limit, mode,
     });
   }
 
   async sessionFlags(): Promise<Record<string, SessionFlag>> {
     if (this.options.session?.enabled === false || !this.options.session) return {};
-    return readSessionFlags(resolveSessionRoot({ cwd: this.options.cwd ?? process.cwd(), rootDir: this.options.session.rootDir }));
+    return Object.assign({}, ...await Promise.all(Object.values(this.sessionRoots()).map(readSessionFlags)));
   }
 
   async setSessionFlag(sessionId: string, flag: SessionFlag | null): Promise<void> {
     if (this.options.session?.enabled === false || !this.options.session) throw new Error("session transcripts are disabled");
-    await setSessionFlag(resolveSessionRoot({ cwd: this.options.cwd ?? process.cwd(), rootDir: this.options.session.rootDir }), sessionId, flag);
+    const root = locateSessionRoot(this.sessionRoots().normal, sessionId);
+    if (!root) throw Object.assign(new Error(`session not found: ${sessionId}`), { code: "SESSION_NOT_FOUND" });
+    await setSessionFlag(root, sessionId, flag);
   }
 
   /**
@@ -331,7 +349,7 @@ export class QueryEngine {
    */
   async renameSession(sessionId: string, title: string | null | undefined): Promise<string | undefined> {
     if (this.options.session?.enabled === false || !this.options.session) throw new Error("session transcripts are disabled");
-    const stored = await SessionStore.rename({ cwd: this.options.cwd ?? process.cwd(), rootDir: this.options.session.rootDir, sessionId, title });
+    const stored = await SessionStore.rename({ cwd: this.options.cwd ?? process.cwd(), rootDir: this.sessionRoots().normal, sessionId, title });
     this.applySessionCustomTitle(sessionId, stored);
     return stored;
   }
@@ -375,15 +393,23 @@ export class QueryEngine {
   /** A runtime wake of an idle session by background subagent notifications: a new turn without a user message.
    * The pending notifications are delivered at its first model request. Never continues a paused/interrupted run. */
   wakeForTaskNotifications(options: { abortSignal?: AbortSignal; stopAfterTurn?: QueryOptions["stopAfterTurn"] } = {}): AsyncGenerator<AgentEvent> {
-    return this.runQuery(undefined, { ...options, wake: true });
+    return this.systemWake({ source: "subagent", agenda: PARENT_WAKE_REQUEST_NOTE }, options);
+  }
+
+  systemWake(wake: SystemWake, options: { abortSignal?: AbortSignal; stopAfterTurn?: QueryOptions["stopAfterTurn"]; acknowledgeWake?: () => void } = {}): AsyncGenerator<AgentEvent> {
+    return this.runQuery(undefined, { ...options, wake });
   }
 
   /** True when a run may start without user input: not running and not a paused/interrupted execution. */
   canWake(): boolean {
-    return !this.running && !isResumableExecution(this.executionState);
+    return !this.running && (!isResumableExecution(this.executionState) || this.sessionStore?.mode === "butler" && !this.isUserPaused());
   }
 
-  private async *runQuery(text: string | undefined, options: { abortSignal?: AbortSignal; blocks?: MessageBlock[]; displayText?: string; stopAfterTurn?: QueryOptions["stopAfterTurn"]; wake?: boolean } = {}): AsyncGenerator<AgentEvent> {
+  private isUserPaused() {
+    return this.executionState?.status === "paused" && this.executionState.reason === "user_pause";
+  }
+
+  private async *runQuery(text: string | undefined, options: { abortSignal?: AbortSignal; blocks?: MessageBlock[]; displayText?: string; stopAfterTurn?: QueryOptions["stopAfterTurn"]; wake?: SystemWake; acknowledgeWake?: () => void } = {}): AsyncGenerator<AgentEvent> {
     if (this.running) throw new Error("query engine is already running");
     this.running = true;
     const removalController = new AbortController();
@@ -402,7 +428,12 @@ export class QueryEngine {
         return;
       }
       const resumable = isResumableExecution(this.executionState) ? this.executionState : undefined;
-      if (options.wake && resumable) throw new Error("A paused or interrupted execution is not woken; it waits for the user");
+      if (options.wake && resumable) {
+        if (this.sessionStore?.mode !== "butler" || this.isUserPaused()) throw new Error("A paused or interrupted execution is not woken; it waits for the user");
+        const when = resumable.observedAt ?? this.sessionStore.snapshot().updatedAt ?? "unknown time";
+        options.wake = { ...options.wake, agenda: options.wake.agenda + '\nPrevious execution observed interrupted at ' + when + ' (' + (resumable.reason ?? 'unknown reason') + '). Work may be partial. Verify the current state before deciding what to do. Do not automatically continue it.' };
+        this.setExecutionState({ status: "completed", reason: "closed_before_wake" });
+      }
       const recovery = options.wake ? undefined : resumable;
       if (text === undefined && !recovery && !options.wake) throw new Error("No interrupted execution to continue");
       queryAccepted = true;
@@ -414,7 +445,7 @@ export class QueryEngine {
       }
       const elapsedMs = recovery?.elapsedMs ?? 0;
       this.setExecutionState(options.abortSignal?.aborted
-        ? { status: "paused", reason: "user_pause", elapsedMs } : { status: "running", elapsedMs });
+        ? { status: "paused", reason: "user_pause", elapsedMs } : { status: "running", elapsedMs, ...(options.acknowledgeWake ? { reason: "preparing_wake" } : {}) });
       const cwdTransitionPaths = this.pendingCwdTransitionPaths;
       const pendingRequestContext = this.pendingRequestContext;
       const pendingRequestContextConsumed = this.pendingRequestContextConsumed;
@@ -430,12 +461,12 @@ export class QueryEngine {
           : createTextMessage("user", text);
         this.history.push(userMessage);
         this.sessionStore?.recordMessage(userMessage);
-        this.scheduleSessionTitleCheck();
+        if (this.sessionStore?.mode !== "butler") this.scheduleSessionTitleCheck();
       }
 
       const initMessage = createSystemInitMessage({
         agentId: this.agentId,
-        tools: (this.simulation?.tools ?? this.options.tools).names(),
+        tools: this.mainTools().names(),
         model: this.currentModel,
         commands: [...(this.options.commands ?? [])],
         agents: [...(this.options.agents ?? [])],
@@ -478,13 +509,14 @@ export class QueryEngine {
           ? {
               ...pendingRequestContext,
               // Only this run's first request: an aborted wake must not label a later user turn.
-              ...(options.wake ? { subagentWake: PARENT_WAKE_REQUEST_NOTE } : {}),
+              ...(options.wake?.source === "subagent" ? { subagentWake: options.wake.agenda } : options.wake ? { systemWake: options.wake } : {}),
               ...(cwdTransitionPaths?.length
                 ? { cwdTransition: { paths: cwdTransitionPaths, current: cwdTransitionPaths.at(-1) } }
                 : {}),
             }
           : undefined,
-        onRequestContextConsumed: pendingRequestContext ? () => {
+        onRequestContextConsumed: pendingRequestContext || options.acknowledgeWake ? () => {
+          if (options.acknowledgeWake) { options.acknowledgeWake(); this.setExecutionState({ status: "running" }); }
           pendingRequestContextConsumed?.();
           if (this.pendingRequestContext === pendingRequestContext) {
             this.pendingRequestContext = undefined;
@@ -511,8 +543,12 @@ export class QueryEngine {
         this.history,
         {
           ...this.options,
-          acquireTurnResources: this.simulation ? undefined : this.options.acquireTurnResources ? () => this.options.acquireTurnResources!(this) : undefined,
-          tools: this.simulation?.tools ?? this.options.tools,
+          acquireTurnResources: this.simulation || !this.options.acquireTurnResources ? undefined : () => {
+            const lease = this.options.acquireTurnResources!(this);
+            try { return { ...lease, tools: this.mainTools(lease.tools) }; }
+            catch (error) { lease.release(); throw error; }
+          },
+          tools: this.mainTools(),
           compactor,
           contextTokenCalibration: this.contextTokenCalibration,
           onTimingState: timing => { this.queryTiming = timing; },
@@ -525,7 +561,7 @@ export class QueryEngine {
           taskNotificationSource: this.options.taskNotificationSource,
           imageStore: this.imageStore,
           toolResultMemory: this.sessionStore?.toolResultMemory,
-          session: this.sessionStore ? { sessionId: this.sessionStore.sessionId, sessionDir: this.sessionStore.sessionDir, rootDir: this.options.session?.rootDir } : undefined,
+          session: this.sessionStore ? { mode: this.sessionStore.mode, sessionId: this.sessionStore.sessionId, sessionDir: this.sessionStore.sessionDir, rootDir: dirname(this.sessionStore.sessionDir) } : undefined,
           recordContentReplacements: (records) => this.sessionStore?.recordContentReplacements(records),
           // query owns synthetic tool-use messages; persist them only via the message event below.
           // The export callback is an observer, not a second history writer.
@@ -565,6 +601,7 @@ export class QueryEngine {
               reason: event.reason,
             });
           }
+          if (event.reason === "completed" && this.sessionStore?.mode === "butler") wakeHost(dirname(this.sessionStore.sessionDir)).scheduler.result(this.sessionStore.sessionId, false);
           // Settle ordinary settings only; pending compact waits for the next model call.
           const hadPending = Object.keys(this.pendingSessionSettings).length > 0;
           await this.flushSessionSettings();
@@ -644,6 +681,7 @@ export class QueryEngine {
       if (key !== this.sessionPromptKey() || update.revision !== current.revision) {
         throw new SessionPromptError("session prompt changed; reload before saving", 409);
       }
+      if (this.sessionStore?.mode && !update.reset && update.mode && update.mode !== "append") throw new SessionPromptError("Butler sessions only allow appended instructions.", 400);
       if (!update.reset && update.mode === "legacy_full_override" && current.mode !== "legacy_full_override") {
         throw new SessionPromptError("full replacement is only supported for existing legacy prompts", 400);
       }
@@ -1032,13 +1070,14 @@ export class QueryEngine {
     this.refreshToolsIfIdle();
     const toolContext: ToolUseContext = {
       agentId: this.agentId,
-      tools: this.simulation?.tools ?? this.options.tools,
+      tools: this.mainTools(),
       appState: new InMemoryAppState(this.agentId, this.options.cwd),
       toolResultMemory: this.sessionStore?.toolResultMemory,
       session: this.sessionStore ? {
+        mode: this.sessionStore.mode,
         sessionId: this.sessionStore.sessionId,
         sessionDir: this.sessionStore.sessionDir,
-        rootDir: this.options.session?.rootDir,
+        rootDir: dirname(this.sessionStore.sessionDir),
       } : undefined,
       secrets: this.options.secrets,
       secretRedactions: this.options.secretRedactions,
@@ -1051,7 +1090,7 @@ export class QueryEngine {
       },
       emit: () => undefined,
     };
-    const initialToolDefinitions = (this.simulation?.tools ?? this.options.tools).definitions(toolContext);
+    const initialToolDefinitions = this.mainTools().definitions(toolContext);
     const activePrompt = this.activeSessionPrompt;
     const baseline = await this.buildWorkspaceContext({
       agentId: this.agentId,
@@ -1101,7 +1140,7 @@ export class QueryEngine {
     return this.imageStore.persistMessage(message);
   }
 
-  private async openSession(options: { sessionId?: string; resume?: boolean }): Promise<void> {
+  private async openSession(options: { sessionId?: string; resume?: boolean; mode?: "butler" }): Promise<void> {
     if (this.options.session?.enabled === false || !this.options.session) return;
     this.cancelPendingTitleWork();
     this.contextTokenCalibration.reset();
@@ -1112,7 +1151,7 @@ export class QueryEngine {
       cwd: this.options.cwd ?? process.cwd(),
       sessionId: options.sessionId,
       rootDir: this.options.session.rootDir,
-      resume: options.resume,
+      resume: options.resume, mode: options.mode,
       toolResultThresholdChars: this.options.session.toolResultThresholdChars,
       lazyDisplay: this.options.session.lazyDisplay,
     });
@@ -1121,7 +1160,7 @@ export class QueryEngine {
     this.imageStore = await SessionImageStore.open(this.sessionStore.sessionDir, this.agentId);
     const execution = this.sessionStore.getExecutionState();
     this.executionState = execution?.status === "running"
-      ? { ...execution, status: "interrupted", reason: "runtime_terminated" } : execution;
+      ? { ...execution, status: "interrupted", reason: "runtime_terminated", ...(this.sessionStore.mode ? { observedAt: new Date().toISOString() } : {}) } : execution;
     this.executionStartedAt = undefined;
     this.pendingSessionSettings = {};
     this.sessionPromptState = this.sessionStore.getSessionPrompt();

@@ -6,14 +6,17 @@ import { randomUUID } from 'node:crypto';
 import { createIsolationAuth, createIsolationAccounts, publicUser, loadIsolationConfig, jsonReply, readBoundedJson, httpError } from './isolation-auth.mjs';
 
 const SESSION_ID = /^(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,220}$/;
-const GET_ROUTES = new Set(['/api/client-info', '/api/state', '/api/history', '/api/runtime-context', '/api/sessions', '/api/sessions/running', '/api/cwd', '/api/cwd/scope', '/api/tools', '/api/session-tools', '/api/session-plugins', '/api/tool-call-detail', '/api/terminal-output', '/events']);
-const POST_ROUTES = new Set(['/api/submit', '/api/submit-now', '/api/interrupt', '/api/run/pause', '/api/run/continue', '/api/queue/cancel', '/api/queue/send-now', '/api/sessions/resume', '/api/sessions/new', '/api/sessions/delete', '/api/sessions/delete-batch', '/api/sessions/flag', '/api/sessions/rename', '/api/cwd/change', '/api/cwd/add', '/api/cwd/remove', '/api/cwd/create', '/api/cwd/delete', '/api/session-model', '/api/session-tools', '/api/session-plugins', '/api/compact', '/api/fast-mode', '/api/context-window']);
+const GET_ROUTES = new Set(['/api/client-info', '/api/state', '/api/history', '/api/runtime-context', '/api/sessions', '/api/sessions/running', '/api/cwd', '/api/cwd/scope', '/api/tools', '/api/session-tools', '/api/session-plugins', '/api/session-wakes', '/api/butler/overview', '/api/butler/events', '/api/tool-call-detail', '/api/terminal-output', '/events']);
+const POST_ROUTES = new Set(['/api/submit', '/api/submit-now', '/api/interrupt', '/api/run/pause', '/api/run/continue', '/api/queue/cancel', '/api/queue/send-now', '/api/sessions/resume', '/api/sessions/new', '/api/butler/cancel', '/api/sessions/delete', '/api/sessions/delete-batch', '/api/sessions/flag', '/api/sessions/rename', '/api/cwd/change', '/api/cwd/add', '/api/cwd/remove', '/api/cwd/create', '/api/cwd/delete', '/api/session-model', '/api/session-tools', '/api/session-plugins', '/api/compact', '/api/fast-mode', '/api/context-window']);
 const inside = (root, target) => { const relative = path.relative(root, target); return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative)); };
 
 export async function assertOwnedSession(root, sessionId) {
   if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId) || sessionId === 'latest') throw httpError(404, '会话不存在');
   try {
-    const folder = path.join(root, sessionId);
+    const { locateSessionRoot } = await import('./core-runtime.mjs');
+    const owner = locateSessionRoot ? locateSessionRoot(root, sessionId) : root;
+    if (!owner) throw new Error();
+    const folder = path.join(owner, sessionId);
     const info = await fs.lstat(folder);
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error();
     const transcript = await fs.lstat(path.join(folder, 'transcript.jsonl')).catch(error => {
@@ -67,7 +70,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
     modelConfigQueue = result.catch(() => {});
     return result;
   };
-  const accounts = createIsolationAccounts(config, { dataRoot, onDelete: username => auth.revokeUser(username) });
+  const accounts = createIsolationAccounts(config, { dataRoot, onDelete: username => { auth.revokeUser(username); void users.get(username)?.then(ctx => ctx.router.closeAlarmDelivery?.()); } });
   const auth = createIsolationAuth(config, accounts);
   const allOwners = () => [...config.users, ...config.retiredUsernames.map(username => ({ username, role: 'user', deleted: true }))];
   async function adminRoute(req, res, url) {
@@ -85,7 +88,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
       const groups = [];
       for (const owner of allOwners()) {
         const engine = new core.QueryEngine({ agentId: 'main', cwd: path.join(workspaceRoot, 'users', owner.username), session: { rootDir: path.join(dataRoot, 'isolated-users', owner.username, 'sessions') } });
-        groups.push({ user: { ...publicUser(owner), deleted: owner.deleted === true }, sessions: await engine.listSessions(Number.POSITIVE_INFINITY) });
+        groups.push({ user: { ...publicUser(owner), deleted: owner.deleted === true }, sessions: await engine.listSessions(Number.POSITIVE_INFINITY, url.searchParams.get('mode') === 'butler' ? 'butler' : 'normal') });
       }
       const paging = core.sessionPageOptions(url.searchParams);
       if (paging) {
@@ -117,7 +120,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
       projectRoot: workRoot, workspaceRoot: workRoot, registryFile: path.join(root, 'workspaces.json'),
       createRuntime: options => core.createWebRuntime({
         frameworkFeedbackDir: path.join(dataRoot, 'framework-feedback'),
-        ...options, sessionId: options.sessionId || randomUUID(), sessionRootDir: sessionsRoot, resume: !!options.sessionId,
+        ...options, sessionId: options.sessionId || randomUUID(), sessionRootDir: sessionsRoot, resume: options.resume ?? !!options.sessionId,
         ...pluginHost.runtimePlugins(options.sessionId),
         globalToolOverrides: globalTools.globalOverrides(),
         resolveGlobalToolOverrides: () => globalTools.globalOverrides(),
@@ -128,7 +131,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
       }),
     });
     const router = new core.WebRuntimeRouter({
-      createRuntime: options => manager.createRuntime({ ...options, resume: !!options?.sessionId }),
+      createRuntime: options => manager.createRuntime({ ...options, resume: options?.resume ?? !!options?.sessionId }),
       createRepl(runtime) {
         const repl = manager.createRepl(runtime);
         const snapshot = repl.snapshot.bind(repl);
@@ -153,6 +156,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
     });
     const getRuntime = router.get.bind(router);
     router.get = scope => withModelConfigLock(() => getRuntime(scope));
+    if (!user.deleted && config.users.some(owner => owner.username === user.username)) router.enableAlarmDelivery?.(sessionsRoot);
     async function checkedWorkspace(target, allowMissing = false) {
       const absolute = path.resolve(target);
       if (!inside(workRoot, absolute)) throw httpError(403, '工作区访问被拒绝');
@@ -208,9 +212,14 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
       res.end();
     } finally { await handle?.close(); }
   }
+  // Start only configured owners with an alarm table; no login, browser, or default runtime is needed.
+  for (const owner of config.users) {
+    const file = path.join(dataRoot, 'isolated-users', owner.username, 'butlers', '.butler-wakes.json');
+    if (await fs.stat(file).then(stat => stat.isFile(), error => { if (error.code === 'ENOENT') return false; throw error; })) await userContext(owner);
+  }
   return {
     enabled: true,
-    close: () => auth.close(),
+    close: () => { auth.close(); for (const context of users.values()) void context.then(u => u.router.closeAlarmDelivery?.(), () => {}); },
     async route(req, res, url) {
       // Static application assets contain no user data. Every dynamic route is handled here.
       if (!/^\/(api(?:\/|$)|events(?:\/|$)|vendor(?:\/|$))/.test(url.pathname)) return false;
@@ -332,6 +341,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
         }
         const ownerUsernames = url.searchParams.getAll('ownerUsername');
         if (ownerUsernames.length > 1 || (ownerUsernames.length && !ownerUsernames[0])) throw httpError(400, '用户参数无效');
+        if (url.pathname.startsWith('/api/butler/') && ownerUsernames.length) throw httpError(403, 'Overview belongs to the current user.');
         let owner = session.user;
         if (ownerUsernames.length) {
           if (!isAdmin) throw httpError(403, '不能访问其他用户');
@@ -416,6 +426,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
           Object.assign(request, { method: req.method, headers: req.headers, socket: req.socket });
         }
         request.url = url.pathname + url.search;
+        if (url.pathname === '/api/butler/events' && !auth.track(session, res)) return true;
         if (url.pathname === '/events') {
           await user.router.get(scope);
           if (!auth.track(session, res)) return true;

@@ -22,6 +22,7 @@ import { agentCommForNotification, agentCommForToolResult, agentCommForToolUse, 
 import { handlePromptConfigRequest } from "./prompt-config-protocol.js";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import fs from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
 import os from "node:os";
@@ -57,12 +58,16 @@ import { createOpenAIImageGenerationTool } from "../tools/builtins/image-generat
 import { createLoadImageTool } from "../tools/builtins/image-loader-tool.js";
 import { createAgentTool, resumeAgentTask, type AgentToolRuntime } from "../agents/agent-tool.js";
 import { globalAgentActivityStore } from "../agents/agent-activity.js";
-import { SessionTranscriptView } from "../session/session-store.js";
+import { SessionTranscriptView, sessionRoots, SessionStore } from "../session/session-store.js";
 import { buildContextMetricsAsync, pendingContextMetrics } from "../core/context-metrics.js";
 import { prewarmTokenWorkers } from "../core/token-count-pool.js";
 import { createSubagentTools, type SubagentResumeHandler } from "../tasks/subagent-tools.js";
 import { TaskStore } from "../tasks/task-store.js";
 import type { TaskNotificationSource } from "../core/query.js";
+import { RouterWakeDelivery } from "./wake-delivery.js";
+import { DutyStore } from "../agents/duty-store.js";
+import { BUTLER_ONLY } from "../tools/builtins/butler-tools.js";
+import { closeWakeHost, wakeHost, BUSY_REASON, type SystemWake, type WakeRecipient } from "../agents/wake-scheduler.js";
 import { ParentWakeController } from "../agents/parent-wake.js";
 import { isModelReasoningArgument, parseReplCommand, helpText, replCommandDefinitions, type ModelReasoningArgument } from "../repl/commands.js";
 import { writeSessionMarkdownExport } from "../session/session-export.js";
@@ -356,6 +361,7 @@ export interface WebSessionRenameResult {
 
 /** Explicit ids, or every listed session last updated before `before` (optionally narrowed by the list search `q`). */
 export interface WebSessionBatchDeleteRequest {
+  mode?: "normal" | "butler";
   sessionIds?: unknown;
   before?: unknown;
   q?: unknown;
@@ -424,6 +430,7 @@ export interface RunWebServerOptions {
 export interface CreateWebRuntimeOptions {
   /** Host-owned local feedback storage; never model-selected. */
   frameworkFeedbackDir?: string;
+  mode?: "butler";
   /** Optional storage root for this runtime's session transcripts. */
   sessionRootDir?: string;
   /** Override the initial session id for this runtime. */
@@ -471,6 +478,7 @@ export interface WebRuntimeScope {
 }
 
 export interface WebRuntimeRouterOptions {
+  idleMs?: number;
   createRuntime?: (options?: CreateWebRuntimeOptions) => Promise<WebRuntime>;
   createRepl?: (runtime: WebRuntime) => WebRepl;
 }
@@ -611,6 +619,7 @@ export async function createWebRuntime(options: CreateWebRuntimeOptions = {}): P
   const toolCatalog: WebRuntimeToolCatalogItem[] = [];
   const catalogedToolNames = new Set<string>();
   const catalogTool = (tool: Tool<any>, item: Omit<WebRuntimeToolCatalogItem, "name" | "presentation">) => {
+    if (BUTLER_ONLY.some(name => name === tool.name || tool.aliases?.includes(name))) throw new Error(`Reserved butler tool name: ${tool.name}`);
     if (catalogedToolNames.has(tool.name)) return;
     catalogedToolNames.add(tool.name);
     toolCatalog.push({ name: tool.name, presentation: toolPresentationForSource(tool.name, item.source), ...item });
@@ -652,7 +661,7 @@ export async function createWebRuntime(options: CreateWebRuntimeOptions = {}): P
   for (const tool of createSubagentTools(taskStore, resumeHandler)) registerTool(tool, { source: "builtin" });
 
   const pluginToolNames = new Set(pluginCatalog.flatMap(plugin => plugin.tools.map(tool => tool.name)));
-  options.reservePluginToolNames?.(tools.list(undefined, { includeDeferred: true }).filter(tool => !pluginToolNames.has(tool.name)).flatMap(tool => [tool.name, ...(tool.aliases ?? [])]).concat(toolCatalog.filter(tool => tool.source !== "plugin").map(tool => tool.name)));
+  options.reservePluginToolNames?.([...BUTLER_ONLY, ...tools.list(undefined, { includeDeferred: true }).filter(tool => !pluginToolNames.has(tool.name)).flatMap(tool => [tool.name, ...(tool.aliases ?? [])]).concat(toolCatalog.filter(tool => tool.source !== "plugin").map(tool => tool.name))]);
   agentRuntime.acquireTurnResources = (sessionId) => acquireWebPluginTurn(runtime, false, runtime.engine, sessionId);
 
   const globalToolOverrides = normalizeToolOverrides(options.globalToolOverrides, toolCatalog);
@@ -710,6 +719,7 @@ export async function createWebRuntime(options: CreateWebRuntimeOptions = {}): P
     cwdTransitionPaths: options.cwdTransitionPaths,
     onCwdTransitionConsumed: options.onCwdTransitionConsumed,
     session: {
+      mode: options.mode,
       enabled: process.env.AGENT_SESSION_TRANSCRIPT !== "0",
       lazyDisplay: true,
       sessionId: options.sessionId ?? process.env.AGENT_SESSION_ID,
@@ -770,7 +780,7 @@ export async function createWebRuntime(options: CreateWebRuntimeOptions = {}): P
 function buildPluginRegistry(runtime: WebRuntime, catalog: readonly WebRuntimePluginDefinition[], overrides: Readonly<Record<string, boolean>>): ToolRegistry {
   const registry = runtime.tools.clone();
   for (const plugin of runtime.pluginSupport?.catalog ?? []) for (const tool of plugin.tools) registry.unregister(tool.name);
-  const names = new Set(registry.names({ includeDisabled: true }));
+  const names = new Set([...BUTLER_ONLY, ...registry.names({ includeDisabled: true })]);
   for (const plugin of catalog) for (const tool of plugin.tools) {
     if (names.has(tool.name)) throw new Error(`duplicate plugin/host tool: ${tool.name}`);
     names.add(tool.name);
@@ -922,6 +932,7 @@ export function createResumeParentContext(
     tools,
     appState: new InMemoryAppState(snapshot.agentId ?? "main", cwd),
     session: session?.sessionDir ? {
+      mode: session.mode,
       sessionId: session.sessionId,
       sessionDir: session.sessionDir,
       rootDir: path.dirname(session.sessionDir),
@@ -972,6 +983,113 @@ function parseResumeFlag(value: string | undefined): boolean {
 }
 
 export class WebRuntimeRouter {
+  private normalRoot?: string;
+  private wakeRoot?: string;
+  async butlerOverview(sessionId: string) {
+    if (!this.normalRoot || !this.wakeRoot) return undefined;
+    const rows = await SessionStore.list({ rootDir: this.normalRoot, mode: "butler" });
+    const session = rows.find(s => s.sessionId === sessionId);
+    if (!session) return undefined;
+    return wakeHost(this.wakeRoot).scheduler.overview(sessionId, new DutyStore(session.sessionDir).list());
+  }
+  async subscribeButlerEvents(res: ServerResponse, sessionId: string) {
+    if (!await this.butlerOverview(sessionId)) return sendJson(res, { error: "Butler session not found." }, 404);
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
+    const changed = () => { if (!res.destroyed && !res.writableEnded && !res.write("event: butler.changed\ndata: {}\n\n")) res.end(); };
+    const off = this.wakeRoot && wakeHost(this.wakeRoot).scheduler.subscribe(changed, sessionId);
+    res.once("close", () => { if (off) off(); }); changed();
+  }
+  cancelButlerAlarm(wakeId: string) { return this.wakeRoot ? wakeHost(this.wakeRoot).scheduler.cancelOwned(wakeId) : undefined; }
+  private wakeDelivery?: RouterWakeDelivery<WebRepl>;
+  /** A binding contains only an id; live engines/task stores are held by exactly one hub. */
+  private readonly wakeCheckpoints = new Map<string, ReturnType<ParentWakeController["checkpoint"]>>();
+  private readonly bindings = new Map<string, string>();
+  private readonly owners = new Map<string, WeakRef<WebRepl>>();
+  private readonly bootstrapKeys = new Map<string, string>();
+  private readonly idleTimers = new Map<string, NodeJS.Timeout>();
+  private readonly idleMs: number;
+  readonly managesSessionHubs = true;
+  private retireLater(key: string, entry: Promise<WebRepl>) {
+    clearTimeout(this.idleTimers.get(key));
+    const timer = setTimeout(async () => {
+      this.idleTimers.delete(key);
+      const repl = await entry.catch(() => undefined);
+      if (!repl || this.repls.get(key) !== entry) return;
+      if (repl.hasViewers?.() || repl.runningSessionIds?.().length || repl.backgroundTaskCount || repl.hasPendingWake?.() || repl.isProcessing?.()) {
+        this.retireLater(key, entry); return;
+      }
+      this.repls.delete(key);
+      const id = this.sessionIdOf(repl);
+      if (id) {
+        this.owners.delete(id); const checkpoint = repl.wakeCheckpoint?.();
+        if (checkpoint?.suppressed || checkpoint?.wakes) this.wakeCheckpoints.set(id, checkpoint);
+      }
+      if (id && this.bootstrapKeys.get(id) === key) { this.bootstrapKeys.delete(id); this.bindings.set(key, id); }
+    }, this.idleMs);
+    timer.unref(); this.idleTimers.set(key, timer);
+  }
+  private sessionIdOf(repl: WebRepl) { return repl.currentSessionId?.() ?? (repl as unknown as { runtime?: WebRuntime }).runtime?.engine.snapshot().session?.sessionId; }
+  private promote(id: string) {
+    const bootstrap = this.bootstrapKeys.get(id);
+    if (bootstrap === undefined) return;
+    const entry = this.repls.get(bootstrap);
+    this.bootstrapKeys.delete(id);
+    if (!entry) return;
+    this.repls.delete(bootstrap); clearTimeout(this.idleTimers.get(bootstrap)); this.idleTimers.delete(bootstrap);
+    this.bindings.set(bootstrap, id); this.repls.set('session:' + id, entry); this.retireLater('session:' + id, entry);
+  }
+  /** Navigate a tab without mutating its old hub, even if its subagents still have live controllers. */
+  async selectSession(scope: WebRuntimeScope, requested?: string) {
+    const tab = scope.tabId ? 'tab:' + scope.tabId : DEFAULT_WEB_RUNTIME_KEY;
+    const current = await this.get(scope), old = this.sessionIdOf(current);
+    if (old) this.promote(old);
+    const next = requested ? await this.get({ sessionId: requested }) : await this.createHub();
+    const id = this.sessionIdOf(next); if (!id) throw new Error("Session storage is required.");
+    this.bindings.set(tab, id);
+    return { ok: true as const, sessionId: id };
+  }
+  private createHub(mode?: "butler") {
+    const sessionId = randomUUID(), key = 'session:' + sessionId;
+    const entry = this.createRuntime({ sessionId, resume: false, mode }).then(runtime => {
+      const owner = this.createRepl(runtime); this.owners.set(sessionId, new WeakRef(owner)); return owner;
+    });
+    this.repls.set(key, entry); this.retireLater(key, entry);
+    void entry.catch(() => this.repls.delete(key)); return entry;
+  }
+  /** Bind a trusted session root, including at startup before a user connects. */
+  enableAlarmDelivery(normalRoot: string) {
+    const root = sessionRoots(normalRoot).butler;
+    if (this.wakeDelivery) return;
+    this.normalRoot = normalRoot; this.wakeRoot = root;
+    const host = wakeHost(root);
+    const delivery = new RouterWakeDelivery<WebRepl>({
+      foreground: id => { const owner = this.owners.get(id)?.deref(); return owner?.hasViewers?.() && owner.currentSessionId() === id ? owner : undefined; },
+      resolve: async id => {
+        if (!/^[a-zA-Z0-9_.-]+$/.test(id) || [".", "..", "latest"].includes(id)) return undefined;
+        const stat = await fs.lstat(path.join(root, id)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+        if (!stat?.isDirectory() || this.deletedSessions.has(id)) return undefined;
+        const owner = await this.get({ sessionId: id });
+        return owner.currentSessionId() === id ? owner : undefined;
+      },
+      release: (id) => { const key = 'session:' + id, entry = this.repls.get(key); if (entry) this.retireLater(key, entry); },
+    }, () => host.scheduler.poke());
+    this.wakeDelivery = delivery;
+    host.delivery.recipient = id => delivery.recipient(id);
+    host.delivery.sweep = active => delivery.sweep(active);
+    host.scheduler.poke();
+  }
+  closeAlarmDelivery() {
+    this.wakeDelivery?.close(); if (this.wakeRoot) closeWakeHost(this.wakeRoot);
+    for (const timer of this.idleTimers.values()) clearTimeout(timer); this.idleTimers.clear();
+  }
+
+  /** Create an independent hub, not a mutation of whichever tab called the API. */
+  async createButler() {
+    const repl = await this.createHub("butler");
+    const root = repl.alarmRoot(), sessionId = repl.currentSessionId();
+    if (!root || !sessionId) throw new Error("Butler creation requires session storage.");
+    this.enableAlarmDelivery(root); return { ok: true, sessionId, mode: "butler" };
+  }
   private readonly repls = new Map<string, Promise<WebRepl>>();
   private readonly deletedSessions = new Set<string>();
   private readonly deletingSessions = new Set<string>();
@@ -993,6 +1111,7 @@ export class WebRuntimeRouter {
       const entries = await Promise.all([...this.repls.entries()].map(async ([key, promise]) => ({ key, promise, repl: await promise.catch(() => undefined) })));
       const owners = [...new Set(entries.filter(entry => entry.repl?.currentSessionId() === sessionId).map(entry => entry.repl!))];
       // Shared hubs should have one owner. Never orphan a legacy second writer.
+      if (owners.some(owner => owner.backgroundTaskCount || owner.hasPendingWake?.())) return actionFailure("SESSION_RUNNING", "Session has active background work.");
       if (owners.length > 1) return actionFailure("SESSION_IN_USE", "会话被多个运行实例占用，请先关闭其它窗口");
       if (options.keepOpen && owners.some(owner => owner.hasViewers())) return actionFailure("SESSION_OPEN", "会话正在打开");
       // A cold current-session request must restore its owner without passing the deletion gate.
@@ -1010,7 +1129,11 @@ export class WebRuntimeRouter {
       if (entries.some(entry => entry.repl?.runningSessionIds().includes(sessionId))) return actionFailure("SESSION_RUNNING", "运行中的会话不可删除");
       const result = await repl.deleteSession(sessionId);
       if (!result.ok) return result;
-      this.deletedSessions.add(sessionId);
+      this.deletedSessions.add(sessionId); this.owners.delete(sessionId);
+      this.bootstrapKeys.delete(sessionId); this.wakeCheckpoints.delete(sessionId);
+      for (const [key, id] of this.bindings) if (id === sessionId) {
+        if (result.replacementSessionId) this.bindings.set(key, result.replacementSessionId); else this.bindings.delete(key);
+      }
       // Retire every cache alias of the deleted writer, then publish only the replacement key.
       if (owners.length) {
         for (const entry of entries) if (entry.repl === repl && this.repls.get(entry.key) === entry.promise) this.repls.delete(entry.key);
@@ -1059,11 +1182,11 @@ export class WebRuntimeRouter {
       if (targets.length > MAX_BATCH_DELETE_IDS) return actionFailure("INVALID_REQUEST", `at most ${MAX_BATCH_DELETE_IDS} sessions per request`);
     } else {
       // The same filter the list pages use: a range deletes exactly what the list shows for it.
-      const { sessions } = await own.listSessions();
+      const { sessions } = await own.listSessions(undefined, request.mode);
       targets = filterSessions(sessions, { before, q: request.q }).map(session => session.sessionId);
     }
     const live = (await Promise.allSettled([...this.repls.values()])).flatMap(entry => entry.status === "fulfilled" ? [entry.value] : []);
-    const running = new Set(live.flatMap(repl => repl.runningSessionIds()));
+    const running = new Set(live.flatMap(repl => [...repl.runningSessionIds(), ...(repl.backgroundTaskCount || repl.hasPendingWake?.() ? [repl.currentSessionId()] : [])]));
     const open = new Set([scope.sessionId, own.currentSessionId(), ...ids(request.protectSessionIds), ...live.filter(repl => repl.hasViewers()).map(repl => repl.currentSessionId())]);
     const summary: WebSessionBatchDeleteSummary = { dryRun: request.dryRun === true, matched: targets.length, deletable: 0, deleted: 0, skippedRunning: 0, skippedOpen: 0, failed: 0 };
     const plan = targets.map(sessionId => ({ sessionId, skip: running.has(sessionId) ? "skipped-running" as const : open.has(sessionId) ? "skipped-open" as const : undefined }));
@@ -1102,19 +1225,30 @@ export class WebRuntimeRouter {
   private readonly coreVersion = process.env.NEO_CORE_VERSION?.trim() || CORE_VERSION;
 
   constructor(options: WebRuntimeRouterOptions = {}) {
+    this.idleMs = options.idleMs ?? (Math.max(60_000, Number(process.env.NEO_RUNTIME_IDLE_MS) || 900_000));
     this.createRuntime = options.createRuntime ?? createWebRuntime;
     this.createRepl = options.createRepl ?? ((runtime) => new WebRepl(runtime));
   }
 
   get(scope: WebRuntimeScope = {}): Promise<WebRepl> {
     this.assertSessionAvailable(scope.sessionId);
-    const key = webRuntimeScopeKey(scope);
+    const selection = scope.sessionId ?? this.bindings.get(webRuntimeScopeKey(scope));
+    if (selection) { this.assertSessionAvailable(selection); this.promote(selection); }
+    const key = selection ? 'session:' + selection : webRuntimeScopeKey(scope);
     let repl = this.repls.get(key);
     if (!repl) {
-      repl = this.createRuntime({ sessionId: scope.sessionId, resume: scope.sessionId ? true : scope.tabId ? false : undefined }).then((runtime) => this.createRepl(runtime));
+      repl = this.createRuntime({ sessionId: selection, resume: selection ? true : scope.tabId ? false : undefined }).then(runtime => {
+        const owner = this.createRepl(runtime), id = this.sessionIdOf(owner);
+        if (id) this.owners.set(id, new WeakRef(owner));
+        const saved = id && this.wakeCheckpoints.get(id);
+        if (id && saved) { owner.restoreWakeCheckpoint(saved); this.wakeCheckpoints.delete(id); }
+        if (!selection && id) this.bootstrapKeys.set(id, key);
+        return owner;
+      });
       this.repls.set(key, repl);
       repl.catch(() => this.repls.delete(key));
     }
+    this.retireLater(key, repl);
     return repl;
   }
 
@@ -1177,15 +1311,16 @@ interface WebClientReloadPayload extends WebClientInfoPayload {
 
 export async function createWebRuntimeRouter(options: WebRuntimeRouterOptions = {}): Promise<WebRuntimeRouter> {
   const router = new WebRuntimeRouter(options);
-  await router.get();
+  const repl = await router.get();
+  const root = repl.alarmRoot(); if (root) router.enableAlarmDelivery(root);
   return router;
 }
 
 function webRuntimeScopeKey(scope: WebRuntimeScope): string {
-  const tabId = scope.tabId?.trim();
-  if (tabId) return `tab:${tabId}`;
   const sessionId = scope.sessionId?.trim();
   if (sessionId) return `session:${sessionId}`;
+  const tabId = scope.tabId?.trim();
+  if (tabId) return `tab:${tabId}`;
   return DEFAULT_WEB_RUNTIME_KEY;
 }
 
@@ -1195,7 +1330,11 @@ export class WebRepl {
   replCommandsEnabled = true;
   currentSessionId(): string | undefined { return this.runtime.engine.snapshot().session?.sessionId; }
   /** A connected view (event stream) shows this runtime's session. */
-  hasViewers(): boolean { return [...this.subscribers].some(subscriber => !subscriber.response?.destroyed); }
+  wakeCheckpoint() { return this.parentWake.checkpoint(); }
+  restoreWakeCheckpoint(state: ReturnType<ParentWakeController["checkpoint"]>) { this.parentWake.restore(state); }
+  isProcessing() { return !!(this.busy || this.foregroundRun || this.compactingSession || this.deletingSession || this.stoppingRun || this.sessionMutations || this.pendingContinuation || this.queuedInput !== undefined); }
+  hasPendingWake(): boolean { return this.parentWake.hasPendingWake(); }
+  hasViewers(): boolean { return [...this.subscribers].some(subscriber => !subscriber.response?.destroyed) || [...this.observers.values()].some(observer => observer.repl.hasViewers()); }
   private deletingSession = false;
   private sessionMutations = 0;
   private pendingContinuation: { engine: QueryEngine; text: string; attachments: WebAttachmentPayload[] } | undefined;
@@ -1342,13 +1481,15 @@ export class WebRepl {
     this.status = initialStatus(runtime);
     this.parentWake = new ParentWakeController({
       sessionKey: () => this.runtime.engine.snapshot().session?.sessionDir || undefined,
-      candidates: (sessionKey) => this.runtime.taskStore.wakeCandidates?.(sessionKey) ?? [],
+      candidates: (sessionKey) => this.butlerSession() ? [] : this.runtime.taskStore.wakeCandidates?.(sessionKey) ?? [],
       isIdle: () => this.canWakeForeground(),
       startWake: () => this.startWakeRun(),
       onLimitReached: (limit) => this.append(systemLine(`Background subagents woke this session ${limit} times without user input; further wakes wait for your next message (AGENT_SUBAGENT_WAKE_LIMIT).`)),
     });
+    this.watchButlerWorkers();
     this.parentWake.markCurrentSeen();
     runtime.taskStore.subscribe(() => {
+      this.syncButlerWorkers();
       this.broadcastSync();
       this.parentWake.poke();
     });
@@ -1547,7 +1688,7 @@ export class WebRepl {
     const engine = {
       snapshot: () => {
         const snapshot = main.engine.snapshot();
-        return { ...snapshot, messages: this.agentTask(taskId)?.messages.length ?? 0, session: snapshot.session && { ...snapshot.session, sessionDir: view.sessionDir } };
+        return { ...snapshot, messages: this.agentTask(taskId)?.messages.length ?? 0, session: snapshot.session && { ...snapshot.session, mode: undefined, sessionDir: view.sessionDir } };
       },
       redactDisplayValue: <T,>(value: T): T => main.engine.redactDisplayValue(value),
       getDisplayPage: (before?: number, limit?: number) => {
@@ -1987,7 +2128,7 @@ export class WebRepl {
     if (this.stoppingRun || this.immediateSend) return { ok: false, error: "正在停止上一轮请求，请稍后发送" };
     const trimmed = text.trim();
     if (!trimmed && attachments.length === 0) return { ok: true };
-    this.parentWake.noteUserInput();
+    this.noteWakeInput();
     const command: ReturnType<typeof parseReplCommand> = this.replCommandsEnabled ? parseReplCommand(text) : { type: "input", text };
     if (this.busy && command.type === "new") {
       await this.detachRunningForeground("new session");
@@ -2005,11 +2146,11 @@ export class WebRepl {
 
   async submitImmediately(text: string, attachments: WebAttachmentPayload[] = []): Promise<{ ok: true; interrupted: boolean } | { ok: false; error: string }> {
     if (this.deletingSession) return actionFailure("SESSION_DELETING", "会话正在删除");
-    this.parentWake.noteUserInput();
     if (this.runControl().canResume) { const result = this.continueRun(text, attachments); return result.ok ? { ok: true, interrupted: false } : result; }
     if (this.isDemo()) { const result = await this.recordDemoInput(text, attachments); return result.ok ? { ok: true, interrupted: false } : result; }
     if (this.immediateSend) return { ok: false, error: "正在发送，请勿重复提交" };
     if (this.stoppingRun) return { ok: false, error: "正在停止上一轮请求，请稍后发送" };
+    this.noteWakeInput();
     if (!this.busy) {
       this.startRun(text, attachments);
       return { ok: true, interrupted: false };
@@ -2034,6 +2175,56 @@ export class WebRepl {
     return pending;
   }
 
+  private readonly butlerDirs = new Set<string>();
+  private watchButlerWorkers() {
+    const s = this.runtime.engine.snapshot().session;
+    if (s?.mode === "butler") { this.butlerDirs.add(s.sessionDir); this.syncButlerWorkers(); }
+  }
+  private syncButlerWorkers() {
+    for (const dir of this.butlerDirs) {
+      const store = this.runtime.taskStore;
+      const keys = store.wakeCandidates(dir), interrupted = store.recoverableInterruptedTasks(dir);
+      const tasks = store.listInSession(dir).filter(t => t.type === "agent");
+      const candidates = new Map<string, string>();
+      for (const t of tasks) {
+        const prefix = t.taskId + ':' + t.runGeneration + ':';
+        for (const key of keys.filter(k => k.startsWith(prefix))) candidates.set(key, 'Review subagent ' + t.agentId + ' (task ' + t.taskId + ', status: ' + t.status + ').');
+        if (interrupted.includes(t)) candidates.set(prefix + 'interrupted', 'Review recoverable interrupted subagent ' + t.agentId + ' (task ' + t.taskId + ', status: killed).');
+      }
+      wakeHost(path.dirname(dir)).scheduler.observeWorkers(path.basename(dir), tasks.some(t => !store.isTerminal(t)), candidates);
+      if (dir !== this.runtime.engine.snapshot().session?.sessionDir && !tasks.some(t => !store.isTerminal(t))) this.butlerDirs.delete(dir);
+    }
+  }
+  private butlerSession() {
+    const session = this.runtime.engine.snapshot().session;
+    if (session?.mode !== "butler") return undefined;
+    return { id: session.sessionId, scheduler: wakeHost(path.dirname(session.sessionDir)).scheduler };
+  }
+
+  alarmRoot() { return this.runtime.engine.snapshot().session ? this.runtime.engine.sessionRoots().normal : undefined; }
+  alarms() { const s = this.butlerSession(); return { wakes: s?.scheduler.list(s.id) ?? [], events: s?.scheduler.events(s.id) ?? [] }; }
+  alarmRecipient(id: string): WakeRecipient {
+    if (this.currentSessionId() !== id) return { status: "pending", reason: "Session is not foreground in this runtime.", retry: true };
+    if (!this.butlerSession()) return { status: "missed", reason: "Owning session is not a butler." };
+    const execution = this.runtime.engine.getExecutionState();
+    if (this.parentWake.isSuppressed() || execution?.status === "paused" && execution.reason === "user_pause") return { status: "missed", reason: "Session was stopped or paused." };
+    if (!this.canWakeForeground()) return { status: "pending", reason: BUSY_REASON, retry: true };
+    return { status: "ready", deliver: async (wake, ack) => {
+      const s = this.butlerSession()!, engine = this.runtime.engine;
+      let accepted = false;
+      if (!this.startWakeRun(wake, () => { ack(); accepted = true; })) throw new Error("Session is no longer idle.");
+      await this.foregroundRun;
+      const state = engine.getExecutionState();
+      if (state?.reason !== "user_pause" && !this.parentWake.isSuppressed()) s.scheduler.result(s.id, !accepted || state?.status !== "completed", accepted ? state?.reason ?? "runtime_error" : "Wake turn ended before its first model request.");
+    } };
+  }
+  private noteWakeInput() {
+    this.parentWake.noteUserInput(); const s = this.butlerSession(); s?.scheduler.userInput(s.id);
+  }
+  private suppressWakes() {
+    this.parentWake.suppress(); const s = this.butlerSession(); s?.scheduler.suppress(s.id);
+  }
+
   private enqueueInput(text: string, attachments: WebAttachmentPayload[]): void {
     this.queuedInput = mergeWebQueuedInput(this.queuedInput, text);
     this.queuedAttachments = [...(this.queuedAttachments ?? []), ...attachments].slice(0, 20);
@@ -2049,9 +2240,10 @@ export class WebRepl {
   }
 
   /** A runtime-originated turn: no user line; the task notifications render as they are delivered. */
-  private startWakeRun(): boolean {
+  private startWakeRun(agenda?: SystemWake, acknowledgeWake?: () => void): boolean {
     if (!this.canWakeForeground()) return false;
-    const run = this.runEngineTurn("", [], "wake").catch((error) => {
+
+    const run = this.runEngineTurn("", [], "wake", agenda, acknowledgeWake).catch((error) => {
       this.append({ kind: "error", text: error instanceof Error ? error.message : String(error) });
       this.setBusy(false);
       this.setStatus({ ...this.status, phase: "ready", detail: undefined });
@@ -2079,8 +2271,8 @@ export class WebRepl {
     }).catch(() => undefined);
   }
 
-  async listSessions(options?: SessionPageOptions) {
-    const [listed, flags] = await Promise.all([this.runtime.engine.listSessions(Number.POSITIVE_INFINITY), this.runtime.engine.sessionFlags()]);
+  async listSessions(options?: SessionPageOptions, mode?: "normal" | "butler") {
+    const [listed, flags] = await Promise.all([this.runtime.engine.listSessions(Number.POSITIVE_INFINITY, (mode ?? options?.mode) === "butler" ? "butler" : "normal"), this.runtime.engine.sessionFlags()]);
     const sessions = listed.map(session => flags[session.sessionId] ? { ...session, flag: flags[session.sessionId] } : session);
     const runningSessionIds = this.runningSessionIds();
     return { ...(options ? paginateSessions(sessions, options) : { sessions }), runningSessionIds };
@@ -2178,6 +2370,7 @@ export class WebRepl {
   }
 
   private async refreshSessionView(publish = true): Promise<void> {
+    this.watchButlerWorkers();
     this.disposeObservers();
     const ready = this.runtime.engine.contextMetrics();
     const counted = await settledWithin(ready, OPEN_METRICS_WAIT_MS);
@@ -2590,9 +2783,12 @@ export class WebRepl {
   }
 
   pauseRun(): WebActionResult {
-    if (this.runControl().canResume) return { ok: true };
+    if (this.runControl().canResume) {
+      if (this.butlerSession()) { this.suppressWakes(); this.runtime.engine.markExecutionPaused(); }
+      return { ok: true };
+    }
     if (!this.runControl().canPause) return actionFailure("INVALID_REQUEST", "当前没有可暂停的会话执行");
-    this.parentWake.suppress();
+    this.suppressWakes();
     this.runtime.engine.markExecutionPaused();
     const queuedText = this.queuedInput;
     const queuedAttachments = this.queuedAttachments;
@@ -2608,7 +2804,7 @@ export class WebRepl {
   continueRun(text = "", attachments: WebAttachmentPayload[] = []): WebActionResult {
     if (this.deletingSession) return actionFailure("SESSION_DELETING", "会话正在删除");
     if (!this.runControl().canResume) return actionFailure("INVALID_REQUEST", "没有可恢复的执行，或续接请求已经提交");
-    this.parentWake.noteUserInput();
+    this.noteWakeInput();
     const useQueue = !text.trim() && attachments.length === 0 && this.queuedInput !== undefined;
     const request = { engine: this.runtime.engine,
       text: text || (useQueue ? this.queuedInput! : ""),
@@ -2636,7 +2832,7 @@ export class WebRepl {
   async interrupt(): Promise<{ ok: true; interrupted: boolean }> {
     if (this.immediateSend) await this.immediateSend;
     // A user Stop also stops subagent wakes of this session until the user sends again.
-    this.parentWake.suppress();
+    this.suppressWakes();
     this.demoSessions.get(this.runtime.engine)?.stop();
     const interrupted = await this.stopForegroundRun("Interrupted from neo web");
     return { ok: true, interrupted };
@@ -3436,9 +3632,9 @@ export class WebRepl {
   }
 
   /** One engine turn: a user prompt, a continuation of a paused/interrupted run, or a subagent wake. */
-  private async runEngineTurn(text: string, attachments: WebAttachmentPayload[], mode: "prompt" | "continue" | "wake"): Promise<void> {
+  private async runEngineTurn(text: string, attachments: WebAttachmentPayload[], mode: "prompt" | "continue" | "wake", agenda?: SystemWake, acknowledgeWake?: () => void): Promise<void> {
     const continuationOnly = mode !== "prompt";
-    const promptPayload = await buildWebPromptPayload(text, attachments, this.runtime.engine.getWorkspacePaths()[0] ?? process.cwd());
+    const promptPayload = agenda ? { text: "", displayText: "", blocks: undefined } : await buildWebPromptPayload(text, attachments, this.runtime.engine.getWorkspacePaths()[0] ?? process.cwd());
     const optimisticMessageId = `web-user-${this.lineId + 1}`;
     if (!continuationOnly) this.append({ kind: "user", text: promptPayload.displayText, messageId: optimisticMessageId });
     const optimisticImageIds = (promptPayload.blocks ?? [])
@@ -3460,7 +3656,7 @@ export class WebRepl {
         displayText: promptPayload.displayText,
         stopAfterTurn: () => this.queuedInput !== undefined,
       };
-      const stream = mode === "wake" ? engine.wakeForTaskNotifications(options)
+      const stream = agenda ? engine.systemWake(agenda, { ...options, acknowledgeWake }) : mode === "wake" ? engine.wakeForTaskNotifications(options)
         : continuationOnly ? engine.continueExecution(options) : engine.sendUserText(promptPayload.text, options);
       let attachedDisplay = false;
       for await (const event of stream) {
@@ -3800,6 +3996,23 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     if (req.method === "GET" && url.pathname === "/vendor/highlight.min.js") return sendFile(res, highlightAssetPath, "text/javascript; charset=utf-8");
     if (req.method === "GET" && url.pathname === "/vendor/highlight-theme.css") return sendFile(res, highlightThemeAssetPath, "text/css; charset=utf-8");
     if (url.pathname === "/api/prompt-config") return handlePromptConfigRequest(req, res);
+    if (req.method === "GET" && url.pathname === "/api/butler/overview") {
+      const id = optionalSearchParam(url, "sessionId");
+      if (!id) return sendJson(res, { error: "sessionId is required." }, 400);
+      const data = await router.butlerOverview(id);
+      return data ? sendJson(res, data) : sendJson(res, { error: "Butler session not found." }, 404);
+    }
+    if (req.method === "GET" && url.pathname === "/api/butler/events") {
+      const id = optionalSearchParam(url, "sessionId");
+      return id ? await router.subscribeButlerEvents(res, id) : sendJson(res, { error: "sessionId is required." }, 400);
+    }
+    if (req.method === "POST" && url.pathname === "/api/butler/cancel") {
+      if (url.searchParams.has("observe")) return sendJson(res, { error: "Observer views are read-only." }, 409);
+      const body = await readJsonBody<{ wakeId?: string }>(req);
+      if (!body || Object.keys(body).some(k => k !== "wakeId") || typeof body.wakeId !== "string") return sendJson(res, { error: "Expected wakeId." }, 400);
+      const receipt = router.cancelButlerAlarm(body.wakeId);
+      return receipt ? sendJson(res, { ok: true, ...receipt }) : sendJson(res, { error: "Active alarm not found." }, 404);
+    }
     if (req.method === "GET" && url.pathname === "/api/client-info") return sendJson(res, router.clientInfo());
     if (req.method === "POST" && url.pathname === "/api/client-reload") {
       const body = await readJsonBody<{ clearCache?: boolean; reason?: string }>(req);
@@ -3821,6 +4034,13 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     if (req.method === "POST" && url.pathname === "/api/sessions/rename") {
       const body = await readJsonBody<{ sessionId?: string; title?: unknown }>(req);
       return sendJson(res, await router.renameSession(scope, String(body.sessionId ?? ""), body.title ?? null));
+    }
+    if (req.method === "POST" && url.pathname === "/api/sessions/new") {
+      if (optionalSearchParam(url, "observe")) return sendJson(res, { error: "Observer views are read-only." }, 409);
+      const body = await readJsonBody<{ mode?: unknown }>(req);
+      if (body?.mode === "butler") return sendJson(res, await router.createButler());
+      if (body?.mode !== undefined) return sendJson(res, { error: "Invalid session mode." }, 400);
+      return sendJson(res, await router.selectSession(scope));
     }
     const repl = await router.get(scope);
     const observeTaskId = optionalSearchParam(url, "observe");
@@ -3991,6 +4211,7 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     }
     if (req.method === "POST" && url.pathname === "/api/submit") {
       const body = await readJsonBody<{ text?: string; attachments?: WebAttachmentPayload[] }>(req);
+      if (repl.replCommandsEnabled && String(body.text ?? "").trim() === "/new") return sendJson(res, await router.selectSession(scope));
       return sendJson(res, await repl.submit(String(body.text ?? ""), sanitizeWebAttachments(body.attachments)));
     }
     if (req.method === "POST" && url.pathname === "/api/submit-now") {
@@ -4005,9 +4226,10 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     if (req.method === "GET" && url.pathname === "/api/sessions") return sendJson(res, await repl.listSessions(sessionPageOptions(url.searchParams)));
     if (req.method === "POST" && url.pathname === "/api/sessions/resume") {
       const body = await readJsonBody<{ sessionId?: string }>(req);
-      return sendJson(res, await repl.resumeSession(String(body.sessionId ?? "")));
+      if (!body.sessionId) return sendJson(res, actionFailure("INVALID_REQUEST", "sessionId is required"), 400);
+      return sendJson(res, await router.selectSession(scope, body.sessionId));
     }
-    if (req.method === "POST" && url.pathname === "/api/sessions/new") return sendJson(res, await repl.newSession());
+    if (req.method === "GET" && url.pathname === "/api/session-wakes") return sendJson(res, repl.alarms());
     if (req.method === "POST" && url.pathname === "/api/sessions/flag") {
       const body = await readJsonBody<{ sessionId?: string; flag?: unknown }>(req);
       return sendJson(res, await repl.setSessionFlag(String(body.sessionId ?? ""), body.flag ?? null));

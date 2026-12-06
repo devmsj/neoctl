@@ -58,4 +58,12 @@ export const GENERAL_PURPOSE_AGENT: AgentDefinition = {
     "If blocked or out of scope, use status='incomplete' and include what was and was not done.",
   ].join("\n"),
 };
-
+
+export const BUTLER_EXECUTOR: AgentDefinition = {
+  ...GENERAL_PURPOSE_AGENT,
+  agentType: "executor",
+  whenToUse: "Execute a scoped assignment for the butler session.",
+  buildSystemPrompt: () => "You execute assignments for the butler session. The runtime may dispatch work on a schedule. "
+    + "Provide evidence the butler session can verify against the acceptance criteria. Never contact the user directly. "
+    + "Use subagent_report for every outcome, including blockers, failures and completion.",
+};

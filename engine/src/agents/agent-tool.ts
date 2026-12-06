@@ -7,7 +7,7 @@ import type { ToolRegistry } from "../tools/registry.js";
 import { finalizeAgentTool, runAgent, type RunAgentDependencies } from "../core/run-agent.js";
 import { createLocalAgentTask, updateProgressFromEvent, updateProgressFromMessage, type AgentToolResult, type LocalAgentTask } from "./local-agent-task.js";
 import {
-  GENERAL_PURPOSE_AGENT,
+  GENERAL_PURPOSE_AGENT, BUTLER_EXECUTOR,
   type AgentDefinition,
 } from "./agent-definition.js";
 import { globalTaskStore, type TaskStore } from "../tasks/task-store.js";
@@ -20,7 +20,7 @@ const SUBAGENT_WALL_TIMEOUT_PREFIX = "Subagent wall-clock timeout";
 
 export const AGENT_TOOL_PROMPT_RULES = [
   "Subagents do not inherit your conversation; the prompt must state goal, relevant files, constraints, allowed edits and expected output.",
-  "Tools: a subagent has your tools; block the ones it must not use with disallowed_tools (e.g. [\"file_edit\",\"file_write\"] for read-only work). Unknown names are rejected. subagent_report is always available; subagent_run/subagent_resume never are.",
+  "Tools: a worker uses the configured worker tool set; block the ones it must not use with disallowed_tools (e.g. [\"file_edit\",\"file_write\"] for read-only work). Unknown names are rejected. subagent_report is always available; subagent_run/subagent_resume never are.",
   "Concurrency: parallel=true runs several sync calls of one turn concurrently; run_in_background (or mode=background) returns a task_id immediately. Otherwise calls run one after another. Runs have no wall-clock limit unless AGENT_SUBAGENT_WALL_TIMEOUT_MS is set.",
   "Subagents cannot reach sibling agents; you relay every cross-agent question, decision and interface change. Give workers disjoint write scopes and settle shared contracts first.",
   "Workers report through subagent_report: draft for progress (does not pause), incomplete for a blocking question (ends the run; decide, then subagent_resume). Send additions with subagent_message; queued or delivered is not proof of implementation.",
@@ -71,7 +71,7 @@ export function createAgentTool(runtime?: AgentToolRuntime): Tool<AgentToolInput
         prompt: { type: "string", description: "Complete task instructions for the child agent." },
         description: { type: "string", description: "Short task label for progress and task lists." },
         model: { type: "string" },
-        disallowed_tools: { type: "array", items: { type: "string" }, description: "Your tools this subagent must not use. Omit to give it all of your tools." },
+        disallowed_tools: { type: "array", items: { type: "string" }, description: "Configured tools this subagent must not use. Omit for its default tool set." },
         run_in_background: { type: "boolean" },
         name: { type: "string", description: "Optional stable name for later subagent_message routing." },
         mode: { type: "string", enum: ["sync", "background"], description: "sync (default) or background." },
@@ -110,7 +110,7 @@ export function createAgentTool(runtime?: AgentToolRuntime): Tool<AgentToolInput
       const toolError = checkToolNames(input, context, runtime);
       if (toolError) return { ok: false, output: { error: toolError } };
 
-      const agent = runtime.agent ?? GENERAL_PURPOSE_AGENT;
+      const agent = context.session?.mode === "butler" ? BUTLER_EXECUTOR : runtime.agent ?? GENERAL_PURPOSE_AGENT;
       const description = input.description ?? input.prompt.slice(0, 80);
       const background = Boolean(input.run_in_background || input.mode === "background" || agent.background);
       const agentId = makeAgentId(input.name ?? agent.agentType);
@@ -533,7 +533,7 @@ export function resumeAgentTask(
   if (task.ownerSessionDir && path.resolve(parentContext.session?.sessionDir ?? "") !== task.ownerSessionDir) return Promise.resolve({ ok: false, error: "Resume the owning main session before resuming this agent." });
 
   // One worker kind: tasks recorded under former kinds (explore, fork) resume as the worker.
-  const agent = runtime.agent ?? GENERAL_PURPOSE_AGENT;
+  const agent = parentContext.session?.mode === "butler" || task.agentType === "executor" ? BUTLER_EXECUTOR : runtime.agent ?? GENERAL_PURPOSE_AGENT;
   const abortController = new AbortController();
 
   if (!taskStore.isTerminal(task)) return Promise.resolve({ ok: false, error: "Only terminal agent tasks can be resumed" });

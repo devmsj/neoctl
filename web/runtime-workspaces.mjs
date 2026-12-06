@@ -329,7 +329,7 @@ function createWorkspaceEngine(source, cwd, sessionId, resume, overrides = {}) {
     reasoning: settings.reasoning,
     ...overrides,
     session: source.options.session
-      ? { ...source.options.session, sessionId, resume }
+      ? { ...source.options.session, sessionId, resume, mode: undefined }
       : undefined,
   });
 }

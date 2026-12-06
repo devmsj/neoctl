@@ -14,6 +14,8 @@ export function installRuntimeRouterIdleCleanup(options = {}) {
   const originalGet = prototype.get;
 
   prototype.get = function getSharedSessionRuntime(scope = {}) {
+    // New cores own hub promotion, tab bindings and wake-aware retirement. Keep this shim for older packages.
+    if (this.managesSessionHubs) return originalGet.call(this, scope);
     const tabId = normalizeScopeValue(scope.tabId);
     const sessionId = normalizeScopeValue(scope.sessionId);
     this.assertSessionAvailable?.(sessionId);

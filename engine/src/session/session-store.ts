@@ -18,9 +18,11 @@ import { jsonClone } from "../core/json-clone.js";
 import { getNeoctlHome } from "../paths.js";
 import { FileToolResultMemory, type ContentReplacementRecord, type ToolResultMemory } from "./tool-result-memory.js";
 
+export type SessionMode = "butler";
 export type SessionTitleKind = "initial" | "refinement";
 
 export type SessionTranscriptEntry =
+  | { type: "session-created"; sessionId: string; agentId: string; mode: SessionMode }
   | { type: "execution"; sessionId: string; agentId: string; execution: ExecutionState }
   | { type: "timing"; sessionId: string; agentId: string; timing: TimingRecord; runGeneration?: number }
   | { type: "message"; sessionId: string; agentId: string; message: Message; runGeneration?: number }
@@ -47,6 +49,9 @@ export type SessionTranscriptEntry =
   | { type: "reset"; sessionId: string; agentId: string; createdAt: string };
 
 export interface SessionStoreOptions {
+  /** Child transcripts live in a physical subagents directory, outside the top-level ID namespace. */
+  child?: boolean;
+  mode?: SessionMode;
   cwd?: string;
   agentId: string;
   sessionId?: string;
@@ -58,6 +63,7 @@ export interface SessionStoreOptions {
 }
 
 export interface SessionListOptions {
+  mode?: "normal" | "butler";
   cwd?: string;
   agentId?: string;
   rootDir?: string;
@@ -76,6 +82,7 @@ export interface SessionRenameOptions extends SessionDeleteOptions {
 }
 
 export interface SessionSummary {
+  mode?: SessionMode;
   sessionId: string;
   sessionDir: string;
   transcriptPath: string;
@@ -96,6 +103,7 @@ export type SessionDisplayEntry =
   | { type: "compact"; createdAt: string; reason?: CompactionReason; report?: CompactionReport };
 
 export interface SessionStoreSnapshot {
+  mode?: SessionMode;
   createdAt?: string;
   updatedAt?: string;
   sessionId: string;
@@ -141,6 +149,7 @@ export interface SessionTitleState {
 }
 
 export class SessionStore {
+  readonly mode?: SessionMode;
   readonly sessionId: string;
   readonly sessionDir: string;
   readonly transcriptPath: string;
@@ -191,6 +200,7 @@ export class SessionStore {
   private durableDirty = false;
 
   private constructor(options: SessionStoreOptions, sessionId: string, loaded: LoadedTranscript) {
+    this.mode = loaded.mode;
     this.agentId = options.agentId;
     this.lazyDisplay = options.lazyDisplay === true;
     this.displayStart = loaded.displayStart;
@@ -234,14 +244,31 @@ export class SessionStore {
       options.resume && (!requestedSessionId || requestedSessionId === "latest")
         ? (await findLatestSessionId(options)) ?? createSessionId()
         : requestedSessionId ?? createSessionId();
-    const sessionDir = path.join(resolveSessionRoot(options), sessionId);
+    const normalRoot = resolveSessionRoot(options), roots = sessionRoots(normalRoot);
+    const existing = options.child ? undefined : locateSessionRoot(normalRoot, sessionId);
+    if (existing && (options.mode || !options.resume && existing === roots.butler)) throw new Error("Session ID already exists.");
+    const rootDir = existing ?? (options.mode === "butler" ? roots.butler : roots.normal);
+    options = { ...options, rootDir };
+    const sessionDir = path.join(rootDir, sessionId);
     checkSessionPaths(sessionDir);
     const transcriptPath = path.join(sessionDir, "transcript.jsonl");
+    if (options.mode && (options.resume || options.mode !== "butler")) throw new Error("Mode is only set when creating a butler session.");
+    if (options.mode) {
+      fs.mkdirSync(path.dirname(sessionDir), { recursive: true });
+      fs.mkdirSync(sessionDir); // Exclusive creation: never convert an existing session.
+    }
+    if (!options.child && !existing && !options.mode) fs.mkdirSync(sessionDir, { recursive: true }); // Reserve before the first await.
     const loaded = options.resume
       ? await loadTranscript(transcriptPath, options.agentId, { repairUnterminatedTail: true, lazyDisplay: options.lazyDisplay })
       : createEmptyLoadedTranscript();
     await fsp.mkdir(sessionDir, { recursive: true });
     checkSessionPaths(sessionDir);
+    if (options.mode) loaded.mode = options.mode;
+    else if (!options.resume && fs.existsSync(transcriptPath)) {
+      // Reopening an existing id without history must not drop its immutable policy.
+      loaded.mode = (await readTranscriptSummary(transcriptPath, await fsp.stat(transcriptPath), options.agentId)).mode;
+    }
+    if (!options.child && (loaded.mode === "butler") !== (rootDir === roots.butler)) throw new Error("Session mode does not match its storage root.");
     const store = new SessionStore(options, sessionId, loaded);
     store.customTitle = await readSessionCustomTitle(path.dirname(sessionDir), sessionId);
     // Read once on open, never stat the transcript on streaming snapshots.
@@ -263,12 +290,15 @@ export class SessionStore {
     } else if (!transcriptStat?.size) {
       store.timingLog = { size: 0, displayStart: store.displayStart, records: [] };
     }
+    if (options.mode) store.appendEntry({ type: "session-created", mode: options.mode, sessionId, agentId: options.agentId });
     return store;
   }
 
   /** Concurrent list requests (several tabs, list + quick switcher) share one directory scan; each gets its own copy. */
   static async list(options: SessionListOptions = {}): Promise<SessionSummary[]> {
-    const key = JSON.stringify([resolveSessionRoot(options), options.agentId ?? null, options.limit ?? null]);
+    const physicalRoot = sessionRoots(resolveSessionRoot(options))[options.mode ?? "normal"];
+    options = { ...options, rootDir: physicalRoot };
+    const key = JSON.stringify([physicalRoot, options.mode ?? "normal", options.agentId ?? null, options.limit ?? null]);
     // Joining is only safe if nothing was written since that scan started: otherwise it could miss the write.
     let pending = inflightLists.get(key);
     if (!pending || pending.generation !== transcriptWrites) {
@@ -305,6 +335,7 @@ export class SessionStore {
         const facts = await readTranscriptSummary(transcriptPath, stat, options.agentId)
           .catch((error: unknown) => { if (isNodeError(error) && error.code === "ENOENT") return undefined; throw error; });
         if (!facts) { forgetTranscriptSummary(transcriptPath); continue; }
+        if ((facts.mode ?? "normal") !== (options.mode ?? "normal")) throw new Error("Session mode does not match its storage root.");
         const customTitle = Object.hasOwn(customTitles, sessionId) ? customTitles[sessionId] : undefined;
         const { title: autoTitle, ...rest } = facts;
         summaries[index] = {
@@ -330,7 +361,9 @@ export class SessionStore {
     if (path.basename(sessionId) !== sessionId || sessionId.includes("/") || sessionId.includes("\\")) {
       throw new Error(`invalid session id: ${options.sessionId}`);
     }
-    const sessionDir = path.join(resolveSessionRoot(options), sessionId);
+    const root = locateSessionRoot(resolveSessionRoot(options), sessionId);
+    if (!root) return false;
+    const sessionDir = path.join(root, sessionId);
     checkSessionPaths(sessionDir);
     const stat = await fsp.stat(sessionDir).catch(() => undefined);
     if (!stat) return false;
@@ -361,7 +394,9 @@ export class SessionStore {
     if (title && sessionCustomTitleTooLong(title)) {
       throw Object.assign(new Error(`title is longer than ${SESSION_CUSTOM_TITLE_MAX_LENGTH} characters`), { code: "TITLE_TOO_LONG" });
     }
-    const root = resolveSessionRoot(options);
+    // A title lives beside its session, in whichever storage root owns it (sessions/ or the sibling butlers/).
+    const root = locateSessionRoot(resolveSessionRoot(options), sessionId);
+    if (!root) throw Object.assign(new Error(`session not found: ${sessionId}`), { code: "SESSION_NOT_FOUND" });
     await checkSessionPathsAsync(path.join(root, sessionId));
     transcriptWrites++;
     await writeSessionCustomTitle(root, sessionId, title);
@@ -618,6 +653,7 @@ export class SessionStore {
 
   recordSessionPrompt(prompt: SessionPromptState): void {
     validateSessionPromptState(prompt);
+    if (this.mode && prompt.content !== null && prompt.mode !== "append") throw new Error("Butler sessions only allow appended instructions.");
     if (!prompt.revision.trim()) throw new Error("session prompt revision is required");
     const stored = { ...prompt };
     this.appendEntry({ type: "session-prompt", sessionId: this.sessionId, agentId: this.agentId, createdAt: new Date().toISOString(), prompt: stored });
@@ -699,6 +735,7 @@ export class SessionStore {
 
   snapshot(): SessionStoreSnapshot {
     return {
+      ...(this.mode ? { mode: this.mode } : {}),
       updatedAt: this.updatedAt,
       createdAt: this.createdAt,
       sessionId: this.sessionId,
@@ -731,7 +768,7 @@ export class SessionStore {
     // Serialized once, synchronously: this is the snapshot (later appends cannot leak in) and the cache payload.
     const payload = JSON.stringify({
       messages: this.resumedMessages, displayEntries: [], replacements: this.contentReplacements,
-      entries: 0, displayStart: this.displayStart, displayCount: this.displayCount, demoMode: this.demoMode,
+      mode: this.mode, entries: 0, displayStart: this.displayStart, displayCount: this.displayCount, demoMode: this.demoMode,
       lastCompactOffset: this.lastCompactOffset, execution: this.execution,
       title: this.title, titleKind: this.titleKind, hasInitialTitle: this.hasInitialTitle, hasTitleRefinement: this.hasTitleRefinement,
       appPrompt: this.appPrompt, sessionPrompt: this.sessionPrompt, fastMode: this.fastMode,
@@ -822,6 +859,7 @@ const inflightLists = new Map<string, { generation: number; promise: Promise<Ses
 let transcriptWrites = 0;
 
 interface LoadedTranscript {
+  mode?: SessionMode;
   sourceStamp?: string;
   displayStart: number;
   displayCount: number;
@@ -894,6 +932,7 @@ async function loadTranscript(transcriptPath: string, agentId?: string, options:
     }
     if (agentId && entry.agentId !== agentId) continue;
     loaded.entries += 1;
+    if (entry.type === "session-created" && entry.mode === "butler") loaded.mode = entry.mode;
     if (entry.type === "reset") {
       loaded.displayStart = line.end; loaded.displayCount = 0; loaded.demoMode = undefined; loaded.lastCompactOffset = -1;
       loaded.execution = undefined;
@@ -1236,6 +1275,21 @@ function createEmptyLoadedTranscript(): LoadedTranscript {
   };
 }
 
+/** Trusted root pair used by storage, journals, scoped titles/flags and per-user routers. */
+export function sessionRoots(normalRoot: string) {
+  const normal = path.resolve(normalRoot);
+  return { normal, butler: path.basename(normal).toLowerCase() === "sessions" ? path.join(path.dirname(normal), "butlers") : normal + "-butlers" };
+}
+/** An ID can have only one physical owner. Never follow directory symlinks while probing. */
+export function locateSessionRoot(normalRoot: string, id: string): string | undefined {
+  if (normalizeRequestedSessionId(id) !== id) throw new Error("Invalid session ID.");
+  const owners = Object.values(sessionRoots(normalRoot)).filter(root => {
+    const dir = path.join(root, id); checkSessionDirectory(root); checkSessionDirectory(dir);
+    return fs.existsSync(dir);
+  });
+  if (owners.length > 1) throw new Error("Conflicting session ID in both storage roots.");
+  return owners[0];
+}
 export function resolveSessionRoot(options: Pick<SessionStoreOptions, "cwd" | "rootDir">): string {
   if (options.rootDir) return path.resolve(options.rootDir);
   return path.join(getNeoctlHome(), "sessions");

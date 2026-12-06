@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { QueryEngine } from "../../src/core/query-engine.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
-import { WebRepl, createTaskNotificationSource, type WebRuntime } from "../../src/web/index.js";
+import { WebRepl, WebRuntimeRouter, createTaskNotificationSource, type WebRuntime } from "../../src/web/index.js";
 import type { ModelGateway, ModelRequest } from "../../src/model/model-gateway.js";
 import { createTextMessage, type Message } from "../../src/types/messages.js";
 import { TaskStore } from "../../src/tasks/task-store.js";
@@ -136,4 +136,31 @@ test("web: the wake cap bounds automatic turns without user input", { timeout: 2
   }
   assert.equal(requests.length, 3, "two wakes, then the cap");
   assert.ok(repl.snapshot().lines.some((line) => line.kind === "system" && /AGENT_SUBAGENT_WAKE_LIMIT/.test(line.text)), "the cap is visible to the user");
+});
+
+
+test("a tab switch preserves the original writer and worker; its wake never enters the new view", async t => {
+  const a = await setup(t), b = await setup(t);
+  // The fixtures are independent users by default; assign a distinct new hub id to B for this router.
+  await b.engine.newSession();
+  const A = a.repl.currentSessionId()!, B = b.repl.currentSessionId()!;
+  const router = new WebRuntimeRouter({ idleMs: 2000, createRuntime: async () => { throw Error("duplicate writer"); } });
+  const hubs = (router as unknown as { repls: Map<string, Promise<WebRepl>> }).repls;
+  hubs.set('session:' + A, Promise.resolve(a.repl)); hubs.set('session:' + B, Promise.resolve(b.repl));
+  t.after(() => router.closeAlarmDelivery());
+  await a.repl.submit("start a worker"); await waitFor(a.idle, "A settles");
+  const worker = a.launch(), controller = worker.abortController;
+  await router.selectSession({ sessionId: A, tabId: "tab" }, B);
+  assert.equal(await router.get({ tabId: "tab" }), b.repl);
+  assert.equal((await router.deleteSession({ tabId: "tab" }, A)).ok, false, "worker protects its owner");
+  const preview = await router.deleteSessions({ tabId: "tab" }, { sessionIds: [A, B], dryRun: true });
+  assert.ok(preview.ok && preview.skippedOpen === 1 && preview.skippedRunning === 1);
+  a.taskStore.complete(worker.taskId, result);
+  await waitFor(() => a.requests.length === 2 && a.idle(), "A wakes with no viewer");
+  assert.ok(hasNotification(a.requests[1], worker.taskId)); assert.equal(controller?.signal.aborted, false);
+  assert.equal(b.requests.length, 0); assert.equal(b.userLines(), 0);
+  const restored = await router.selectSession({ tabId: "tab" }, A);
+  assert.equal(restored.sessionId, A); assert.equal(await router.get({ tabId: "tab" }), a.repl);
+  assert.equal(a.repl.snapshot().lines.filter(line => line.kind === "user").length, 1);
+  assert.ok(a.engine.getDisplayEntries().some(e => e.type === 'message' && textOf(e.message).includes('reply 2')));
 });

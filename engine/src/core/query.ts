@@ -368,6 +368,8 @@ async function* queryLoop(
         toolResults: allToolResults,
         previousResponseId,
       });
+      if (dependencies.session?.mode === "butler" && !toolContext.isSubagent && allToolResults.some(message => message.blocks.some(
+        block => block.type === "tool_result" && block.ok && block.name === "wake_me"))) return "completed";
       if (options.stopOnAgentReport && hasSuccessfulAgentReport(allToolResults, options.agentReportToolName)) return "completed";
       if (options.stopAfterTurn?.(state)) return "turn_yielded";
     } finally {

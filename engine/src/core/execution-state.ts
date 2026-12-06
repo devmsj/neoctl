@@ -2,6 +2,8 @@
 export interface ExecutionState {
   status: "running" | "paused" | "interrupted" | "completed";
   reason?: string;
+  /** Observation time for butler recovery; older journals may not have one. */
+  observedAt?: string;
   /** Uncommitted compaction: history remains at the pre-compaction checkpoint. */
   resumeCompaction?: boolean;
   /** Active execution time across continuations, excluding paused intervals. */

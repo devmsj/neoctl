@@ -6,6 +6,7 @@ import { cleanSessionTitle } from "./session-title.js";
 
 /** List-only facts. Never retain message bodies, image data or restored runtime state. */
 export interface TranscriptSummary {
+  mode?: "butler";
   entryCount: number;
   messages: number;
   contentReplacements: number;
@@ -210,6 +211,9 @@ function applySummaryLine(summary: TranscriptSummary, text: string, lineNumber: 
     if (agentId && entry.agentId !== agentId) return;
     summary.entryCount++;
     switch (entry.type) {
+      case "session-created":
+        if (entry.mode === "butler") summary.mode = entry.mode;
+        break;
       case "reset":
         summary.messages = 0; summary.contentReplacements = 0; delete summary.title;
         break;

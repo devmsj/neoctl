@@ -18,6 +18,7 @@ const [coreModule, webModule] = await Promise.all([
   importCore(webSpecifier),
 ]);
 
+export const locateSessionRoot = coreModule.locateSessionRoot;
 export const QueryEngine = coreModule.QueryEngine;
 export const paginateSessions = coreModule.paginateSessions;
 export const sessionPageOptions = coreModule.sessionPageOptions;
