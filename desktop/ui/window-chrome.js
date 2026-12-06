@@ -46,13 +46,15 @@
       .controls .close:hover { color:#e8a1ae; background:#b6495926; }
       .app { position:absolute; left:14px; bottom:14px; width:30px; height:30px; }
       .app svg { width:17px; height:17px; }
-      .menu { position:absolute; left:12px; bottom:52px; width:208px; padding:5px; border:1px solid var(--chrome-line, #8884); border-radius:7px; background:var(--neo-menu-background, linear-gradient(var(--chrome-surface, #fff),var(--chrome-surface, #fff)),linear-gradient(var(--chrome-bg, #fff),var(--chrome-bg, #fff)),var(--menu-base, #fff)); box-shadow:0 8px 26px #0002; pointer-events:auto; }
-      :host-context([data-theme=dark]) { --menu-base:#111418; }
-      .menu button { justify-content:flex-start; width:100%; min-height:36px; padding:0 10px; text-align:left; }
+      /* Same computed surface, rows and divider as the web session context menu (web/src/components/SessionContextMenu.vue),
+         from the tokens the page passes in; the light-DOM sharp-corner reset does not reach this shadow root, so corners are set here. */
+      .menu { position:absolute; left:12px; bottom:52px; width:208px; padding:5px; border:var(--appearance-border-width, 1px) solid var(--chrome-line, #8884); border-radius:0; background:var(--neo-menu-background, var(--chrome-surface, #fff)); box-shadow:0 6px 20px #0003; color:var(--chrome-text, var(--ink, #333)); font:12px/1.5 var(--chrome-sans, system-ui, sans-serif); pointer-events:auto; }
+      .menu button { display:flex; justify-content:flex-start; gap:9px; width:100%; min-height:32px; padding:7px 10px; border-radius:0; color:var(--chrome-text, var(--ink, #333)); text-align:left; transition:none; }
+      .menu button:focus-visible { background:var(--chrome-hover, #8882); outline:2px solid var(--line, var(--chrome-line, #8884)); outline-offset:3px; }
       .menu [data-theme-cycle] { color:var(--chrome-accent); }
-      .menu hr { border:0; border-top:1px solid var(--chrome-line); margin:5px 8px; opacity:.7; }
+      .menu hr { border:0; border-top:1px solid var(--chrome-line-soft, var(--chrome-line, #8884)); margin:4px 2px; }
       .menu { max-height:calc(100dvh - 64px); overflow-y:auto; }
-      .menu button:last-child { margin-top:4px; color:var(--chrome-danger, #b66d7b); }
+      .menu button:last-child { color:var(--chrome-danger, #b66d7b); }
       .error { position:absolute; left:52px; bottom:14px; max-width:min(420px, calc(100vw - 72px)); padding:7px 10px; border:1px solid var(--chrome-line, #8884); border-radius:5px; background:var(--chrome-surface, var(--surface, #fff)); color:var(--chrome-danger, #b66d7b); pointer-events:auto; line-height:1.6; }
       @media(max-width:820px) { .app { bottom:auto; top:4px; left:8px; width:28px; height:28px; } .drag { left:42px; } .menu { top:38px; bottom:auto; left:8px; } }
       /* A folded or hidden session list leaves no footer to hold the app button: it moves to the title bar. */

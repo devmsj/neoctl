@@ -9,6 +9,9 @@ const path = require('node:path');
     await page.evaluate(()=>{window.calls=[];window.__TAURI_INTERNALS__={invoke:async(command,args)=>{window.calls.push({command,...args});if(args.action==='toggle_pin')window.pinned=!window.pinned;if(['toggle_pin','pin_state'].includes(args.action))return !!window.pinned;return args.action==='toggle_maximize'}}});
     await page.addScriptTag({path:path.join(__dirname,'../../ui/window-chrome.js')});
     await page.getByRole('button',{name:'应用菜单',exact:true}).click();
+    // Same anatomy as the web session context menu (web/tests/menu-style-browser.test.mjs compares it on the real workspace).
+    assert.deepEqual(await page.evaluate(()=>{const m=document.querySelector('neo-window-chrome').shadowRoot.querySelector('.menu'),r=m.querySelector('[data-app=check_updates]'),c=getComputedStyle(m),b=getComputedStyle(r);return {radius:c.borderRadius,padding:c.padding,shadow:c.boxShadow,font:c.fontSize+'/'+c.lineHeight,row:[b.display,b.minHeight,b.padding,b.gap,b.borderRadius].join(' '),icon:r.querySelector('svg').getBoundingClientRect().width}}),
+      {radius:'0px',padding:'5px',shadow:'rgba(0, 0, 0, 0.2) 0px 6px 20px 0px',font:'12px/18px',row:'flex 32px 7px 10px 9px 0px',icon:15});
     await page.getByRole('menuitem',{name:'返回启动页',exact:true}).click();
     await page.getByRole('button',{name:'最大化',exact:true}).click();
     assert.equal(await page.getByRole('button',{name:'还原窗口',exact:true}).count(),1);
