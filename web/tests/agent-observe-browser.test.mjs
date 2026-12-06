@@ -70,7 +70,8 @@ async function fixture(t, { tasks = [agentTask('task-a', 'running', '检查样�
           res.write(`event: sync\ndata: ${JSON.stringify(snapshot(effective))}\n\n`)
           const client = { observe: effective, res }; clients.add(client); res.on('close', () => clients.delete(client)); return
         }
-        if (url.pathname === '/api/state') { json(res, snapshot(views[observe] ? observe : '')); return }
+        // As the runtime: a state request shows a subagent only while its observer exists (a stream of it is open).
+        if (url.pathname === '/api/state') { json(res, snapshot([...clients].some(client => client.observe === observe) ? observe : '')); return }
         if (url.pathname === '/api/auth/status') { json(res, { isolation: false, user: null }); return }
         if (url.pathname === '/api/sessions') { json(res, { sessions: [{ sessionId: 'S', title: 'Observe', updatedAt: new Date().toISOString() }] }); return }
         json(res, {}); return

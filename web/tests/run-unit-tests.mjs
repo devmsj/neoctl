@@ -64,6 +64,7 @@ const files = [
   'runtime-workspaces.test.mjs',
   'workspace-scope.test.mjs',
   'split-layout.test.mjs',
+  'agent-view.test.mjs',
   'side-columns.test.mjs',
   'session-flag-sync.test.mjs',
   'session-batch.test.mjs',
