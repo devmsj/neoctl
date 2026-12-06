@@ -58,7 +58,7 @@ import { createOpenAIImageGenerationTool } from "../tools/builtins/image-generat
 import { createLoadImageTool } from "../tools/builtins/image-loader-tool.js";
 import { createAgentTool, resumeAgentTask, type AgentToolRuntime } from "../agents/agent-tool.js";
 import { globalAgentActivityStore } from "../agents/agent-activity.js";
-import { SessionTranscriptView, sessionRoots } from "../session/session-store.js";
+import { SessionTranscriptView, sessionRoots, SessionStore } from "../session/session-store.js";
 import { buildContextMetricsAsync, pendingContextMetrics } from "../core/context-metrics.js";
 import { prewarmTokenWorkers } from "../core/token-count-pool.js";
 import { createSubagentTools, type SubagentResumeHandler } from "../tasks/subagent-tools.js";
@@ -975,8 +975,28 @@ function parseResumeFlag(value: string | undefined): boolean {
   return ["1", "true", "yes", "latest"].includes(value.toLowerCase());
 }
 
+const CORE_STARTED_AT = new Date(Date.now() - process.uptime() * 1000).toISOString();
+
 export class WebRuntimeRouter {
+  private normalRoot?: string;
   private wakeRoot?: string;
+  async butlerOverview(count: number, sessionId?: string) {
+    const core = { startedAt: CORE_STARTED_AT };
+    if (!this.wakeRoot || !this.normalRoot) return { core, upcoming: [], running: [], recent: [] };
+    const summaries = await SessionStore.list({ rootDir: this.normalRoot, mode: "butler" });
+    const titles = new Map(summaries.map(s => [s.sessionId, s.title || s.sessionId]));
+    if (sessionId && !titles.has(sessionId)) return undefined;
+    const owner = sessionId ? await this.get({ sessionId }) : undefined;
+    return { core, ...wakeHost(this.wakeRoot).scheduler.overview(titles, count, sessionId), ...(owner ? { executors: owner.executorSummary() } : {}) };
+  }
+  async subscribeButlerEvents(res: ServerResponse, sessionId?: string) {
+    if (sessionId && !await this.butlerOverview(1, sessionId)) return sendJson(res, { error: "Butler session not found." }, 404);
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
+    const changed = () => { if (!res.destroyed && !res.writableEnded && !res.write("event: butler.changed\ndata: {}\n\n")) res.end(); };
+    const off = this.wakeRoot && wakeHost(this.wakeRoot).scheduler.subscribe(changed, sessionId);
+    res.once("close", () => { if (off) off(); }); changed();
+  }
+  cancelButlerAlarm(wakeId: string) { return this.wakeRoot ? wakeHost(this.wakeRoot).scheduler.cancelOwned(wakeId) : undefined; }
   private wakeDelivery?: RouterWakeDelivery<WebRepl>;
   /** A binding contains only an id; live engines/task stores are held by exactly one hub. */
   private readonly wakeCheckpoints = new Map<string, ReturnType<ParentWakeController["checkpoint"]>>();
@@ -1037,7 +1057,7 @@ export class WebRuntimeRouter {
   enableAlarmDelivery(normalRoot: string) {
     const root = sessionRoots(normalRoot).butler;
     if (this.wakeDelivery) return;
-    this.wakeRoot = root;
+    this.normalRoot = normalRoot; this.wakeRoot = root;
     const host = wakeHost(root);
     const delivery = new RouterWakeDelivery<WebRepl>({
       foreground: id => { const owner = this.owners.get(id)?.deref(); return owner?.hasViewers?.() && owner.currentSessionId() === id ? owner : undefined; },
@@ -2137,6 +2157,17 @@ export class WebRepl {
     return pending;
   }
 
+  executorSummary() {
+    const store = this.runtime.taskStore, dir = this.runtime.engine.snapshot().session!.sessionDir;
+    const tasks = store.listInSession(dir).filter(t => t.type === "agent");
+    const interrupted = new Set(store.recoverableInterruptedTasks(dir).map(t => t.taskId));
+    const items = tasks.flatMap(t => {
+      const group = !store.isTerminal(t) ? "running" : interrupted.has(t.taskId) ? "interrupted" : !t.notified && (t.status === "completed" || t.status === "failed") ? "unhandled" : undefined;
+      return group ? [{ taskId: t.taskId, agentId: t.agentId, status: t.status, group, description: t.description }] : [];
+    });
+    return { running: items.filter(t => t.group === "running").length, unhandled: items.filter(t => t.group === "unhandled").length, interrupted: interrupted.size, items };
+  }
+  private workerSignature?: string;
   private readonly butlerDirs = new Set<string>();
   private watchButlerWorkers() {
     const s = this.runtime.engine.snapshot().session;
@@ -2152,6 +2183,10 @@ export class WebRepl {
         const prefix = t.taskId + ':' + t.runGeneration + ':';
         for (const key of keys.filter(k => k.startsWith(prefix))) candidates.set(key, 'Review subagent ' + t.agentId + ' (task ' + t.taskId + ', status: ' + t.status + ').');
         if (interrupted.includes(t)) candidates.set(prefix + 'interrupted', 'Review recoverable interrupted subagent ' + t.agentId + ' (task ' + t.taskId + ', status: killed).');
+      }
+      if (dir === this.runtime.engine.snapshot().session?.sessionDir) {
+        const signature = tasks.map(t => [t.taskId, t.runGeneration, t.status, t.notified].join(':')).join('|');
+        if (signature !== this.workerSignature) { this.workerSignature = signature; wakeHost(path.dirname(dir)).scheduler.invalidate(path.basename(dir)); }
       }
       wakeHost(path.dirname(dir)).scheduler.observeWorkers(path.basename(dir), tasks.some(t => !store.isTerminal(t)), candidates);
       if (dir !== this.runtime.engine.snapshot().session?.sessionDir && !tasks.some(t => !store.isTerminal(t))) this.butlerDirs.delete(dir);
@@ -3924,6 +3959,19 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     if (req.method === "GET" && url.pathname === "/vendor/highlight.min.js") return sendFile(res, highlightAssetPath, "text/javascript; charset=utf-8");
     if (req.method === "GET" && url.pathname === "/vendor/highlight-theme.css") return sendFile(res, highlightThemeAssetPath, "text/css; charset=utf-8");
     if (url.pathname === "/api/prompt-config") return handlePromptConfigRequest(req, res);
+    if (req.method === "GET" && url.pathname === "/api/butler/overview") {
+      const count = Number(url.searchParams.get("recent") ?? 20);
+      const data = await router.butlerOverview(Number.isSafeInteger(count) ? Math.max(1, Math.min(100, count)) : 20, optionalSearchParam(url, "sessionId"));
+      return data ? sendJson(res, data) : sendJson(res, { error: "Butler session not found." }, 404);
+    }
+    if (req.method === "GET" && url.pathname === "/api/butler/events") return await router.subscribeButlerEvents(res, optionalSearchParam(url, "sessionId"));
+    if (req.method === "POST" && url.pathname === "/api/butler/cancel") {
+      if (url.searchParams.has("observe")) return sendJson(res, { error: "Observer views are read-only." }, 409);
+      const body = await readJsonBody<{ wakeId?: string }>(req);
+      if (!body || Object.keys(body).some(k => k !== "wakeId") || typeof body.wakeId !== "string") return sendJson(res, { error: "Expected wakeId." }, 400);
+      const receipt = router.cancelButlerAlarm(body.wakeId);
+      return receipt ? sendJson(res, { ok: true, ...receipt }) : sendJson(res, { error: "Active alarm not found." }, 404);
+    }
     if (req.method === "GET" && url.pathname === "/api/client-info") return sendJson(res, router.clientInfo());
     if (req.method === "POST" && url.pathname === "/api/client-reload") {
       const body = await readJsonBody<{ clearCache?: boolean; reason?: string }>(req);

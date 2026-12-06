@@ -8,7 +8,7 @@ export interface WakeRecord {
   id: string; sessionId: string; createdAt: string; dueAt: string; note: string; status: WakeStatus;
   reason?: string; firedAt?: string; taskKey?: string;
 }
-interface WakeEvent { batchId?: string; agenda?: string; wakeId: string; sessionId: string; at: string; status: Exclude<WakeStatus, "scheduled" | "pending">; reason?: string }
+interface WakeEvent { catchup?: boolean; batchId?: string; agenda?: string; wakeId: string; sessionId: string; at: string; status: Exclude<WakeStatus, "scheduled" | "pending"> | "error"; reason?: string }
 interface Counter { suppressed?: boolean; workersRunning?: boolean; failures?: number; retryAt?: number }
 interface Table { version: 1; records: WakeRecord[]; events: WakeEvent[]; counters: Record<string, Counter> }
 /** Two-phase delivery: resolve a ready recipient, then submit the batch with a durable acceptance callback. */
@@ -30,7 +30,19 @@ export function alarmAgenda(records: WakeRecord[], now: number, recovered = fals
 export class WakeScheduler {
   private table: Table;
   private readonly recovering = new Set<string>();
-  private readonly inflight = new Set<string>();
+  private readonly inflight = new Map<string, { source: "alarm" | "restart_catchup" | "subagent"; startedAt: string; wakeId: string }>();
+  private listeners = new Set<(ids: ReadonlySet<string>) => void>();
+  private dirty?: Set<string>;
+  subscribe(listener: () => void, sessionId?: string) {
+    const onChange = (ids: ReadonlySet<string>) => { if (!sessionId || ids.has(sessionId)) listener(); };
+    this.listeners.add(onChange); return () => this.listeners.delete(onChange);
+  }
+  invalidate(id: string) {
+    if (this.dirty) { this.dirty.add(id); return; }
+    this.dirty = new Set([id]); queueMicrotask(() => {
+      const ids = this.dirty!; this.dirty = undefined; for (const listener of this.listeners) listener(ids);
+    });
+  }
   private timer?: NodeJS.Timeout;
   private closed = false;
   private readonly file: string;
@@ -53,18 +65,39 @@ export class WakeScheduler {
     for (const r of this.table.records) if (live(r) && Date.parse(r.dueAt) <= this.now()) this.recovering.add(r.id);
     this.poke();
   }
-  private commit(change: (draft: Table) => void) {
+  private commit(id: string, change: (draft: Table) => void) {
     const draft = structuredClone(this.table);
     change(draft);
     const temp = `${this.file}.${randomUUID()}.tmp`;
     try {
       fs.writeFileSync(temp, JSON.stringify(draft), { flag: "wx", mode: 0o600, flush: true });
       fs.renameSync(temp, this.file);
-      this.table = draft;
+      this.table = draft; this.invalidate(id);
     } finally { fs.rmSync(temp, { force: true }); }
   }
   list(sessionId: string) { return this.table.records.filter(r => r.sessionId === sessionId).map(r => ({ ...r })); }
   events(sessionId: string) { return this.table.events.filter(e => e.sessionId === sessionId).map(e => ({ ...e })); }
+  /** Read-only projection; never opens a session or a model stream. */
+  overview(titles: Map<string, string>, recentCount: number, sessionId?: string) {
+    const rows = new Map(this.table.records.map(r => [r.id, r]));
+    const title = (id: string) => titles.get(id) || id;
+    const upcoming = this.table.records.filter(r => (!sessionId || r.sessionId === sessionId) && !r.taskKey && live(r)).map(r => {
+      const retryAt = this.table.counters['session:' + r.sessionId]?.retryAt;
+      return { wakeId: r.id, sessionId: r.sessionId, title: title(r.sessionId), note: r.note, dueAt: r.dueAt,
+        status: r.status, reason: r.reason, ...(retryAt && retryAt > this.now() && retryAt >= Date.parse(r.dueAt) ? { retry: true, retryAt: iso(retryAt) } : {}) };
+    }).sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+    const running = [...this.inflight].filter(([id]) => !sessionId || id === sessionId).map(([sessionId, run]) => ({ sessionId, title: title(sessionId), ...run }));
+    const recent = this.table.events.filter(e => !sessionId || e.sessionId === sessionId).slice(-recentCount).reverse().map(e => {
+      const r = rows.get(e.wakeId), delayMs = r ? Math.max(0, Date.parse(e.at) - Date.parse(r.dueAt)) : 0;
+      return { at: e.at, sessionId: e.sessionId, title: title(e.sessionId), wakeId: e.wakeId, dueAt: r?.dueAt, delayMs,
+        kind: e.status === "fired" && (e.catchup || delayMs >= 1000) ? "late" : e.status, summary: (e.reason || r?.note || e.status).slice(0, 200) };
+    });
+    return { upcoming, running, recent };
+  }
+  cancelOwned(wakeId: string) {
+    const r = this.table.records.find(r => r.id === wakeId && !r.taskKey && live(r));
+    return r ? this.cancel(r.sessionId, wakeId) : undefined;
+  }
   private taskRecord(sessionId: string, taskKey: string, note: string): WakeRecord {
     const at = iso(this.now());
     return { id: randomUUID(), sessionId, taskKey, note, createdAt: at, dueAt: at, status: "scheduled" };
@@ -75,7 +108,7 @@ export class WakeScheduler {
     const add = [...candidates].filter(([key]) => !records.some(r => r.taskKey === key));
     const stale = records.filter(r => live(r) && !candidates.has(r.taskKey!));
     if (!add.length && (!stale.length || this.inflight.has(id)) && !!this.table.counters['session:' + id]?.workersRunning === running) return;
-    this.commit(t => {
+    this.commit(id, t => {
       this.counter(t, id).workersRunning = running;
       for (const [key, note] of add) t.records.push(this.taskRecord(id, key, note));
       if (!this.inflight.has(id)) for (const r of t.records) if (stale.some(s => s.id === r.id)) this.finish(t, r, "cancelled", iso(this.now()), "Worker update is no longer pending.");
@@ -83,8 +116,10 @@ export class WakeScheduler {
   }
   result(id: string, failed: boolean) {
     if (!failed && !this.table.counters[`session:${id}`]?.failures) return;
-    this.commit(t => {
+    this.commit(id, t => {
       const c = this.counter(t, id);
+      const run = this.inflight.get(id);
+      if (failed && run) t.events.push({ status: "error", sessionId: id, wakeId: run.wakeId, at: iso(this.now()), reason: "Wake turn interrupted by a model or runtime error." });
       c.failures = failed ? (c.failures ?? 0) + 1 : 0;
       c.retryAt = failed ? this.now() + Math.min(delay(process.env.AGENT_BUTLER_BACKOFF_MAX_MS, 600_000), delay(process.env.AGENT_BUTLER_BACKOFF_BASE_MS, 30_000) * 2 ** Math.min(30, c.failures - 1)) : undefined;
     });
@@ -94,9 +129,9 @@ export class WakeScheduler {
     if (!Number.isFinite(due) || due <= now || due > 8.64e15) throw new Error("Schedule a time in the future.");
     if (!note.trim() || note.length > 1000) throw new Error("Provide an English agenda of 1 to 1000 characters.");
     const r: WakeRecord = { id: randomUUID(), sessionId, createdAt: iso(now), dueAt: iso(due), note, status: "scheduled" };
-    this.commit(t => t.records.push(r)); this.poke(); return { ...r };
+    this.commit(sessionId, t => t.records.push(r)); this.poke(); return { ...r };
   }
-  private finish(t: Table, r: WakeRecord, status: WakeEvent["status"], at: string, reason?: string) {
+  private finish(t: Table, r: WakeRecord, status: Exclude<WakeEvent["status"], "error">, at: string, reason?: string) {
     r.status = status; r.reason = reason;
     if (status === "fired") r.firedAt = at;
     t.events.push({ sessionId: r.sessionId, wakeId: r.id, at, status, reason });
@@ -104,14 +139,14 @@ export class WakeScheduler {
   cancel(sessionId: string, wakeId: string) {
     const match = this.table.records.find(r => r.sessionId === sessionId && r.id === wakeId && !r.taskKey && live(r) && (!this.inflight.has(sessionId) || Date.parse(r.dueAt) > this.now()));
     if (!match) throw new Error("No active alarm with that ID in this session.");
-    this.commit(t => this.finish(t, t.records.find(r => r.id === wakeId)!, "cancelled", iso(this.now())));
+    this.commit(sessionId, t => this.finish(t, t.records.find(r => r.id === wakeId)!, "cancelled", iso(this.now())));
     this.poke(); return { wakeId, dueAt: match.dueAt };
   }
   private counter(t: Table, id: string): Counter { return t.counters['session:' + id] ??= {}; }
-  suppress(id: string) { this.commit(t => { this.counter(t, id).suppressed = true; }); this.poke(); }
+  suppress(id: string) { this.commit(id, t => { this.counter(t, id).suppressed = true; }); this.poke(); }
   userInput(id: string) {
     const now = this.now();
-    this.commit(t => {
+    this.commit(id, t => {
       const c = this.counter(t, id);
       if (c.suppressed) for (const r of t.records) if (r.sessionId === id && live(r) && Date.parse(r.dueAt) <= now) this.finish(t, r, "missed", iso(now), "Session was stopped or paused.");
       c.suppressed = false;
@@ -138,7 +173,7 @@ export class WakeScheduler {
         : (c?.retryAt ?? 0) > now ? { status: "pending", reason: "Waiting after an interrupted wake.", retry: true }
         : this.delivery.recipient(id);
       if (!c?.suppressed && recipient.status === "pending") {
-        if (records.some(r => r.status !== "pending" || r.reason !== recipient.reason)) this.commit(t => {
+        if (records.some(r => r.status !== "pending" || r.reason !== recipient.reason)) this.commit(id, t => {
           for (const r of t.records) if (r.sessionId === id && live(r) && Date.parse(r.dueAt) <= now) { r.status = "pending"; r.reason = recipient.reason; }
         });
         // Busy/transition states may end without a new binding. Unopened sessions wait for registration.
@@ -147,26 +182,28 @@ export class WakeScheduler {
       }
       // Resolving a cold hub can supersede recovery placeholders with the real task IDs.
       const ids = new Set(records.map(r => r.id));
-      const finish = (status: WakeEvent["status"], reason?: string, wake?: SystemWake) => {
-        this.commit(t => {
+      const finish = (status: Exclude<WakeEvent["status"], "error">, reason?: string, wake?: SystemWake) => {
+        this.commit(id, t => {
           const batchId = records[0]!.id;
           for (const r of t.records) if (ids.has(r.id) && live(r)) {
             this.finish(t, r, status, iso(this.now()), reason);
-            if (wake) Object.assign(t.events.at(-1)!, { batchId, ...(r.id === batchId ? { agenda: wake.agenda } : {}) });
+            if (wake) Object.assign(t.events.at(-1)!, { batchId, catchup: this.recovering.has(r.id), ...(r.id === batchId ? { agenda: wake.agenda } : {}) });
           }
         });
       };
       if (recipient.status !== "ready") { finish("missed", recipient.reason); continue; }
       // Still live on disk until the engine accepts the agenda at the first provider request boundary.
       // An unacknowledged claim dies with this process; on restart it is eligible again.
-      this.inflight.add(id);
+      const recovered = records.some(r => this.recovering.has(r.id));
+      this.inflight.set(id, { source: recovered ? "restart_catchup" : records.every(r => r.taskKey) ? "subagent" : "alarm", startedAt: iso(now), wakeId: records[0]!.id });
+      this.invalidate(id);
       let acknowledged = false;
-      const wake = alarmAgenda(records, now, records.some(r => this.recovering.has(r.id)));
+      const wake = alarmAgenda(records, now, recovered);
       void recipient.deliver(wake, () => {
         if (acknowledged) return;
         finish("fired", undefined, wake); acknowledged = true;
       }).finally(() => {
-        this.inflight.delete(id);
+        this.inflight.delete(id); this.invalidate(id);
         if (!acknowledged && this.table.counters['session:' + id]?.suppressed) finish("missed", "Session was stopped or paused.");
         else if (!acknowledged && (this.table.counters['session:' + id]?.retryAt ?? 0) <= this.now()) this.result(id, true);
         this.poke();
@@ -176,7 +213,7 @@ export class WakeScheduler {
     const future = this.table.records.filter(r => r.status === "scheduled" && !this.inflight.has(r.sessionId)).map(r => Date.parse(r.dueAt));
     if (future.length || retry) this.arm(Math.min(retry ? 1000 : Infinity, future.reduce((min, time) => Math.min(min, time - now), Infinity)));
   }
-  close() { this.closed = true; this.dispose(); }
+  close() { this.listeners.clear(); this.closed = true; this.dispose(); }
   dispose() { clearTimeout(this.timer); this.timer = undefined; }
 }
 

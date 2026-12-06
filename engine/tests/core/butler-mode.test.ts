@@ -31,7 +31,7 @@ test("immutable mode replaces only global sections; leased and preview registrie
     } }, session: { rootDir: root, sessionId: "s", mode: "butler" } });
   t.after(async () => { wakeHost(sessionRoots(root).butler).scheduler.dispose(); await rm(sessionRoots(root).butler, { force: true, recursive: true }); await rm(root, { force: true, recursive: true }); });
   await engine.initialize(); const prompt = await engine.getSessionPrompt();
-  assert.match(prompt.effectiveContent, /user's butler/); assert.match(prompt.effectiveContent, /Keep this plugin/); assert.match(prompt.effectiveContent, /Runtime Tool Capabilities/);
+  assert.match(prompt.effectiveContent, /main agent of a butler session/); assert.match(prompt.effectiveContent, /Keep this plugin/); assert.match(prompt.effectiveContent, /Runtime Tool Capabilities/);
   await assert.rejects(engine.updateSessionPrompt({ mode: "replace_base", content: "replace", revision: prompt.revision }), /only allow appended/);
   const saved = await engine.updateSessionPrompt({ mode: "append", content: "Extra instruction.", revision: prompt.revision }); assert.match(saved.effectiveContent, /Extra instruction/);
   for await (const _ of engine.sendUserText("Schedule a check.")) { /* drain */ }

@@ -6,8 +6,8 @@ import { randomUUID } from 'node:crypto';
 import { createIsolationAuth, createIsolationAccounts, publicUser, loadIsolationConfig, jsonReply, readBoundedJson, httpError } from './isolation-auth.mjs';
 
 const SESSION_ID = /^(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,220}$/;
-const GET_ROUTES = new Set(['/api/client-info', '/api/state', '/api/history', '/api/runtime-context', '/api/sessions', '/api/sessions/running', '/api/cwd', '/api/cwd/scope', '/api/tools', '/api/session-tools', '/api/session-plugins', '/api/session-wakes', '/api/tool-call-detail', '/api/terminal-output', '/events']);
-const POST_ROUTES = new Set(['/api/submit', '/api/submit-now', '/api/interrupt', '/api/run/pause', '/api/run/continue', '/api/queue/cancel', '/api/queue/send-now', '/api/sessions/resume', '/api/sessions/new', '/api/sessions/delete', '/api/sessions/delete-batch', '/api/sessions/flag', '/api/cwd/change', '/api/cwd/add', '/api/cwd/remove', '/api/cwd/create', '/api/cwd/delete', '/api/session-model', '/api/session-tools', '/api/session-plugins', '/api/compact', '/api/fast-mode', '/api/context-window']);
+const GET_ROUTES = new Set(['/api/client-info', '/api/state', '/api/history', '/api/runtime-context', '/api/sessions', '/api/sessions/running', '/api/cwd', '/api/cwd/scope', '/api/tools', '/api/session-tools', '/api/session-plugins', '/api/session-wakes', '/api/butler/overview', '/api/butler/events', '/api/tool-call-detail', '/api/terminal-output', '/events']);
+const POST_ROUTES = new Set(['/api/submit', '/api/submit-now', '/api/interrupt', '/api/run/pause', '/api/run/continue', '/api/queue/cancel', '/api/queue/send-now', '/api/sessions/resume', '/api/sessions/new', '/api/butler/cancel', '/api/sessions/delete', '/api/sessions/delete-batch', '/api/sessions/flag', '/api/cwd/change', '/api/cwd/add', '/api/cwd/remove', '/api/cwd/create', '/api/cwd/delete', '/api/session-model', '/api/session-tools', '/api/session-plugins', '/api/compact', '/api/fast-mode', '/api/context-window']);
 const inside = (root, target) => { const relative = path.relative(root, target); return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative)); };
 
 export async function assertOwnedSession(root, sessionId) {
@@ -337,6 +337,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
         }
         const ownerUsernames = url.searchParams.getAll('ownerUsername');
         if (ownerUsernames.length > 1 || (ownerUsernames.length && !ownerUsernames[0])) throw httpError(400, '用户参数无效');
+        if (url.pathname.startsWith('/api/butler/') && ownerUsernames.length) throw httpError(403, 'Overview belongs to the current user.');
         let owner = session.user;
         if (ownerUsernames.length) {
           if (!isAdmin) throw httpError(403, '不能访问其他用户');
@@ -419,6 +420,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
           Object.assign(request, { method: req.method, headers: req.headers, socket: req.socket });
         }
         request.url = url.pathname + url.search;
+        if (url.pathname === '/api/butler/events' && !auth.track(session, res)) return true;
         if (url.pathname === '/events') {
           await user.router.get(scope);
           if (!auth.track(session, res)) return true;
