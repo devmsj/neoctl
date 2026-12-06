@@ -1,6 +1,6 @@
 /** Durable outcome of the most recent user query (not inferred from answer text). */
 export interface ExecutionState {
-  status: "running" | "paused" | "interrupted" | "completed";
+  status: "running" | "paused" | "interrupted" | "stopped" | "completed";
   reason?: string;
   /** Observation time for butler recovery; older journals may not have one. */
   observedAt?: string;
@@ -13,7 +13,7 @@ export interface ExecutionState {
 export function isExecutionState(value: unknown): value is ExecutionState {
   if (!value || typeof value !== "object") return false;
   const state = value as ExecutionState;
-  return ["running", "paused", "interrupted", "completed"].includes(state.status)
+  return ["running", "paused", "interrupted", "stopped", "completed"].includes(state.status)
     && (state.resumeCompaction === undefined || typeof state.resumeCompaction === "boolean")
     && (state.reason === undefined || typeof state.reason === "string")
     && (state.elapsedMs === undefined || (Number.isSafeInteger(state.elapsedMs) && state.elapsedMs >= 0));

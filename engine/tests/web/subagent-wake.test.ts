@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { QueryEngine } from "../../src/core/query-engine.js";
@@ -45,10 +45,10 @@ async function setup(t: import("node:test").TestContext, options: { tools?: Tool
   (repl as unknown as { publishRuntimeContext(): void }).publishRuntimeContext = () => undefined;
   t.after(async () => { await rm(root, { recursive: true, force: true }); });
   let n = 0;
-  const launch = () => {
+  const launch = (owner = sessionDir) => {
     const id = `task-${++n}`;
     const task = createLocalAgentTask({ taskId: id, agentId: `worker-${n}`, agentType: "worker", description: `job ${n}`, prompt: "p", abortController: new AbortController() });
-    taskStore.attachTask(task, sessionDir);
+    taskStore.attachTask(task, owner);
     taskStore.markRunning(id);
     return task;
   };
@@ -119,6 +119,37 @@ test("web: after a user Stop, subagents do not wake the session until the user s
   taskStore.complete(next.taskId, result);
   await waitFor(() => requests.length === 3 && idle(), "wakes resume after user input");
   assert.ok(hasNotification(requests[2], next.taskId));
+});
+
+test("web: stop all interrupts foreground and kills only live workers of this session", async t => {
+  const { repl, engine, requests, taskStore, launch, idle } = await setup(t, {
+    onRequest: (request, index) => index === 1 ? (async function* () {
+      await new Promise<void>(resolve => request.cancellation!.addEventListener("abort", () => resolve(), { once: true }));
+    })() : undefined,
+  });
+  await repl.submit("start");
+  await waitFor(() => requests.length === 1, "foreground starts");
+  await repl.submit("queued");
+  const a = launch(), b = launch(), done = launch();
+  const otherDir = path.resolve(engine.snapshot().session!.sessionDir, "../other-session");
+  await mkdir(otherDir);
+  const other = launch(otherDir);
+  taskStore.complete(done.taskId, result);
+  assert.deepEqual(await repl.stopAll(), { ok: true, interrupted: true, stoppedAgents: 2 });
+  assert.ok(requests[0].cancellation?.aborted);
+  assert.equal(repl.snapshot().runControl.canResume, false);
+  assert.equal(repl.continueRun().ok, false);
+  assert.equal(repl.snapshot().queuedInput, undefined);
+  assert.ok(idle());
+  for (const task of [a, b]) {
+    assert.equal(task.status, "killed");
+    assert.equal(task.error, "Stopped by user (stop all)");
+  }
+  assert.equal(other.status, "running");
+  assert.equal(done.status, "completed");
+  taskStore.complete(launch().taskId, result);
+  await sleep(600);
+  assert.equal(requests.length, 1, "worker completions did not wake the stopped foreground");
 });
 
 test("web: the wake cap bounds automatic turns without user input", { timeout: 20000 }, async (t) => {

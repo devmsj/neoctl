@@ -140,6 +140,12 @@ export class QueryEngine {
     return { ...this.executionState, elapsedMs: Math.floor(elapsedMs) };
   }
 
+  markExecutionStopped(): void {
+    if (this.executionState && this.executionState.status !== "stopped") {
+      this.setExecutionState({ status: "stopped", reason: "user_stop" });
+    }
+  }
+
   markExecutionPaused(): void {
     this.setExecutionState({ status: "paused", reason: "user_pause" });
   }

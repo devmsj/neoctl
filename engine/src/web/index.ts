@@ -2166,7 +2166,7 @@ export class WebRepl {
     const queuedAttachments = this.queuedAttachments ?? [];
     if (queuedText === undefined) return Promise.resolve({ ok: true, interrupted: false });
     const pending = (async (): Promise<{ ok: true; interrupted: boolean }> => {
-      const interrupted = await this.stopForegroundRun("Interrupted to send queued web input", true);
+      const interrupted = await this.stopForegroundRun("Interrupted to send queued web input", { keepBusy: true });
       this.startRun(queuedText, queuedAttachments);
       return { ok: true, interrupted };
     })();
@@ -2830,12 +2830,29 @@ export class WebRepl {
   }
 
   async interrupt(): Promise<{ ok: true; interrupted: boolean }> {
+    const { interrupted } = await this.interruptRun(false);
+    return { ok: true, interrupted };
+  }
+
+  stopAll() { return this.interruptRun(true); }
+
+  private async interruptRun(stopAgents: boolean) {
+    const sessionDir = this.runtime.engine.snapshot().session?.sessionDir;
     if (this.immediateSend) await this.immediateSend;
-    // A user Stop also stops subagent wakes of this session until the user sends again.
+    // Suppress wakes before cancelling workers: their completions notify the parent.
     this.suppressWakes();
     this.demoSessions.get(this.runtime.engine)?.stop();
-    const interrupted = await this.stopForegroundRun("Interrupted from neo web");
-    return { ok: true, interrupted };
+    const foreground = this.stopForegroundRun("Interrupted from neo web", { discardExecution: true });
+    let stoppedAgents = 0;
+    if (stopAgents) {
+      const store = this.runtime.taskStore;
+      for (const task of store.listInSession(sessionDir)) {
+        if (task.type !== "agent" || store.isTerminal(task)) continue;
+        store.kill(task.taskId, "Stopped by user (stop all)");
+        stoppedAgents++;
+      }
+    }
+    return { ok: true as const, interrupted: await foreground, stoppedAgents };
   }
 
   cancelQueue(): { ok: true; cancelled: boolean } {
@@ -2935,7 +2952,7 @@ export class WebRepl {
     this.finalizedThinkingLineId = undefined;
   }
 
-  private stopForegroundRun(reason: string, keepBusy = false): Promise<boolean> {
+  private stopForegroundRun(reason: string, { keepBusy = false, discardExecution = false } = {}): Promise<boolean> {
     if (this.stoppingRun) return this.stoppingRun;
     const controller = this.activeAbortController;
     const run = this.foregroundRun;
@@ -2955,6 +2972,8 @@ export class WebRepl {
     const pending = (async () => {
       // Abort is cooperative: the engine still owns its run until the iterator settles.
       await run;
+      // A provider abort is normally recoverable. An explicit user Stop discards that execution.
+      if (discardExecution && runWasActive) this.runtime.engine.markExecutionStopped();
       if (this.foregroundRun === run) this.foregroundRun = undefined;
       if (this.activeAbortController === controller) this.activeAbortController = undefined;
       this.runtime.usage.reset();
@@ -4220,6 +4239,7 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     }
     if (req.method === "POST" && url.pathname === "/api/run/pause") return sendJson(res, repl.pauseRun());
     if (req.method === "POST" && url.pathname === "/api/run/continue") return sendJson(res, repl.continueRun());
+    if (req.method === "POST" && url.pathname === "/api/run/stop-all") return sendJson(res, await repl.stopAll());
     if (req.method === "POST" && url.pathname === "/api/interrupt") return sendJson(res, await repl.interrupt());
     if (req.method === "POST" && url.pathname === "/api/queue/cancel") return sendJson(res, repl.cancelQueue());
     if (req.method === "POST" && url.pathname === "/api/queue/send-now") return sendJson(res, await repl.sendQueuedNow());
