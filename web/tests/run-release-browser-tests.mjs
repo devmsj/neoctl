@@ -6,6 +6,7 @@ const files = [
   'control-visibility-browser.test.mjs',
   'icon-tooltip-browser.test.mjs',
   'text-context-menu-browser.test.mjs',
+  'menu-style-browser.test.mjs',
   'system-notice-browser.test.mjs',
   'loading-ring-browser.test.mjs',
   'appearance-browser.test.mjs',
