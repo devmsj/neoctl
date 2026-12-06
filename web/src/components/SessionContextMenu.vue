@@ -11,8 +11,10 @@ const props = defineProps({
   splitReason: { type: String, default: null },
   /** 'flag' shows only the swatches (the row's flag button). */
   variant: { type: String, default: 'menu' },
+  /** Offers renaming in place (off for read-only administrator viewing). */
+  renamable: Boolean,
 })
-const emit = defineEmits(['close', 'delete', 'split', 'flag'])
+const emit = defineEmits(['close', 'delete', 'split', 'flag', 'rename'])
 const menu = ref(null), left = ref(0), top = ref(0)
 let origin
 async function position() {
@@ -60,6 +62,10 @@ function split() {
   const session = props.target.session
   close(true); emit('split', session)
 }
+function rename() {
+  const session = props.target.session, anchor = origin
+  close(true); emit('rename', session, anchor)
+}
 function flag(id) {
   const session = props.target.session
   close(true); emit('flag', session, session.flag === id ? null : id)
@@ -88,6 +94,7 @@ onBeforeUnmount(() => {
       </div>
       <template v-if="variant !== 'flag'">
         <hr v-if="flaggable" class="session-menu-divider" />
+        <button v-if="renamable" type="button" role="menuitem" class="session-menu-item" data-tooltip="重命名会话" @click="rename"><ChromeIcon name="edit" /><span>重命名</span></button>
         <button v-if="splitReason !== null" type="button" role="menuitem" class="session-menu-item" :aria-disabled="Boolean(splitReason)" :data-tooltip="splitReason || undefined" @click="split"><ChromeIcon name="split" /><span>分屏打开</span></button>
         <button type="button" role="menuitem" class="session-menu-item is-danger" :aria-disabled="Boolean(disabledReason)" :data-tooltip="disabledReason || '删除会话'" @click="remove"><ChromeIcon name="trash"/><span>删除</span></button>
       </template>

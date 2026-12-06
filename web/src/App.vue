@@ -16,6 +16,7 @@ import ControlVisibility from './components/ControlVisibility.vue'
 import { useControlVisibility } from './control-visibility.mjs'
 import SidebarActions from './components/SidebarActions.vue'
 import SessionContextMenu from './components/SessionContextMenu.vue'
+import SessionTitleEditor from './components/SessionTitleEditor.vue'
 import TextContextMenu from './components/TextContextMenu.vue'
 import SettingsSaveButton from './components/SettingsSaveButton.vue'
 import RightPanel from './components/RightPanel.vue'
@@ -35,7 +36,9 @@ import { ADMIN_OWNER_STORAGE_KEY, actionErrorMessage, formatSessionTime, request
 import { provide } from 'vue'
 import { useSideColumns } from './use-side-columns.mjs'
 import { applyTheme, resolveInitialTheme } from './theme.mjs'
-import { cleanSessionTitle } from './session-title.mjs'
+import { sessionTitleOf } from './session-title.mjs'
+import { createRenameChannel, createSessionTitleSync, editableTitleOf, renameIntent, renamePlaceholder, titleFieldsWith } from './session-rename.mjs'
+import { sessionKey } from './session-recency.mjs'
 import { isSessionFlag } from './session-flags.mjs'
 import { loadFlagFilter, normalizeFlagFilter, saveFlagFilter } from './session-flag-filter.mjs'
 import { createSessionFlagSync } from './session-flag-sync.mjs'
@@ -153,11 +156,12 @@ async function loadQuickPage({ page, pageSize, q, flag, signal }) {
   url.searchParams.set('page', String(page)); url.searchParams.set('pageSize', String(pageSize))
   if (q) url.searchParams.set('q', q)
   if (flag && !adminViewing.value) url.searchParams.set('flag', flag)
+  const requestedAt = Date.now()
   const response = await appFetch(url.pathname + url.search, { signal })
   const body = await response.json()
   if (!response.ok || body.error) throw requestError(body, response.status)
   if (!adminViewing.value) for (const item of body.sessions || []) flagSync.receive(item.sessionId, isSessionFlag(item.flag) ? item.flag : null)
-  return body
+  return receiveSessionTitles(body, requestedAt)
 }
 function openQuickSession(session) {
   if (workspace.value?.consumeClick()) return
@@ -250,6 +254,80 @@ function openFlagMenu(event, session) {
   sessionContextTarget.value = { session: { ...session, flag: currentFlag(session) }, origin: event.target.closest('button') || event.currentTarget, x: bounds.left - 6, y: bounds.bottom + 4, variant: 'flag' }
 }
 
+// Renaming: in place, from the context menu (list rows, session manager cards) or the manager card itself. A rename
+// shows at once on this page (session-rename.mjs); the server syncs every view showing the session, other windows
+// of this browser refresh their lists.
+const sessionTitles = reactive({})
+const titleSync = createSessionTitleSync({
+  titles: sessionTitles,
+  write: (sessionId, title) => postJson('/api/sessions/rename', { sessionId, title }),
+  onError: error => notifyActionError(error, '重命名失败'),
+})
+function receiveSessionTitles(body, requestedAt) {
+  if (!Array.isArray(body?.sessions)) return body
+  for (const item of body.sessions) titleSync.receive(item.sessionId, requestedAt)
+  return { ...body, sessions: body.sessions.map(item => titleSync.apply(item)) }
+}
+const renameChannel = createRenameChannel(() => {
+  void quickList.value?.refresh()
+  if (state.activePanel === 'sessions' && !renaming.value) void loadSessionPage(sessionPage.value)
+})
+/** { key, sessionId, session, value, placeholder, anchor (list rows) | null (manager card), busy } */
+const renaming = ref(null)
+const isRenaming = session => renaming.value?.key === sessionKey(session) && !renaming.value.anchor
+function startRename(session, origin) {
+  if (!session?.sessionId || adminViewing.value) return
+  // The open session's state is newer than any list row.
+  const fresh = titleSync.apply(isCurrentSession(session.sessionId) ? { ...session, ...pickTitles(sessionState.session) } : session)
+  const key = sessionKey(session)
+  const card = origin?.closest?.('.session-card')
+  let anchor = null
+  if (!card) {
+    const row = origin?.closest?.('.quick-session') || document.querySelector(`.quick-session[data-key="${CSS.escape(key)}"]`)
+    anchor = row?.querySelector('.quick-title') || null
+    if (!anchor) return
+  }
+  renaming.value = { key, sessionId: session.sessionId, session: fresh, value: editableTitleOf(fresh), placeholder: renamePlaceholder(fresh), anchor, busy: false }
+}
+function pickTitles(session) {
+  return session ? { title: session.title, customTitle: session.customTitle, autoTitle: session.autoTitle } : {}
+}
+async function commitRename(value) {
+  const current = renaming.value
+  if (!current) return
+  const intent = renameIntent(current.session, value)
+  if (intent.action === 'none') { renaming.value = null; return }
+  current.busy = true
+  // Panels showing the session (and so the window title) take the name now; the server's sync confirms it.
+  const restore = patchOpenSessions(current.sessionId, intent.title)
+  try {
+    const stored = await titleSync.rename(current.sessionId, intent.title)
+    patchOpenSessions(current.sessionId, stored)
+    renameChannel.post(current.sessionId, stored)
+    // Keep the new text in place until the list row underneath shows it (a short wait at most).
+    if (current.anchor) await Promise.race([quickList.value?.refresh(), new Promise(resolve => setTimeout(resolve, 1500))])
+    else void quickList.value?.refresh()
+  } catch { restore() /* titleSync restored the list titles and reported the error. */ }
+  finally { if (renaming.value === current) renaming.value = null }
+}
+function cancelRename() { renaming.value = null }
+/**
+ * Sets a session's title in place wherever this page holds it: every open view (panels, and so the window title)
+ * and the session manager page. Returns how to undo it. Servers' syncs and later list pages confirm it.
+ */
+function patchOpenSessions(sessionId, customTitle) {
+  const undo = []
+  const targets = [...allViews().map(view => view?.state?.session), ...state.sessions]
+  for (const session of targets) {
+    if (session?.sessionId !== sessionId) continue
+    const before = { title: session.title, customTitle: session.customTitle, autoTitle: session.autoTitle }
+    const next = titleFieldsWith(session, customTitle)
+    Object.assign(session, next)
+    undo.push(() => { if (session.customTitle === next.customTitle) Object.assign(session, before) })
+  }
+  return () => undo.forEach(run => run())
+}
+
 // Opening beside the focused panel, from a row's split button or the context menu.
 const panelNumbers = computed(() => workspace.value?.panelNumbers || {})
 function openSessionBeside(session) {
@@ -264,7 +342,7 @@ function splitReason(session) {
 }
 function pressSessionRow(event, session) {
   if (adminViewing.value || state.activePanel !== 'chat') return
-  workspace.value?.beginPress(event, { sessionId: session.sessionId, title: cleanSessionTitle(session.title), flag: currentFlag(session), session })
+  workspace.value?.beginPress(event, { sessionId: session.sessionId, title: sessionTitleOf(titleSync.apply(session)), flag: currentFlag(session), session })
 }
 
 const sessionTotal = ref(0)
@@ -313,8 +391,9 @@ let confirmDialogResolver
 let clientReloading = false
 let coreEasterEggTimer
 removeClientReloadQuery()
-const displaySessionTitle = (session) => cleanSessionTitle(session?.title) || '未命名会话'
-const realSessionTitle = computed(() => cleanSessionTitle(sessionState.session?.title))
+const shownSessionTitle = (session) => sessionTitleOf(titleSync.apply(session))
+const displaySessionTitle = (session) => shownSessionTitle(session) || '未命名会话'
+const realSessionTitle = computed(() => sessionTitleOf(titleSync.apply(sessionState.session)))
 const currentTitle = computed(() => realSessionTitle.value || '未命名会话')
 const sessionTitleViewport = ref(null)
 const sessionTitleText = ref(null)
@@ -459,6 +538,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  renameChannel.close()
   window.removeEventListener('neo:cycle-theme', cycleTheme)
   window.removeEventListener('neo:display-controls', toggleControls)
   delete document.documentElement.dataset.controlsLeft
@@ -677,11 +757,12 @@ async function loadSessionPage(page = 1) {
     // Choosing by time lists exactly the sessions a range deletion would match.
     const before = sessionBatchListBefore()
     if (before !== undefined) url.searchParams.set('before', new Date(before).toISOString())
+    const requestedAt = Date.now()
     const res = await appFetch(url.pathname + url.search, { signal: controller.signal })
     const body = await res.json().catch(() => ({}))
     if (version !== sessionListRequest) return
     if (!res.ok || body?.error || body?.ok === false) throw requestError(body, res.status)
-    state.sessions = body.sessions || []
+    state.sessions = receiveSessionTitles(body, requestedAt).sessions || []
     sessionTotal.value = body.total ?? state.sessions.length
     sessionTotalCount.value = body.totalCount ?? sessionTotal.value
     sessionPage.value = body.page ?? page
@@ -815,7 +896,10 @@ function openSessionContext(event, session) {
     y: keyboard ? bounds?.bottom || 8 : event.clientY,
   }
 }
-watch(() => state.activePanel, () => { sessionContextTarget.value = null })
+watch(() => state.activePanel, () => {
+  sessionContextTarget.value = null
+  if (renaming.value && !renaming.value.busy && !renaming.value.anchor) renaming.value = null
+})
 async function deleteSession(sessionOrId) {
   const session = typeof sessionOrId === 'object' ? sessionOrId : state.sessions.find(item => item.sessionId === sessionOrId) || {sessionId:sessionOrId}
   const sessionId = session.sessionId
@@ -823,7 +907,7 @@ async function deleteSession(sessionOrId) {
   if (reason) { notify(reason); return }
   const confirmed = await requestConfirmation({
     title: '删除会话？',
-    message: `“${session?.title || sessionId || '这个会话'}”删除后无法恢复。${isCurrentSession(sessionId) ? '删除后将打开新会话。' : ''}`,
+    message: `“${sessionTitleOf(titleSync.apply(session)) || sessionId || '这个会话'}”删除后无法恢复。${isCurrentSession(sessionId) ? '删除后将打开新会话。' : ''}`,
     confirmLabel: '确认删除',
     tone: 'danger',
   })
@@ -1170,7 +1254,7 @@ provide(SESSION_HOST, createSessionHost({
         </button>
       </nav>
 
-      <SessionQuickList ref="quickList" :load-page="loadQuickPage" :current="quickCurrentSession" :running-ids="quickRunningIds" :pending-key="quickPendingKey" :revision="quickListRevision" :hold="!!sessionContextTarget" :admin="adminViewing" :flag-filter="activeQuickFlagFilter" :panel-numbers="panelNumbers" :flags="sessionFlags" :pending-draft="adminViewing ? null : mainView?.pendingDraft || null" :actions="!adminViewing" :splittable="!mobileViewport" @new="newSessionFromList" @manage="toggleSessionManager" @filter="setQuickFlagFilter" @open="openQuickSession" @context="openSessionContext" @split="openSessionBeside" @flag="openFlagMenu" @press="pressSessionRow" />
+      <SessionQuickList ref="quickList" :load-page="loadQuickPage" :current="quickCurrentSession" :running-ids="quickRunningIds" :pending-key="quickPendingKey" :revision="quickListRevision" :hold="!!sessionContextTarget || !!renaming?.anchor" :admin="adminViewing" :flag-filter="activeQuickFlagFilter" :panel-numbers="panelNumbers" :flags="sessionFlags" :pending-draft="adminViewing ? null : mainView?.pendingDraft || null" :actions="!adminViewing" :splittable="!mobileViewport" @new="newSessionFromList" @manage="toggleSessionManager" @filter="setQuickFlagFilter" @open="openQuickSession" @context="openSessionContext" @split="openSessionBeside" @flag="openFlagMenu" @press="pressSessionRow" />
 
       <div class="sidebar-footer">
         <SidebarActions :mode="appearance.state.config.mode" :can-create="!adminViewing" @theme="cycleTheme" @settings="openLogin()" @navigate="openMobilePanel" @create="createMobileSession" @controls="toggleControls" />
@@ -1238,7 +1322,7 @@ provide(SESSION_HOST, createSessionHost({
 
       <!-- The information column follows the focused panel; panels appear only once a session opens beside another. -->
       <section class="content-grid chat-grid split-grid">
-        <SplitWorkspace ref="workspace" visible :flags="sessionFlags" :splittable="!adminViewing && !mobileViewport" />
+        <SplitWorkspace ref="workspace" visible :flags="sessionFlags" :title-of="shownSessionTitle" :splittable="!adminViewing && !mobileViewport" />
         <RightPanel :mobile-card="mobileCard" :show-tasks="controls.tasks" :show-memory="controls.memory" :show-speed="controls.speed" :tasks-title="rightPanelTitle('tasks')" :memory-title="rightPanelTitle('memory')" :speed-title="rightPanelTitle('speed')" :tasks="mainView?.rightPanelTasks || EMPTY_TASKS" :quota="rightPanelQuota" :memory="state.memory" :speed="mainView?.state.modelSpeed || []" :speed-live="mainView?.state.modelSpeedLive || []" @close-card="closeMobileCard" @open-task="task => mainView?.openRightPanelTask(task)" @rotate-quota="rotateCpaQuota" />
         <template v-if="sideColumnsActive && rightPanelCards.length">
           <button v-if="sideColumnState.information.collapsed" type="button" class="column-rail column-rail-information" data-column-control="information" aria-label="展开信息栏" data-tooltip="展开信息栏" @pointerdown="sideColumns.begin('information', $event)" @click="sideColumns.expand('information')"><ChromeIcon name="left" /></button>
@@ -1302,8 +1386,9 @@ provide(SESSION_HOST, createSessionHost({
                   <input type="checkbox" :checked="sessionBatch.selected.includes(session.sessionId)" :disabled="!!sessionBatchBlock(session)" :aria-label="`选择 ${displaySessionTitle(session)}`" @change="toggleSessionSelection(session)" />
                 </label>
                 <div class="session-card-main">
-                  <div class="session-card-title" @contextmenu.prevent.stop="openSessionContext($event, session)" @keydown.shift.f10.prevent.stop="openSessionContext($event, session)" tabindex="0">
-                    <strong>{{ displaySessionTitle(session) }}</strong>
+                  <div class="session-card-title" @contextmenu.prevent.stop="openSessionContext($event, session)" @keydown.shift.f10.prevent.stop="openSessionContext($event, session)" @keydown.f2.self.prevent="startRename(session, $event.currentTarget)" tabindex="0">
+                    <SessionTitleEditor v-if="isRenaming(session)" :value="renaming.value" :placeholder="renaming.placeholder" :busy="renaming.busy" @commit="commitRename" @cancel="cancelRename" />
+                    <strong v-else @dblclick="!adminViewing && startRename(session, $event.currentTarget)">{{ displaySessionTitle(session) }}</strong>
                     <span v-if="adminViewing" class="current-pill">{{ session.ownerUsername }}{{ session.ownerDeleted ? '（已删除）' : '' }}</span>
                     <span v-if="isCurrentSession(session.sessionId) && (!adminViewing || authState.adminOwnerUsername === session.ownerUsername)" class="current-pill">当前</span>
                     <span v-else-if="isRunningSession(session.sessionId)" class="live-pill">运行中</span>
@@ -1315,6 +1400,7 @@ provide(SESSION_HOST, createSessionHost({
                 </div>
                 <div class="session-actions">
                   <button class="page-icon-button" :disabled="sessionState.sessionResumeLoading || state.sessionsLoading" :data-tooltip="sessionState.pendingResumeSessionId === session.sessionId && sessionState.sessionResumeLoading ? '打开中' : '打开'" aria-label="打开会话" :aria-busy="sessionState.pendingResumeSessionId === session.sessionId && sessionState.sessionResumeLoading" @click="resumeSession(session)"><LoadingRing v-if="sessionState.pendingResumeSessionId === session.sessionId && sessionState.sessionResumeLoading" /><ChromeIcon v-else name="apply" /></button>
+                  <button v-if="!adminViewing" class="page-icon-button" data-tooltip="重命名" aria-label="重命名会话" :disabled="isRenaming(session)" @click="startRename(session, $event.currentTarget)"><ChromeIcon name="edit" /></button>
                   <button v-if="!adminViewing" class="danger page-icon-button" data-tooltip="删除会话" aria-label="删除会话" :disabled="sessionState.sessionResumeLoading || state.sessionsLoading" @click="deleteSession(session.sessionId)"><ChromeIcon name="trash" /></button>
                 </div>
               </article>
@@ -1499,5 +1585,6 @@ provide(SESSION_HOST, createSessionHost({
 
 
   <TextContextMenu @notify="notify" />
-  <SessionContextMenu v-if="sessionContextTarget" :target="sessionContextTarget" :variant="sessionContextTarget.variant || 'menu'" :disabled-reason="sessionContextReason" :flaggable="!adminViewing" :split-reason="splitReason(sessionContextTarget.session)" @close="sessionContextTarget = null" @delete="deleteSession" @split="openSessionBeside" @flag="setSessionFlag" />
+  <SessionContextMenu v-if="sessionContextTarget" :target="sessionContextTarget" :variant="sessionContextTarget.variant || 'menu'" :disabled-reason="sessionContextReason" :flaggable="!adminViewing" :renamable="!adminViewing" :split-reason="splitReason(sessionContextTarget.session)" @close="sessionContextTarget = null" @delete="deleteSession" @split="openSessionBeside" @flag="setSessionFlag" @rename="startRename" />
+  <SessionTitleEditor v-if="renaming?.anchor" :key="renaming.key" :anchor="renaming.anchor" :value="renaming.value" :placeholder="renaming.placeholder" :busy="renaming.busy" @commit="commitRename" @cancel="cancelRename" />
 </template>

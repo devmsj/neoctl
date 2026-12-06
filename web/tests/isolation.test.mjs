@@ -502,3 +502,31 @@ test('history paging uses the authenticated session ownership boundary', async t
   assert.equal(response.status, 200);
   assert.equal((await response.json()).sessionId, id);
 });
+
+test('users rename only their own sessions; an administrator viewing another owner cannot rename', async t => {
+  const f = await fixture(t), alice = await f.login('Alice'), bob = await f.login('Bob'), admin = await f.login('Admin');
+  const ids = {};
+  for (const [username, cookie] of [['Alice', alice], ['Bob', bob]]) {
+    ids[username] = (await (await f.request('/api/state?tabId=rename', cookie)).json()).session.sessionId;
+    await fs.writeFile(path.join(f.root, 'isolated-users', username, 'sessions', ids[username], 'transcript.jsonl'), JSON.stringify({ type: 'title', sessionId: ids[username], agentId: 'main', title: `${username} auto`, createdAt: new Date().toISOString() }) + '\n');
+  }
+  const renamed = await f.request('/api/sessions/rename?tabId=rename', alice, { sessionId: ids.Alice, title: ' Alice  named ' });
+  assert.equal(renamed.status, 200);
+  assert.deepEqual(await renamed.json(), { ok: true, sessionId: ids.Alice, customTitle: 'Alice named' });
+  const listed = (await (await f.request('/api/sessions?tabId=rename', alice)).json()).sessions.find(s => s.sessionId === ids.Alice);
+  assert.equal(listed.title, 'Alice named');
+  assert.equal(listed.customTitle, 'Alice named');
+  assert.equal(listed.autoTitle, 'Alice auto');
+  assert.equal((await (await f.request('/api/state?tabId=rename', alice)).json()).session.title, 'Alice named', 'the open view shows it at once');
+  // Another user cannot rename (or probe) it; read-only administrator viewing cannot either.
+  assert.equal((await f.request('/api/sessions/rename?tabId=rename', bob, { sessionId: ids.Alice, title: 'Hijacked' })).status, 404);
+  assert.equal((await f.request(`/api/sessions/rename?ownerUsername=Alice&sessionId=${ids.Alice}`, admin, { sessionId: ids.Alice, title: 'Admin edit' })).status, 403);
+  assert.equal((await f.request('/api/sessions/rename?ownerUsername=Bob', admin, { sessionId: ids.Bob, title: 'Admin edit' })).status, 403);
+  for (const body of [{ sessionId: '../Alice', title: 'x' }, { sessionId: 'latest', title: 'x' }]) assert.equal((await f.request('/api/sessions/rename?tabId=rename', alice, body)).status, 404);
+  const admins = (await (await f.request('/api/admin/sessions', admin)).json()).groups;
+  assert.equal(admins.find(group => group.user.username === 'Alice').sessions.find(s => s.sessionId === ids.Alice).title, 'Alice named', 'administrators see the name');
+  assert.equal(admins.find(group => group.user.username === 'Bob').sessions.find(s => s.sessionId === ids.Bob).title, 'Bob auto');
+  // Clearing restores the automatic title.
+  assert.equal((await (await f.request('/api/sessions/rename?tabId=rename', alice, { sessionId: ids.Alice, title: '' })).json()).customTitle, null);
+  assert.equal((await (await f.request('/api/sessions?tabId=rename', alice)).json()).sessions.find(s => s.sessionId === ids.Alice).title, 'Alice auto');
+});

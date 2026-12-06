@@ -7,7 +7,7 @@ import { createIsolationAuth, createIsolationAccounts, publicUser, loadIsolation
 
 const SESSION_ID = /^(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,220}$/;
 const GET_ROUTES = new Set(['/api/client-info', '/api/state', '/api/history', '/api/runtime-context', '/api/sessions', '/api/sessions/running', '/api/cwd', '/api/cwd/scope', '/api/tools', '/api/session-tools', '/api/session-plugins', '/api/tool-call-detail', '/api/terminal-output', '/events']);
-const POST_ROUTES = new Set(['/api/submit', '/api/submit-now', '/api/interrupt', '/api/run/pause', '/api/run/continue', '/api/queue/cancel', '/api/queue/send-now', '/api/sessions/resume', '/api/sessions/new', '/api/sessions/delete', '/api/sessions/delete-batch', '/api/sessions/flag', '/api/cwd/change', '/api/cwd/add', '/api/cwd/remove', '/api/cwd/create', '/api/cwd/delete', '/api/session-model', '/api/session-tools', '/api/session-plugins', '/api/compact', '/api/fast-mode', '/api/context-window']);
+const POST_ROUTES = new Set(['/api/submit', '/api/submit-now', '/api/interrupt', '/api/run/pause', '/api/run/continue', '/api/queue/cancel', '/api/queue/send-now', '/api/sessions/resume', '/api/sessions/new', '/api/sessions/delete', '/api/sessions/delete-batch', '/api/sessions/flag', '/api/sessions/rename', '/api/cwd/change', '/api/cwd/add', '/api/cwd/remove', '/api/cwd/create', '/api/cwd/delete', '/api/session-model', '/api/session-tools', '/api/session-plugins', '/api/compact', '/api/fast-mode', '/api/context-window']);
 const inside = (root, target) => { const relative = path.relative(root, target); return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative)); };
 
 export async function assertOwnedSession(root, sessionId) {
@@ -137,6 +137,10 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
         const resume = repl.resumeSession.bind(repl), remove = repl.deleteSession.bind(repl);
         repl.resumeSession = async id => { await assertOwnedSession(sessionsRoot, id); return resume(id); };
         repl.deleteSession = async id => { await assertOwnedSession(sessionsRoot, id); return remove(id); };
+        if (typeof repl.renameSession === 'function') {
+          const rename = repl.renameSession.bind(repl);
+          repl.renameSession = async (id, title) => { await assertOwnedSession(sessionsRoot, id); return rename(id, title); };
+        }
         const browse = repl.browseWorkspace.bind(repl);
         repl.browseWorkspace = async value => {
           const result = await browse(value);
@@ -333,6 +337,8 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
           if (!isAdmin) throw httpError(403, '不能访问其他用户');
           owner = allOwners().find(user => user.username === ownerUsernames[0]);
           if (!owner) throw httpError(404, '用户不存在');
+          // Viewing another user's sessions is read-only for their names: only the owner renames a session.
+          if (url.pathname === '/api/sessions/rename' && owner.username !== session.user.username) throw httpError(403, '只读查看时不能重命名会话');
         }
         url.searchParams.delete('ownerUsername');
         const user = await userContext(owner);
@@ -377,7 +383,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
         if (req.method === 'POST') {
           body = await readBoundedJson(req, 32 * 1024 * 1024);
           if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, '请求无效');
-          if (['/api/sessions/resume', '/api/sessions/delete', '/api/sessions/flag'].includes(url.pathname)) await assertOwnedSession(user.sessionsRoot, body.sessionId);
+          if (['/api/sessions/resume', '/api/sessions/delete', '/api/sessions/flag', '/api/sessions/rename'].includes(url.pathname)) await assertOwnedSession(user.sessionsRoot, body.sessionId);
           // Batch ids are shape-checked here; each deletion is ownership-checked by the wrapped runtime deleteSession,
           // and a time range only ever lists this user's own sessions.
           if (url.pathname === '/api/sessions/delete-batch') {

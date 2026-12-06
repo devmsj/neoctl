@@ -1,0 +1,86 @@
+import fsp from "node:fs/promises";
+import path from "node:path";
+
+/** Longest title a user may give a session, in characters (code points). */
+export const SESSION_CUSTOM_TITLE_MAX_LENGTH = 80;
+
+/**
+ * Titles chosen by the user live beside the session folders, never in a transcript (like flags): renaming must
+ * not touch a session's update time (the list is ordered by it) nor race the transcript writer of a running
+ * session. A session without an entry shows its automatic title.
+ */
+const TITLES_FILE = ".neo-session-titles.json";
+const writes = new Map<string, Promise<unknown>>();
+
+/** One line without control characters; empty means "no custom title" (undefined). */
+export function normalizeSessionCustomTitle(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const text = value.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+  return text || undefined;
+}
+
+export function sessionCustomTitleTooLong(title: string): boolean {
+  return [...title].length > SESSION_CUSTOM_TITLE_MAX_LENGTH;
+}
+
+export async function readSessionCustomTitles(root: string): Promise<Record<string, string>> {
+  await writes.get(path.resolve(root))?.catch(() => undefined);
+  return readTitlesFile(root);
+}
+
+export async function readSessionCustomTitle(root: string, sessionId: string): Promise<string | undefined> {
+  const titles = await readSessionCustomTitles(root);
+  return Object.hasOwn(titles, sessionId) ? titles[sessionId] : undefined;
+}
+
+/**
+ * Sets (or with undefined clears) a session's custom title. `sessionId` must already be a validated folder name;
+ * the session folder must exist. Writes to one root are serialized so concurrent renames never lose each other.
+ */
+export async function writeSessionCustomTitle(root: string, sessionId: string, title: string | undefined): Promise<void> {
+  const key = path.resolve(root);
+  const previous = writes.get(key) ?? Promise.resolve();
+  const write = previous.catch(() => undefined).then(async () => {
+    const stat = await fsp.stat(path.join(key, sessionId)).catch(() => undefined);
+    if (!stat?.isDirectory()) throw Object.assign(new Error(`session not found: ${sessionId}`), { code: "SESSION_NOT_FOUND" });
+    const titles = await readTitlesFile(key);
+    if (title) titles[sessionId] = title;
+    else delete titles[sessionId];
+    // Deleted sessions leave stale entries behind; drop them whenever the file is rewritten.
+    const present = await Promise.all(Object.keys(titles).map(async other =>
+      [other, other === sessionId || Boolean((await fsp.stat(path.join(key, other)).catch(() => undefined))?.isDirectory())] as const));
+    for (const [other, exists] of present) if (!exists) delete titles[other];
+    await writeTitlesFile(key, titles);
+  });
+  writes.set(key, write);
+  try { await write; } finally { if (writes.get(key) === write) writes.delete(key); }
+}
+
+async function readTitlesFile(root: string): Promise<Record<string, string>> {
+  try {
+    const parsed = JSON.parse(await fsp.readFile(path.join(root, TITLES_FILE), "utf8")) as { titles?: unknown };
+    const titles: Record<string, string> = Object.create(null);
+    if (parsed?.titles && typeof parsed.titles === "object" && !Array.isArray(parsed.titles)) {
+      for (const [id, value] of Object.entries(parsed.titles)) {
+        const title = normalizeSessionCustomTitle(value);
+        if (title) titles[id] = title;
+      }
+    }
+    return titles;
+  } catch {
+    return Object.create(null);
+  }
+}
+
+async function writeTitlesFile(root: string, titles: Record<string, string>): Promise<void> {
+  await fsp.mkdir(root, { recursive: true });
+  const file = path.join(root, TITLES_FILE);
+  const temporary = `${file}.${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  const sorted = Object.fromEntries(Object.entries(titles).sort(([left], [right]) => left.localeCompare(right)));
+  try {
+    await fsp.writeFile(temporary, `${JSON.stringify({ version: 1, titles: sorted }, null, 2)}\n`, "utf8");
+    await fsp.rename(temporary, file);
+  } finally {
+    await fsp.rm(temporary, { force: true }).catch(() => undefined);
+  }
+}
