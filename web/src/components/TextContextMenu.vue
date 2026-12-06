@@ -136,12 +136,8 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div v-if="target" ref="menu" class="session-context-menu text-context-menu" role="menu" aria-label="文字操作" :style="{left:left+'px',top:top+'px'}" @pointerdown.prevent>
-      <button type="button" role="menuitem" :disabled="busy || !target.text" @click="act('copy')"><ChromeIcon name="copy" /><span>复制</span></button>
-      <button v-if="target.writable" type="button" role="menuitem" :disabled="busy" @click="act('paste')"><ChromeIcon name="paste" /><span>粘贴</span></button>
+      <button type="button" role="menuitem" class="session-menu-item" :disabled="busy || !target.text" @click="act('copy')"><ChromeIcon name="copy" /><span>复制</span></button>
+      <button v-if="target.writable" type="button" role="menuitem" class="session-menu-item" :disabled="busy" @click="act('paste')"><ChromeIcon name="paste" /><span>粘贴</span></button>
     </div>
   </Teleport>
 </template>
-<style>
-:root[data-theme] .text-context-menu button { color:var(--chrome-text); }
-.text-context-menu button:disabled { opacity:.4; cursor:default; }
-</style>

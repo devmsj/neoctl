@@ -115,7 +115,6 @@
 @media (max-width: 820px) { :root[data-theme] .topbar .mobile-drawer-button { display: grid; } }
 @media (prefers-reduced-motion: reduce) { :root .shell > :is(.sidebar, .workspace) { transition: none !important; } }
 
-:root[data-theme] .app-menu-divider { border:0; border-top:1px solid var(--chrome-line); margin:5px 8px; opacity:.7; }
 
 .mobile-card-empty { display: none; }
 @media (max-width: 820px) {

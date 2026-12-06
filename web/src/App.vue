@@ -1211,17 +1211,17 @@ provide(SESSION_HOST, createSessionHost({
                 <path d="M5 10h.01M10 10h.01M15 10h.01" stroke-width="2.4" />
               </svg>
             </summary>
-            <nav>
-              <button type="button" :class="{ active: state.activePanel === 'chat' }" @click="openMobilePanel('chat')">回到对话</button>
-              <button v-if="!adminViewing" type="button" @click="createMobileSession">新建会话</button>
-              <button type="button" :class="{ active: state.activePanel === 'sessions' }" @click="openMobilePanel('sessions')">会话管理</button>
-              <button v-if="adminViewing" type="button" :class="{ active: state.activePanel === 'users' }" @click="openMobilePanel('users')">用户</button>
-              <hr class="app-menu-divider" />
-              <button type="button" :class="{ active: state.activePanel === 'settings' }" @click="openMobilePanel('settings')">全局配置</button>
-              <button type="button" @click="toggleControls">显示控件</button>
-              <button type="button" data-theme-cycle @click="cycleTheme">{{ themeModeLabel }}</button>
-              <hr v-if="rightPanelCards.length" class="app-menu-divider" />
-              <button v-for="card in rightPanelCards" :key="card.id" type="button" @click="openMobileCard(card.id)">{{ card.title }}</button>
+            <nav class="session-context-menu">
+              <button type="button" class="session-menu-item" :class="{ active: state.activePanel === 'chat' }" @click="openMobilePanel('chat')">回到对话</button>
+              <button v-if="!adminViewing" type="button" class="session-menu-item" @click="createMobileSession">新建会话</button>
+              <button type="button" class="session-menu-item" :class="{ active: state.activePanel === 'sessions' }" @click="openMobilePanel('sessions')">会话管理</button>
+              <button v-if="adminViewing" type="button" class="session-menu-item" :class="{ active: state.activePanel === 'users' }" @click="openMobilePanel('users')">用户</button>
+              <hr class="session-menu-divider" />
+              <button type="button" class="session-menu-item" :class="{ active: state.activePanel === 'settings' }" @click="openMobilePanel('settings')">全局配置</button>
+              <button type="button" class="session-menu-item" @click="toggleControls">显示控件</button>
+              <button type="button" class="session-menu-item" data-theme-cycle @click="cycleTheme">{{ themeModeLabel }}</button>
+              <hr v-if="rightPanelCards.length" class="session-menu-divider" />
+              <button v-for="card in rightPanelCards" :key="card.id" type="button" class="session-menu-item" @click="openMobileCard(card.id)">{{ card.title }}</button>
               <div v-if="state.coreVersion" :class="['core-version', 'mobile-core-version', { celebrating: state.coreEasterEgg }]" role="button" tabindex="0" @click="triggerCoreEasterEgg" @keydown.enter.prevent="triggerCoreEasterEgg" @keydown.space.prevent="triggerCoreEasterEgg">
                 <span class="core-version-spark spark-a" aria-hidden="true"></span>
                 <span class="core-version-spark spark-b" aria-hidden="true"></span>
