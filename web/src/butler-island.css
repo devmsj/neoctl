@@ -1,0 +1,139 @@
+/* The duty island (ButlerIsland.vue): the system's corner, cards' and menus' radius, never a capsule. Only its 1px
+   edge carries light: a short accent arc travels around it, faint and slow while all is well, brighter and quicker
+   when something needs the user. The surface itself never moves and nothing glows. Colors are chrome/appearance roles
+   only, so light, dark and glass follow on their own. */
+@property --butler-edge-angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+@keyframes butler-edge-spin { to { --butler-edge-angle: 360deg; } }
+
+.butler-island {
+  --butler-text: calc(13px * var(--appearance-ui-scale, 1));
+  --butler-small: calc(12px * var(--appearance-ui-scale, 1));
+  --butler-radius: var(--appearance-radius, 6px);
+  --butler-border: var(--appearance-border-width, 1px);
+  --butler-ease: cubic-bezier(.25, .8, .25, 1);
+  position: absolute; top: 10px; left: 50%; z-index: 7; transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center;
+  /* The line is as wide as its words; the open sheet takes this width. */
+  width: min(420px, calc(100% - 24px));
+  pointer-events: none;
+  color: var(--chrome-text); font-family: var(--chrome-sans);
+}
+.butler-island > * { pointer-events: auto; }
+/* The conversation starts below the island; it scrolls underneath without moving it. */
+:root[data-theme] .chat-panel.has-butler-island > .transcript { padding-top: 54px !important; scroll-padding-top: 54px; }
+
+:root[data-theme] .butler-island button {
+  min-height: 0; transform: none !important; box-shadow: none !important; font-family: inherit; letter-spacing: normal; cursor: pointer;
+}
+:root[data-theme] .butler-island button:focus-visible { outline: 2px solid var(--chrome-accent) !important; outline-offset: -2px; }
+
+/* Collapsed: one line, the most important thing first. */
+:root[data-theme] .butler-island .butler-summary {
+  --edge-period: 9s; --edge-strength: .3;
+  position: relative; isolation: isolate; display: flex; align-items: center; max-width: 100%; height: 32px; padding: 0 14px !important;
+  border: var(--butler-border) solid var(--chrome-line-soft) !important; border-radius: var(--butler-radius) !important;
+  background: var(--chrome-surface) !important; backdrop-filter: blur(14px);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--chrome-overlay) 45%, transparent) !important;
+  color: var(--chrome-muted) !important; font-size: var(--butler-text); font-weight: 400; line-height: 1; white-space: nowrap;
+  transition: color .2s, background-color .2s, border-color .2s !important;
+}
+:root[data-theme] .butler-island .butler-summary:hover { color: var(--chrome-text) !important; }
+:root[data-theme] .butler-island .butler-summary:focus-visible { outline-offset: 3px; }
+:root[data-theme] .butler-island .butler-summary:is(.is-attn, .is-warn) {
+  --edge-period: 4.5s; --edge-strength: .85;
+  border-color: color-mix(in srgb, var(--chrome-accent) 22%, var(--chrome-line-soft)) !important;
+}
+:root[data-theme] .butler-island .butler-summary[aria-expanded='true'] { --edge-strength: .3; background: var(--chrome-raised) !important; color: var(--chrome-text) !important; }
+.butler-summary-edge {
+  position: absolute; inset: calc(-1 * var(--butler-border)); z-index: 2; padding: var(--butler-border); border-radius: inherit; pointer-events: none;
+  /* Background images go through the shared surface-image role (neo-brutalist-soft.css). */
+  --neo-surface-image: conic-gradient(from var(--butler-edge-angle), transparent 0 58%, color-mix(in srgb, var(--chrome-accent) 55%, transparent) 74%, var(--chrome-accent) 80% 81.5%, transparent 83%, transparent);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
+  opacity: var(--edge-strength); animation: butler-edge-spin var(--edge-period) linear infinite; transition: opacity .4s;
+}
+.butler-summary-body { position: relative; z-index: 3; display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
+/* Counts and times stay whole; only a duty title gives way in a narrow panel. */
+.butler-summary-text { flex: 0 0 auto; }
+.butler-summary-text.is-title { flex: 0 1 auto; min-width: 2em; overflow: hidden; text-overflow: ellipsis; }
+.butler-summary-text.is-numeric, .butler-summary-more { font-variant-numeric: tabular-nums; }
+.butler-summary-strong { flex: 0 0 auto; font-weight: 500; color: var(--chrome-text); }
+.butler-summary.is-warn .butler-summary-strong { color: var(--chrome-danger); }
+.butler-summary-more { flex: 0 0 auto; }
+.butler-summary-sep { flex: 0 0 1px; width: 1px; height: 12px; background: var(--chrome-line); }
+
+/* Open: a sheet under the line, groups told apart by order and a hairline, not by labels. */
+.butler-sheet {
+  box-sizing: border-box; width: 100%; max-height: min(480px, 65vh); margin-top: 6px; padding: 6px; overflow: auto;
+  border: var(--butler-border) solid var(--chrome-line); border-radius: var(--butler-radius);
+  background: var(--chrome-raised); backdrop-filter: blur(18px);
+  box-shadow: 0 8px 26px color-mix(in srgb, var(--chrome-overlay) 55%, transparent);
+  color: var(--chrome-text); font-size: var(--butler-text); line-height: 1.5;
+  scrollbar-width: thin; scrollbar-color: var(--chrome-line) transparent;
+  transform-origin: 50% 0; opacity: 0; visibility: hidden; transform: translateY(-4px) scale(.985); pointer-events: none;
+  transition: opacity .16s, transform .22s var(--butler-ease), visibility 0s .22s;
+}
+.butler-island > .butler-sheet:not(.is-open) { pointer-events: none; }
+.butler-sheet.is-open { opacity: 1; visibility: visible; transform: none; pointer-events: auto; transition: opacity .16s, transform .22s var(--butler-ease), visibility 0s; }
+
+/* A session fact: one line and one action. */
+.butler-attention {
+  display: flex; align-items: center; gap: 10px; margin: 0 0 6px; padding: 6px 6px 6px 12px; border-radius: var(--butler-radius);
+  background: color-mix(in srgb, var(--chrome-danger) 10%, transparent); color: var(--chrome-text);
+}
+.butler-attention:last-of-type { margin-bottom: 0; }
+.butler-attention p { flex: 1; min-width: 0; margin: 0; }
+.butler-attention-reason { display: block; margin-top: 1px; font-size: var(--butler-small); color: var(--chrome-muted); overflow-wrap: anywhere; }
+.butler-gap { height: 1px; margin: 5px 10px; background: var(--chrome-line-soft); }
+
+:root[data-theme] .butler-island .butler-btn {
+  flex: 0 0 auto; height: 26px; padding: 0 11px !important;
+  border: var(--butler-border) solid var(--chrome-line) !important; border-radius: var(--butler-radius) !important;
+  background: transparent !important; color: var(--chrome-text) !important; font-size: var(--butler-small); font-weight: 500 !important; line-height: 1;
+  transition: background-color .14s !important;
+}
+:root[data-theme] .butler-island .butler-btn:hover:not(:disabled) { background: var(--chrome-hover) !important; }
+:root[data-theme] .butler-island .butler-btn.is-primary { background: var(--chrome-accent-soft) !important; border-color: color-mix(in srgb, var(--chrome-accent) 35%, var(--chrome-line)) !important; }
+:root[data-theme] .butler-island .butler-btn:disabled { opacity: .5 !important; cursor: default !important; }
+
+/* A duty: one line, one value on the right. */
+.butler-task { border-radius: var(--butler-radius); transition: background-color .16s; }
+.butler-task:hover { background: var(--chrome-hover); }
+.butler-task.is-open { background: color-mix(in srgb, var(--chrome-text) 3.5%, transparent); }
+.butler-task.is-needs_user { background: color-mix(in srgb, var(--chrome-accent) 7%, transparent); }
+:root[data-theme] .butler-island .butler-task-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 0 12px !important;
+  border: 0 !important; border-radius: var(--butler-radius) !important; background: transparent !important; color: inherit !important; text-align: left;
+}
+.butler-task-name { flex: 1; min-width: 0; overflow: hidden; font-size: var(--butler-text); color: var(--chrome-text); white-space: nowrap; text-overflow: ellipsis; }
+.butler-task:is(.is-paused, .is-done) .butler-task-name { color: var(--chrome-muted); }
+.butler-task-value { flex: 0 0 auto; font-size: var(--butler-small); color: var(--chrome-muted); font-variant-numeric: tabular-nums; }
+.butler-task.is-needs_user .butler-task-value { color: var(--chrome-accent); }
+/* Only a duty that needs the user speaks without being asked. */
+.butler-task-ask { margin-top: -4px; padding: 0 12px 10px; font-size: var(--butler-text); line-height: 1.6; color: var(--chrome-text); overflow-wrap: anywhere; }
+.butler-task-ask .butler-btn { margin-left: 8px; vertical-align: 1px; }
+.butler-task-ask > .butler-btn:only-child { margin-left: 0; }
+
+/* One click: the story of this duty, in place. */
+.butler-task-more { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .26s var(--butler-ease); }
+.butler-task.is-open .butler-task-more { grid-template-rows: 1fr; }
+.butler-task-more > div { min-height: 0; overflow: hidden; }
+.butler-task-detail { padding: 0 12px 10px; }
+.butler-detail-now { margin: 0; font-size: var(--butler-text); line-height: 1.6; color: var(--chrome-text); overflow-wrap: anywhere; }
+.butler-detail-meta { margin: 2px 0 0; font-size: var(--butler-small); color: var(--chrome-muted); }
+.butler-detail-history { margin: 8px 0 0; padding: 0; list-style: none; font-size: var(--butler-small); color: var(--chrome-muted); }
+.butler-detail-history li { display: flex; gap: 10px; line-height: 22px; }
+.butler-detail-history time { flex: 0 0 72px; width: 72px; color: var(--chrome-faint); font-variant-numeric: tabular-nums; }
+.butler-detail-history span { min-width: 0; overflow-wrap: anywhere; }
+.butler-detail-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+
+:root[data-theme] .butler-island .butler-done-toggle {
+  display: flex; align-items: center; width: 100%; min-height: 34px; padding: 0 12px !important;
+  border: 0 !important; border-radius: var(--butler-radius) !important; background: transparent !important;
+  color: var(--chrome-muted) !important; font-size: var(--butler-small); text-align: left;
+}
+:root[data-theme] .butler-island .butler-done-toggle:hover { background: var(--chrome-hover) !important; color: var(--chrome-text) !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .butler-summary-edge { animation: none; --butler-edge-angle: 200deg; }
+  .butler-sheet, .butler-sheet.is-open, .butler-task, .butler-task-more { transition: none; }
+}

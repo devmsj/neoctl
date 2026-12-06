@@ -1,0 +1,349 @@
+// Built, unmodified App + real Edge + native SSE: the sidebar's butler page and the duty island of butler sessions.
+// Run: npm --prefix web run build && node --test web/tests/butler-browser.test.mjs
+// BUTLER_SCREENSHOTS=<dir> also writes light, dark and glass screenshots of the list, the island and a split.
+import assert from 'node:assert/strict'
+import { after, test } from 'node:test'
+import { createServer } from 'node:http'
+import { mkdir, readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { extname, join, resolve, sep } from 'node:path'
+import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
+import { observabilitySnapshot } from './observability-browser-fixture.mjs'
+
+const require = createRequire(import.meta.url)
+let playwright
+for (const location of [process.env.PLAYWRIGHT_CORE_PATH, '../../desktop/.cache/ui-test/node_modules/playwright-core', join(tmpdir(), 'neoctl-observability-tests/node_modules/playwright-core'), 'playwright-core'].filter(Boolean)) {
+  try { playwright = require(location); break } catch {}
+}
+assert.ok(playwright, 'Set PLAYWRIGHT_CORE_PATH to installed playwright-core')
+const browser = await playwright.chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge', headless: true })
+after(() => browser.close())
+const dist = fileURLToPath(new URL('../dist/', import.meta.url))
+const shots = process.env.BUTLER_SCREENSHOTS
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+async function until(fn, message, timeout = 8000) {
+  const end = Date.now() + timeout
+  while (Date.now() < end) { if (await fn()) return; await sleep(20) }
+  assert.fail(message)
+}
+
+const MINUTE = 60_000
+const iso = offset => new Date(Date.now() + offset).toISOString()
+const agentTask = (taskId, description) => ({ kind: 'agent', taskId, agentId: `${taskId}-agent`, agentType: 'general-purpose', description, status: 'completed', runGeneration: 1,
+  createdAt: iso(-60 * MINUTE), startedAt: iso(-60 * MINUTE), completedAt: iso(-50 * MINUTE), progress: { totalToolUseCount: 3 }, pendingMessageCount: 0 })
+const lines = (prefix, count) => Array.from({ length: count }, (_, i) => ({ id: i + 1, kind: i % 2 ? 'assistant' : 'user', text: `${prefix}_LINE_${i + 1}` }))
+const alarm = (wakeId, offset, note = '') => ({ wakeId, note, dueAt: iso(offset), status: 'scheduled' })
+const result = (text, offset) => ({ text, at: iso(offset) })
+
+function duties() {
+  const blog = result('证书已于 03:38 过期，续期需要你授权。', -20 * MINUTE)
+  const cert = result('3 个域名的证书都还有 30 天以上。', -60 * MINUTE)
+  return {
+    B1: {
+      duties: [
+        { id: 'blog', title: '博客站可用性', cadence: '每 10 分钟', status: 'needs_user', updatedAt: blog.at, result: blog, history: [blog, result('正常', -30 * MINUTE)], alarms: [alarm('w-blog', 12 * MINUTE)] },
+        { id: 'cert', title: '证书到期检查', cadence: '每天 09:00', status: 'active', updatedAt: cert.at, result: cert, history: [cert, result('3 个域名的证书都正常', -25 * 60 * MINUTE), result('证书正常', -49 * 60 * MINUTE)], alarms: [alarm('w-cert', 90 * MINUTE)] },
+        { id: 'feed', title: '框架反馈整理', cadence: '每天 09:30', status: 'active', updatedAt: iso(-2 * 60 * MINUTE), result: result('新增 4 条反馈，1 条重复已合并。', -2 * 60 * MINUTE), history: [], alarms: [alarm('w-feed', 150 * MINUTE)] },
+        { id: 'nas', title: 'NAS 备份检查', cadence: '每天 04:00', status: 'paused', updatedAt: iso(-5 * 60 * MINUTE), result: result('按你的要求暂停到周一。', -5 * 60 * MINUTE), history: [], alarms: [] },
+        { id: 'dns', title: '迁移 DNS 解析', cadence: '一次性', status: 'done', updatedAt: iso(-48 * 60 * MINUTE), result: result('已切到新服务商，旧记录已清理。', -48 * 60 * MINUTE), history: [], alarms: [] },
+      ],
+      upcoming: [alarm('w-note', 135 * MINUTE, '提醒你看周报草稿')],
+      attention: [],
+    },
+    B2: {
+      duties: [{ id: 'repo', title: '依赖更新巡检', cadence: '每天 08:00', status: 'active', updatedAt: iso(-MINUTE), result: null, history: [], alarms: [alarm('w-repo', 40 * MINUTE)] }],
+      upcoming: [],
+      attention: [],
+    },
+  }
+}
+
+async function fixture(t, { start = 'S', viewport = { width: 1440, height: 900 } } = {}) {
+  const now = Date.now()
+  const sessions = [
+    { sessionId: 'S', title: '代码审查', updatedAt: new Date(now - 5 * MINUTE).toISOString() },
+    { sessionId: 'N2', title: '读书笔记', updatedAt: new Date(now - 90 * MINUTE).toISOString() },
+  ]
+  const butlers = [
+    { sessionId: 'B1', title: '运维值守', mode: 'butler', updatedAt: new Date(now - 2 * MINUTE).toISOString() },
+    { sessionId: 'B2', title: '仓库维护', mode: 'butler', updatedAt: new Date(now - 30 * MINUTE).toISOString() },
+  ]
+  const overviews = duties()
+  const clients = new Set(), butlerClients = new Set(), requests = [], errors = []
+  const find = id => [...sessions, ...butlers].find(item => item.sessionId === id)
+  const snapshot = id => {
+    const session = find(id) || find('S')
+    return observabilitySnapshot({
+      session: { ...session }, lines: lines(session.sessionId, 24),
+      agentTaskHistory: [agentTask(`${session.sessionId}-t1`, '检查证书')], runControl: { state: 'idle', canPause: false, canResume: false },
+    })
+  }
+  const json = (res, value, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(value)) }
+  const body = req => new Promise(done => { let raw = ''; req.on('data', chunk => { raw += chunk }); req.on('end', () => { try { done(JSON.parse(raw || '{}')) } catch { done({}) } }) })
+  const changed = id => { for (const client of butlerClients) if (client.id === id) client.res.write('event: butler.changed\ndata: {}\n\n') }
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://localhost')
+      if (url.pathname.startsWith('/api/') || url.pathname === '/events') {
+        const entry = { method: req.method, path: url.pathname, params: Object.fromEntries(url.searchParams) }
+        requests.push(entry)
+        if (req.method === 'POST') entry.body = await body(req)
+        const id = url.searchParams.get('sessionId') || start
+        if (url.pathname === '/events') {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' })
+          res.write(`event: sync\ndata: ${JSON.stringify(snapshot(id))}\n\n`)
+          const client = { res }; clients.add(client); res.on('close', () => clients.delete(client)); return
+        }
+        if (url.pathname === '/api/butler/events') {
+          if (!overviews[id] && !butlers.some(item => item.sessionId === id)) return json(res, { error: 'Butler session not found.' }, 404)
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' })
+          res.write('event: butler.changed\ndata: {}\n\n')
+          const client = { id, res }; butlerClients.add(client); res.on('close', () => butlerClients.delete(client)); return
+        }
+        if (url.pathname === '/api/butler/overview') {
+          if (!butlers.some(item => item.sessionId === id)) return json(res, { error: 'Butler session not found.' }, 404)
+          return json(res, overviews[id] || { duties: [], upcoming: [], attention: [] })
+        }
+        if (url.pathname === '/api/butler/cancel') {
+          for (const overview of Object.values(overviews)) {
+            overview.upcoming = overview.upcoming.filter(item => item.wakeId !== entry.body.wakeId)
+            for (const duty of overview.duties) duty.alarms = duty.alarms.filter(item => item.wakeId !== entry.body.wakeId)
+          }
+          return json(res, { ok: true, wakeId: entry.body.wakeId, dueAt: iso(0) })
+        }
+        if (url.pathname === '/api/sessions/new' && entry.body.mode === 'butler') {
+          const created = { sessionId: `B${butlers.length + 1}`, mode: 'butler', createdAt: new Date().toISOString() }
+          butlers.unshift(created)
+          return json(res, { ok: true, sessionId: created.sessionId, mode: 'butler' })
+        }
+        if (req.method === 'POST') return json(res, { ok: true })
+        if (url.pathname === '/api/state') return json(res, snapshot(id))
+        if (url.pathname === '/api/auth/status') return json(res, { isolation: false, user: null })
+        if (url.pathname === '/api/sessions') {
+          const list = url.searchParams.get('mode') === 'butler' ? butlers : sessions
+          const page = Number(url.searchParams.get('page') || 1), size = Number(url.searchParams.get('pageSize') || 10)
+          return json(res, { sessions: list.slice((page - 1) * size, page * size), total: list.length, totalPages: Math.max(1, Math.ceil(list.length / size)), page })
+        }
+        return json(res, {})
+      }
+      const path = resolve(dist, url.pathname === '/' ? 'index.html' : '.' + url.pathname)
+      if (!path.startsWith(resolve(dist) + sep)) { res.writeHead(403); res.end(); return }
+      res.setHeader('Content-Type', { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' }[extname(path)] || 'application/octet-stream')
+      res.end(await readFile(path))
+    } catch (error) { errors.push(`fixture: ${error.stack}`); if (!res.headersSent) json(res, {}, 500); else res.end() }
+  })
+  await new Promise(r => server.listen(0, '127.0.0.1', r))
+  const context = await browser.newContext({ viewport })
+  const page = await context.newPage(); page.setDefaultTimeout(8000)
+  page.on('pageerror', e => errors.push(e.stack || e.message))
+  t.after(async () => {
+    await context.close()
+    for (const c of [...clients, ...butlerClients]) c.res.destroy()
+    server.closeAllConnections(); await new Promise(r => server.close(r))
+    assert.deepEqual(errors, [])
+  })
+  await page.goto(`http://127.0.0.1:${server.address().port}/`)
+  await page.getByText(`${start}_LINE_24`, { exact: true }).waitFor()
+  return { page, requests, overviews, butlers, butlerClients, changed }
+}
+
+const butlerRows = page => page.locator('.butler-scroll .quick-session')
+const pill = page => page.locator('.butler-summary')
+async function openButlerPage(page) {
+  await page.getByRole('tab', { name: '管家' }).click()
+  await butlerRows(page).first().waitFor()
+}
+// The app's own theme switch (light -> dark -> system), so the appearance variables follow as for a user.
+async function setTheme(page, dark) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (await page.evaluate(dark => (document.documentElement.dataset.theme === 'dark') === dark, dark)) return
+    await page.getByRole('button', { name: '应用菜单' }).first().click()
+    await page.locator('[data-theme-cycle]:visible').first().click()
+    await page.keyboard.press('Escape')
+    await sleep(80)
+  }
+  assert.fail(`theme ${dark ? 'dark' : 'light'} not reached`)
+}
+async function themes(page, name, shoot) {
+  if (!shots) return
+  await mkdir(shots, { recursive: true })
+  for (const theme of ['light', 'dark', 'glass']) {
+    await setTheme(page, theme !== 'light')
+    await page.evaluate(theme => {
+      const root = document.documentElement
+      if (theme === 'glass') {
+        root.dataset.desktop = 'true'; root.dataset.windowMaterial = 'on'
+        root.style.setProperty('--appearance-window-transparency', '48')
+        // A desktop window shows what is behind it: stand in a colorful backdrop under the transparent page.
+        const backdrop = document.getElementById('glass-backdrop') || document.body.appendChild(Object.assign(document.createElement('div'), { id: 'glass-backdrop' }))
+        backdrop.style.cssText = 'position:fixed;inset:0;z-index:-1;pointer-events:none'
+        // Background images go through the page's surface-image role.
+        backdrop.style.setProperty('--neo-surface-image', 'radial-gradient(900px 600px at 78% 12%,#3a2f86 0,transparent 60%),radial-gradient(900px 700px at 95% 100%,#5a1f70 0,transparent 60%),linear-gradient(135deg,#1a2342,#22204a 50%,#33184d)')
+      } else {
+        delete root.dataset.desktop; delete root.dataset.windowMaterial
+        root.style.removeProperty('--appearance-window-transparency'); document.getElementById('glass-backdrop')?.remove()
+      }
+    }, theme)
+    await sleep(320)
+    await shoot(join(shots, `${name}-${theme}.png`))
+  }
+  await setTheme(page, false)
+  await page.evaluate(() => { const root = document.documentElement; delete root.dataset.desktop; delete root.dataset.windowMaterial; root.style.removeProperty('--appearance-window-transparency'); document.getElementById('glass-backdrop')?.remove() })
+}
+
+test('the butler page lists butlers, creates one beside the open session and opens rows; the main agent is called 管家 there', async t => {
+  const { page, requests } = await fixture(t)
+  assert.equal(requests.some(r => r.path === '/api/sessions' && r.params.mode === 'butler'), false, 'the butler page loads when first shown')
+  assert.equal(await page.locator('.butler-island').count(), 0, 'an ordinary session has no island')
+  await page.locator('.agent-switch-button').first().click()
+  await page.locator('.agent-switch-menu').waitFor()
+  assert.equal((await page.locator('.agent-switch-menu .agent-switch-name').first().innerText()).trim(), '主代理')
+  await page.keyboard.press('Escape')
+
+  await openButlerPage(page)
+  assert.ok(requests.some(r => r.path === '/api/sessions' && r.params.mode === 'butler' && r.params.page === '1'))
+  assert.deepEqual(await butlerRows(page).locator('.quick-title').allInnerTexts(), ['运维值守', '仓库维护'])
+  // Same rows as the session list: 42px, no border, the hover actions (flag, open beside).
+  const row = butlerRows(page).first()
+  assert.equal(await row.evaluate(el => el.getBoundingClientRect().height), 42)
+  await row.hover()
+  assert.equal(await row.locator('.quick-act[aria-label="分屏打开"]').count(), 1)
+  assert.equal(await row.locator('.quick-act[aria-label="标记"]').count(), 1)
+
+  await page.getByRole('button', { name: '新建管家', exact: true }).click()
+  await until(() => requests.some(r => r.path === '/api/sessions/new' && r.body?.mode === 'butler'), 'butler created')
+  await page.getByText('B3_LINE_24', { exact: true }).waitFor()
+  await page.locator('.butler-scroll .quick-session[aria-current="true"][data-key=":B3"]').waitFor()
+  assert.equal(await page.locator('.quick-scroll .quick-session[data-key=":B3"]').count(), 0, 'a butler never shows in the session list')
+  assert.equal(await page.locator('.butler-island').count(), 0, 'a butler with nothing on duty has no island')
+
+  await butlerRows(page).filter({ hasText: '运维值守' }).click()
+  await page.getByText('B1_LINE_24', { exact: true }).waitFor()
+  await pill(page).waitFor()
+  assert.equal(await page.locator('.butler-scroll .quick-session[aria-current="true"]').getAttribute('data-key'), ':B1')
+  // Right click shows the same session menu as an ordinary row.
+  await butlerRows(page).filter({ hasText: '仓库维护' }).click({ button: 'right' })
+  const menu = page.getByRole('menu', { name: '会话操作' })
+  await menu.waitFor()
+  assert.match(await menu.innerText(), /重命名/)
+  await page.keyboard.press('Escape')
+
+  assert.equal(await page.locator('.agent-switch-button').first().getAttribute('aria-label'), '正在观察管家')
+  await page.locator('.agent-switch-button').first().click()
+  await page.locator('.agent-switch-menu').waitFor()
+  assert.equal((await page.locator('.agent-switch-menu .agent-switch-name').first().innerText()).trim(), '管家')
+  if (shots) {
+    await page.keyboard.press('Escape')
+    await themes(page, 'butler-list', path => page.locator('.sidebar').screenshot({ path }))
+  }
+})
+
+test('the island: one line by priority, a sheet in place, cancel and change notices refetch, reply fills the composer', async t => {
+  const { page, requests, overviews, changed } = await fixture(t, { start: 'B1' })
+  await pill(page).waitFor()
+  const text = await pill(page).innerText()
+  assert.match(text, /需要你\s*博客站可用性/)
+  assert.ok(!text.includes('·'))
+  assert.equal(await pill(page).locator('.butler-summary-sep').count(), 1)
+  const pillStyle = await pill(page).evaluate(el => ({ radius: getComputedStyle(el).borderTopLeftRadius, edge: getComputedStyle(el.querySelector('.butler-summary-edge')).animationDuration, size: getComputedStyle(el).fontSize, root: getComputedStyle(document.documentElement).getPropertyValue('--appearance-radius').trim() }))
+  assert.equal(pillStyle.edge, '4.5s'); assert.equal(pillStyle.size, '13px')
+  assert.notEqual(pillStyle.radius, '16px')
+  if (pillStyle.root) assert.equal(pillStyle.radius, pillStyle.root)
+  // Centered at the top of the conversation, and it stays there while the conversation scrolls.
+  const panel = await page.locator('.chat-panel').first().boundingBox(), box = await pill(page).boundingBox()
+  assert.ok(Math.abs(box.x + box.width / 2 - (panel.x + panel.width / 2)) <= 2, 'centered')
+  assert.ok(box.y - panel.y < 20, 'at the top')
+  await page.locator('.transcript').first().evaluate(el => { el.scrollTop = 400 })
+  await sleep(50)
+  assert.equal((await pill(page).boundingBox()).y, box.y)
+  if (shots) await themes(page, 'island-collapsed', path => page.screenshot({ path, clip: { x: panel.x, y: panel.y, width: panel.width, height: 220 } }))
+
+  await pill(page).click()
+  const sheet = page.locator('.butler-sheet')
+  await until(async () => await sheet.evaluate(el => getComputedStyle(el).visibility === 'visible' && getComputedStyle(el).opacity === '1'), 'sheet opens')
+  assert.equal(await pill(page).getAttribute('aria-expanded'), 'true')
+  assert.deepEqual(await sheet.locator('.butler-task-name').allInnerTexts(), ['博客站可用性', '证书到期检查', '框架反馈整理', 'NAS 备份检查', '提醒你看周报草稿'])
+  assert.equal(await sheet.locator('.butler-gap').count(), 4, 'needs you | on duty | paused | reminders | finished')
+  assert.equal((await sheet.locator('.butler-done-toggle').innerText()).trim(), '已结束 1')
+  assert.match(await sheet.locator('.butler-task.is-needs_user .butler-task-ask').innerText(), /证书已于 03:38 过期，续期需要你授权。\s*回复/)
+  assert.equal(await sheet.locator('.butler-task-ask').count(), 1, 'only the duty that needs you speaks')
+  const values = await sheet.locator('.butler-task-value').allInnerTexts()
+  assert.equal(values[0], '需要你'); assert.equal(values[3], '已暂停')
+  // The theme switch is a click elsewhere, which closes the sheet: open it again for each picture.
+  const reopen = async () => {
+    if (await pill(page).getAttribute('aria-expanded') !== 'true') await pill(page).click()
+    await until(async () => await sheet.evaluate(el => getComputedStyle(el).opacity === '1'), 'sheet open')
+  }
+  if (shots) await themes(page, 'island-expanded', async path => { await reopen(); await page.screenshot({ path }) })
+  await reopen()
+
+  // In place: the result, the cadence, two earlier entries and the actions.
+  const cert = sheet.locator('.butler-task[data-key="duty:cert"]')
+  await cert.locator('.butler-task-row').click()
+  await until(async () => (await cert.locator('.butler-task-more').evaluate(el => el.getBoundingClientRect().height)) > 40, 'detail opens')
+  assert.match(await cert.locator('.butler-task-detail').innerText(), /3 个域名的证书都还有 30 天以上。[\s\S]*每天 09:00[\s\S]*3 个域名的证书都正常[\s\S]*证书正常/)
+  assert.equal(await cert.locator('.butler-detail-history li').count(), 2)
+  await cert.getByRole('button', { name: '取消下次唤醒' }).click()
+  await until(() => requests.some(r => r.path === '/api/butler/cancel' && r.body?.wakeId === 'w-cert'), 'cancel sent')
+  await until(async () => (await cert.locator('.butler-task-value').innerText()).trim() === '—', 'the list shows the cancelled wake')
+  assert.equal(await cert.getByRole('button', { name: '取消下次唤醒' }).count(), 0)
+
+  // The server's change notice refetches the overview.
+  overviews.B1.duties.find(duty => duty.id === 'feed').status = 'done'
+  changed('B1')
+  await until(async () => (await sheet.locator('.butler-done-toggle').innerText()).trim() === '已结束 2', 'refetched after butler.changed')
+  await sheet.locator('.butler-done-toggle').click()
+  await sheet.locator('.butler-task.is-done').first().waitFor()
+  assert.equal(await sheet.locator('.butler-task.is-done').count(), 2)
+
+  // Reply fills the composer with the duty and focuses it; nothing is sent.
+  await sheet.locator('.butler-task.is-needs_user').getByRole('button', { name: '回复' }).click()
+  const composer = page.locator('.composer textarea').first()
+  assert.equal(await composer.inputValue(), '关于「博客站可用性」：')
+  assert.equal(await composer.evaluate(el => document.activeElement === el), true)
+  assert.equal(await pill(page).getAttribute('aria-expanded'), 'false')
+  assert.equal(requests.some(r => r.path === '/api/submit' || r.path === '/api/submit-now'), false)
+
+  // Attention outranks everything; Escape closes the sheet.
+  overviews.B1.attention = [{ kind: 'user_paused', reason: 'Automatic wakes wait for user input or Continue.' }]
+  changed('B1')
+  await until(async () => (await pill(page).innerText()).trim() === '已暂停', 'attention shows first')
+  assert.equal(await pill(page).evaluate(el => el.classList.contains('is-warn')), true)
+  await pill(page).click()
+  await sheet.locator('.butler-attention').waitFor()
+  assert.match(await sheet.locator('.butler-attention').innerText(), /已停止，发消息后唤醒才会继续\s*写消息/)
+  await page.keyboard.press('Escape')
+  assert.equal(await pill(page).getAttribute('aria-expanded'), 'false')
+})
+
+test('split: every butler panel has its own island; an ordinary panel has none; a calm island is faint and slow', async t => {
+  const { page, butlerClients } = await fixture(t, { start: 'B1' })
+  await pill(page).waitFor()
+  await page.locator('.quick-scroll .quick-session').filter({ hasText: '代码审查' }).hover()
+  await page.locator('.quick-scroll .quick-session').filter({ hasText: '代码审查' }).locator('.quick-act[aria-label="分屏打开"]').click()
+  await page.locator('.split-panel').nth(1).getByText('S_LINE_24', { exact: true }).waitFor()
+  const panels = page.locator('.split-panel')
+  assert.equal(await panels.nth(0).locator('.butler-island').count(), 1)
+  assert.equal(await panels.nth(1).locator('.butler-island').count(), 0, 'no island on an ordinary session panel')
+  await openButlerPage(page)
+  await butlerRows(page).filter({ hasText: '仓库维护' }).hover()
+  await butlerRows(page).filter({ hasText: '仓库维护' }).locator('.quick-act[aria-label="分屏打开"]').click()
+  await panels.nth(2).locator('.butler-summary').waitFor()
+  assert.equal(await page.locator('.butler-island').count(), 2)
+  const calm = panels.nth(2).locator('.butler-summary')
+  assert.match(await calm.innerText(), /1 项值守\s*下次 \d\d:\d\d/)
+  assert.equal(await calm.locator('.butler-summary-edge').evaluate(el => getComputedStyle(el).animationDuration), '9s')
+  assert.ok(Number(await calm.locator('.butler-summary-edge').evaluate(el => getComputedStyle(el).opacity)) <= .3)
+  // Each panel's island is centered in its own panel, below the panel head.
+  for (const index of [0, 2]) {
+    const [panelBox, headBox, pillBox] = await Promise.all([panels.nth(index).boundingBox(), panels.nth(index).locator('.split-panel-head').boundingBox(), panels.nth(index).locator('.butler-summary').boundingBox()])
+    assert.ok(Math.abs(pillBox.x + pillBox.width / 2 - (panelBox.x + panelBox.width / 2)) <= 3)
+    assert.ok(pillBox.y >= headBox.y + headBox.height)
+  }
+  await until(() => [...butlerClients].map(client => client.id).sort().join() === 'B1,B2', 'one change stream per butler panel')
+  if (shots) await themes(page, 'split', path => page.screenshot({ path }))
+  // Closing a panel ends its stream.
+  await panels.nth(2).getByRole('button', { name: '关闭面板' }).click()
+  await until(() => [...butlerClients].every(client => client.id === 'B1'), 'closing the panel unsubscribes')
+})

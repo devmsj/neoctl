@@ -1256,6 +1256,11 @@ provide(SESSION_HOST, createSessionHost({
   showChat: () => { state.activePanel = 'chat' },
   sessionsChanged: () => { quickListRevision.value++ },
   isDeleting: () => sessionDeleting.value,
+  openModelSettings: () => {
+    if (!canConfigureModel.value) return false
+    void openLogin(undefined, false, 'model')
+    return true
+  },
   clientVersion: handleClientVersion,
   clientReload: payload => { void handleClientReload(payload) },
 }))

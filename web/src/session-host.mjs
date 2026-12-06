@@ -22,6 +22,8 @@ export function createSessionHost(overrides = {}) {
     sessionsChanged: () => {},
     /** A session deletion is in progress: switching must wait. */
     isDeleting: () => false,
+    /** Opens the page's model configuration; false when this user cannot change it (the view falls back). */
+    openModelSettings: () => false,
     /** Deployment metadata pushed by the runtime. */
     clientVersion: () => {},
     clientReload: () => {},
