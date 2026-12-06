@@ -12,6 +12,7 @@ const props = defineProps({
   transport: { type: Object, required: true },
   /** The session's run is paused, so Continue is possible. */
   canResume: Boolean,
+  sharedEvents: Boolean, revision: Number,
 })
 const emit = defineEmits(['shown', 'reply', 'resume', 'configure', 'error'])
 
@@ -56,12 +57,19 @@ function refresh() {
   })
   return inflight
 }
-onMounted(() => {
-  void refresh()
+watch(() => props.revision, () => void refresh())
+// Older cores have only the dedicated change stream. New cores share the panel's
+// session stream so split views leave room for state, submissions and list requests.
+watch(() => props.sharedEvents, shared => {
+  stream?.close(); stream = undefined
+  if (shared) return
   try {
     stream = props.transport.events(props.transport.resolve(`/api/butler/events?sessionId=${encodeURIComponent(props.sessionId)}`))
     stream.addEventListener('butler.changed', () => void refresh())
   } catch { /* No stream: the island still shows what was read. */ }
+}, { immediate: true })
+onMounted(() => {
+  void refresh()
   // Day labels (今天/明天) and the length of an incident follow the clock.
   clock = setInterval(() => { now.value = Date.now() }, 30_000)
   document.addEventListener('pointerdown', outside, true)

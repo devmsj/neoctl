@@ -531,6 +531,46 @@ test('users rename only their own sessions; an administrator viewing another own
   assert.equal((await (await f.request('/api/sessions?tabId=rename', alice)).json()).sessions.find(s => s.sessionId === ids.Alice).title, 'Alice auto');
 });
 
+test('a second panel opens a cold butler by id, receives its duty changes and manages it from the owning root', async t => {
+  const f = await fixture(t), cookie = await f.login('Alice');
+  const { sessionId } = await (await f.request('/api/sessions/new', cookie, { mode: 'butler' })).json();
+  await f.restart();
+  const alice = await f.login('Alice'), bob = await f.login('Bob');
+  const query = `?tabId=beside&sessionId=${sessionId}`;
+  const state = await (await f.request('/api/state' + query, alice)).json();
+  assert.equal(state.session.mode, 'butler'); assert.equal(state.session.sessionId, sessionId);
+  assert.equal(state.supportsButlerEvents, true);
+  assert.equal((await f.request('/api/state' + query, bob)).status, 404);
+  const controller = new AbortController(); t.after(() => controller.abort());
+  const stream = await f.request('/events' + query + '&butlerEvents=1', alice, undefined, { signal: controller.signal });
+  const reader = stream.body.getReader();
+  async function nextNotice() {
+    let received = '';
+    while (!received.includes('event: butler.changed')) {
+      const { value, done } = await reader.read(); assert.ok(!done);
+      received += new TextDecoder().decode(value);
+    }
+  }
+  const deadline = setTimeout(() => controller.abort(), 5000);
+  try {
+    await nextNotice(); // Initial refresh on (re)connect.
+    const { wakeHost } = await import('../../engine/dist/agents/wake-scheduler.js');
+    const scheduler = wakeHost(path.join(f.root, 'isolated-users', 'Alice', 'butlers')).scheduler;
+    const alarm = scheduler.schedule(sessionId, Date.now() + 60_000, 'Check schedule.');
+    await nextNotice();
+    scheduler.cancelOwned(alarm.id);
+  } finally { clearTimeout(deadline); controller.abort(); }
+  assert.equal((await (await f.request('/api/sessions/rename', alice, { sessionId, title: 'Watch' })).json()).ok, true);
+  assert.equal((await (await f.request('/api/sessions/flag', alice, { sessionId, flag: 'red' })).json()).ok, true);
+  const list = async mode => (await (await f.request(`/api/sessions?mode=${mode}&flag=red&q=Watch`, alice)).json()).sessions;
+  assert.deepEqual((await list('butler')).map(item => item.sessionId), [sessionId]);
+  assert.deepEqual(await list('normal'), []);
+  const preview = async mode => (await (await f.request('/api/sessions/delete-batch', alice, { mode, q: 'Watch', before: Date.now() + 1000, dryRun: true })).json()).matched;
+  assert.equal(await preview('butler'), 1); assert.equal(await preview('normal'), 0);
+  assert.equal((await (await f.request('/api/sessions/delete', alice, { sessionId })).json()).ok, true);
+  assert.deepEqual(await list('butler'), []);
+});
+
 test('butler creation, filtered lists and alarm inspection stay inside the owning user router', async t => {
   const f = await fixture(t), alice = await f.login('Alice'), bob = await f.login('Bob');
   const before = (await (await f.request('/api/state?tabId=main', alice)).json()).session.sessionId;

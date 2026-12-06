@@ -12,6 +12,7 @@ import type { ToolUseContext } from "../../src/tools/tool.js";
 import { wakeHost } from "../../src/agents/wake-scheduler.js";
 import { SessionStore, sessionRoots } from "../../src/session/session-store.js";
 import { filterSessions } from "../../src/session/session-pagination.js";
+import { createTextMessage } from "../../src/types/messages.js";
 import type { ModelRequest } from "../../src/model/model-gateway.js";
 
 const catalog = () => {
@@ -52,6 +53,29 @@ test("immutable mode replaces only global sections; leased and preview registrie
   assert.ok(tools.get("terminal_run")); const child = resolveAgentTools(tools, BUTLER_EXECUTOR, ["file_write"]);
   assert.ok(child.get("terminal_run")); assert.ok(child.get("subagent_report")); assert.ok(!child.get("file_write"));
   assert.ok(!resolveAgentTools(butlerTools(tools), BUTLER_EXECUTOR).get("wake_me"));
+});
+
+test("a butler's first user request schedules a title, notifies the open view and persists it in the butler list", async t => {
+  const parent = await mkdtemp(join(tmpdir(), "butler-title-")), root = join(parent, "sessions");
+  t.after(async () => { wakeHost(sessionRoots(root).butler).scheduler.dispose(); await rm(parent, { recursive: true, force: true, maxRetries: 5 }); });
+  const delay = process.env.AGENT_SESSION_TITLE_DELAY_MS;
+  process.env.AGENT_SESSION_TITLE_DELAY_MS = "0";
+  t.after(() => { if (delay === undefined) delete process.env.AGENT_SESSION_TITLE_DELAY_MS; else process.env.AGENT_SESSION_TITLE_DELAY_MS = delay; });
+  const engine = new QueryEngine({ model: "test", tools: catalog(), session: { rootDir: root, sessionId: "watch", mode: "butler" }, modelGateway: {
+    async *stream(request) {
+      const text = request.systemPrompt?.includes("conversation titles") ? "Certificate watch" : "OK";
+      yield { type: "assistant_message", message: { ...createTextMessage("assistant", text), blocks: [{ type: "text", text, displayChannel: "visible" }] } };
+      yield { type: "response_completed" };
+    },
+  } });
+  const titles: string[] = [];
+  engine.onSessionTitleChange(session => { if (session?.title) titles.push(session.title); });
+  for await (const _ of engine.sendUserText("Watch my certificates")) { /* drain */ }
+  for (let i = 0; !titles.length && i < 200; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(titles, ["Certificate watch"]);
+  assert.equal((await engine.listSessions(1, "butler"))[0]?.title, titles[0]);
+  const restored = engine.forkForSession("watch", true); await restored.initialize();
+  assert.equal(restored.snapshot().session?.title, titles[0]);
 });
 
 test("alarm tools bind mode, owner and subagent identity at execution", async t => {

@@ -120,6 +120,7 @@ const sessionClient = createSessionClient({
   createTabId: randomRuntimeId,
   persist: props.persistBinding ? persistRuntimeBinding : undefined,
   observedTaskId: () => agentView.taskId,
+  butlerEvents: () => !adminViewing.value && !agentView.taskId && (!state.session || isButlerSession.value),
   on: runtimeStreamHandlers(),
 })
 let runtimeSessionRepairing = false
@@ -963,6 +964,7 @@ function runtimeStreamHandlers() {
         if (!state.fastModeMutating) notifyFastModeFallback()
       } catch {}
     },
+    'butler.changed'() { butlerRevision.value++ },
     'model.speed'(raw) {
       try { applyModelSpeed(JSON.parse(raw)) } catch {}
     },
@@ -1239,6 +1241,7 @@ function applySync(payload) {
   state.runningSessionIds = payload.runningSessionIds || []
   // Only the first snapshot of a connection carries it; later changes arrive as model.speed events.
   if (payload.modelSpeed) applyModelSpeed(payload.modelSpeed)
+  sharedButlerEvents.value = payload.supportsButlerEvents === true
   state.session = payload.session
   state.modelSettings = payload.modelSettings
   const acceptFastMode = payload.fastModeRevision === undefined || payload.fastModeRevision >= fastModeServerRevision
@@ -4108,6 +4111,7 @@ function scopedImageUrl(value) {
 // administrator viewing someone else's sessions). It talks to the user through this view's composer.
 const butlerIslandEnabled = computed(() => isButlerSession.value && !state.observing && !adminViewing.value && Boolean(state.session?.sessionId))
 const butlerIslandShown = ref(false)
+const sharedButlerEvents = ref(false), butlerRevision = ref(0)
 watch(butlerIslandEnabled, enabled => { if (!enabled) butlerIslandShown.value = false })
 /** Puts text into the composer (never sends it) and focuses it, the caret at the end. */
 function fillComposer(text) {
@@ -4222,6 +4226,7 @@ provide(SESSION_VIEW, {
             :key="state.session.sessionId"
             :session-id="state.session.sessionId"
             :transport="transport"
+            :shared-events="sharedButlerEvents" :revision="butlerRevision"
             :can-resume="state.runControl.canResume"
             @shown="butlerIslandShown = $event"
             @reply="title => fillComposer(`关于「${title}」：`)"

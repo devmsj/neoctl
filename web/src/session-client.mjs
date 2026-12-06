@@ -7,10 +7,10 @@ const OBSERVED_VIEW_PATH = /^\/(?:events|api\/(?:state|history|submit|submit-now
 /** Events that patch what the latest snapshot established: a snapshot still waiting for paint lands first. */
 const ORDERED_EVENTS = new Set(['fast-mode.fallback', 'delta', 'terminal.output'])
 /** Events dropped once their stream has been replaced by a newer connection. */
-const CURRENT_STREAM_EVENTS = new Set(['fast-mode.fallback', 'model.speed'])
+const CURRENT_STREAM_EVENTS = new Set(['fast-mode.fallback', 'model.speed', 'butler.changed'])
 export const SESSION_STREAM_EVENTS = Object.freeze([
   'fast-mode.fallback', 'delta', 'model.speed', 'terminal.output', 'session.replaced', 'session.deleted',
-  'client.version', 'client.reload', 'runtime.context', 'runtime.context.error',
+  'client.version', 'client.reload', 'runtime.context', 'runtime.context.error', 'butler.changed',
 ])
 
 /**
@@ -33,6 +33,7 @@ export function createBrowserAdapter({
  * @param {string} [options.sessionId] session the scope is bound to; empty until the runtime assigns one
  * @param {() => string} options.createTabId
  * @param {(binding: { tabId: string, sessionId: string }) => void} [options.persist] called on every binding change
+ * @param {() => boolean} [options.butlerEvents] include duty invalidations on the main session stream
  * @param {() => string} [options.observedTaskId] subagent task shown read-only, '' for the main agent
  * @param {object} [options.on] connecting, disconnected, open, error, sync(raw, { fallback }), and one handler per stream event (raw data)
  */
@@ -96,7 +97,7 @@ export function createSessionClient(options) {
   function connect() {
     stopStream()
     on.connecting?.()
-    const current = adapter.events(url('/events'))
+    const current = adapter.events(url(options.butlerEvents?.() ? '/events?butlerEvents=1' : '/events'))
     stream = current
     current.addEventListener('open', () => {
       receivedSync = false

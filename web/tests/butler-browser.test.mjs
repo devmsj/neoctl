@@ -59,7 +59,7 @@ function duties() {
   }
 }
 
-async function fixture(t, { start = 'S', viewport = { width: 1440, height: 900 } } = {}) {
+async function fixture(t, { start = 'S', untitled = false, viewport = { width: 1440, height: 900 } } = {}) {
   const now = Date.now()
   const sessions = [
     { sessionId: 'S', title: '代码审查', updatedAt: new Date(now - 5 * MINUTE).toISOString() },
@@ -69,19 +69,28 @@ async function fixture(t, { start = 'S', viewport = { width: 1440, height: 900 }
     { sessionId: 'B1', title: '运维值守', mode: 'butler', updatedAt: new Date(now - 2 * MINUTE).toISOString() },
     { sessionId: 'B2', title: '仓库维护', mode: 'butler', updatedAt: new Date(now - 30 * MINUTE).toISOString() },
   ]
-  const overviews = duties()
+  const overviews = duties(), states = new Map()
+  if (untitled) {
+    delete butlers[0].title
+    states.set(start, { lines: [] })
+  }
+  function sync(id, patch) {
+    states.set(id, { ...states.get(id), ...patch })
+    for (const client of clients) if (client.id === id) client.res.write(`event: sync\ndata: ${JSON.stringify(snapshot(id))}\n\n`)
+  }
   const clients = new Set(), butlerClients = new Set(), requests = [], errors = []
   const find = id => [...sessions, ...butlers].find(item => item.sessionId === id)
   const snapshot = id => {
     const session = find(id) || find('S')
     return observabilitySnapshot({
-      session: { ...session }, lines: lines(session.sessionId, 24),
+      supportsButlerEvents: session.mode === 'butler', session: { ...session }, lines: lines(session.sessionId, 24),
       agentTaskHistory: [agentTask(`${session.sessionId}-t1`, '检查证书')], runControl: { state: 'idle', canPause: false, canResume: false },
+      ...states.get(session.sessionId),
     })
   }
   const json = (res, value, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(value)) }
   const body = req => new Promise(done => { let raw = ''; req.on('data', chunk => { raw += chunk }); req.on('end', () => { try { done(JSON.parse(raw || '{}')) } catch { done({}) } }) })
-  const changed = id => { for (const client of butlerClients) if (client.id === id) client.res.write('event: butler.changed\ndata: {}\n\n') }
+  const changed = id => { for (const client of clients) if (client.id === id && client.shared) client.res.write('event: butler.changed\ndata: {}\n\n') }
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost')
@@ -93,7 +102,7 @@ async function fixture(t, { start = 'S', viewport = { width: 1440, height: 900 }
         if (url.pathname === '/events') {
           res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' })
           res.write(`event: sync\ndata: ${JSON.stringify(snapshot(id))}\n\n`)
-          const client = { res }; clients.add(client); res.on('close', () => clients.delete(client)); return
+          const client = { id, res, shared: url.searchParams.get('butlerEvents') === '1' }; clients.add(client); res.on('close', () => clients.delete(client)); return
         }
         if (url.pathname === '/api/butler/events') {
           if (!overviews[id] && !butlers.some(item => item.sessionId === id)) return json(res, { error: 'Butler session not found.' }, 404)
@@ -117,11 +126,18 @@ async function fixture(t, { start = 'S', viewport = { width: 1440, height: 900 }
           butlers.unshift(created)
           return json(res, { ok: true, sessionId: created.sessionId, mode: 'butler' })
         }
+        if (url.pathname === '/api/sessions/flag') find(entry.body.sessionId).flag = entry.body.flag
+        if (url.pathname === '/api/sessions/rename') {
+          const item = find(entry.body.sessionId)
+          item.title = item.customTitle = entry.body.title
+          return json(res, { ok: true, sessionId: item.sessionId, customTitle: item.customTitle })
+        }
         if (req.method === 'POST') return json(res, { ok: true })
         if (url.pathname === '/api/state') return json(res, snapshot(id))
         if (url.pathname === '/api/auth/status') return json(res, { isolation: false, user: null })
         if (url.pathname === '/api/sessions') {
-          const list = url.searchParams.get('mode') === 'butler' ? butlers : sessions
+          const flag = url.searchParams.get('flag')
+          const list = (url.searchParams.get('mode') === 'butler' ? butlers : sessions).filter(item => !flag || (flag === 'any' ? item.flag : item.flag === flag))
           const page = Number(url.searchParams.get('page') || 1), size = Number(url.searchParams.get('pageSize') || 10)
           return json(res, { sessions: list.slice((page - 1) * size, page * size), total: list.length, totalPages: Math.max(1, Math.ceil(list.length / size)), page })
         }
@@ -144,8 +160,9 @@ async function fixture(t, { start = 'S', viewport = { width: 1440, height: 900 }
     assert.deepEqual(errors, [])
   })
   await page.goto(`http://127.0.0.1:${server.address().port}/`)
-  await page.getByText(`${start}_LINE_24`, { exact: true }).waitFor()
-  return { page, requests, overviews, butlers, butlerClients, changed }
+  if (untitled) await until(() => [...clients].some(client => client.id === start), 'blank session connected')
+  else await page.getByText(`${start}_LINE_24`, { exact: true }).waitFor()
+  return { page, requests, overviews, butlers, clients, changed, sync }
 }
 
 const butlerRows = page => page.locator('.butler-scroll .quick-session')
@@ -239,6 +256,24 @@ test('the butler page lists butlers, creates one beside the open session and ope
   }
 })
 
+test('the current butler paints its first request on the running sync and reveals the generated title', async t => {
+  const { page, sync, butlers } = await fixture(t, { start: 'B1', untitled: true })
+  await openButlerPage(page)
+  // The list endpoint only knows the untitled session. It cannot supply the request or title.
+  const session = butlers[0]
+  const row = page.locator('.butler-scroll .quick-session[aria-current="true"]')
+  await row.locator('[data-state="blank"]').waitFor({ state: 'attached' })
+  sync('B1', { lines: [{ id: 1, kind: 'user', text: '每天检查证书有效期' }], busy: true, runningSessionIds: ['B1'] })
+  const naming = row.locator('.quick-title[data-state="naming"] > span')
+  await naming.waitFor()
+  assert.equal(await naming.innerText(), '每天检查证书有效期')
+  assert.match(await naming.evaluate(el => getComputedStyle(el).backgroundImage), /linear-gradient/, 'transparent lettering must have a painted gradient')
+  sync('B1', { session: { ...session, title: '证书巡检' } })
+  const revealed = row.locator('[data-state="title"] .quick-title-reveal')
+  await revealed.waitFor()
+  assert.equal(await revealed.innerText(), '证书巡检')
+})
+
 test('the island: one line by priority, a sheet in place, cancel and change notices refetch, reply fills the composer', async t => {
   const { page, requests, overviews, changed } = await fixture(t, { start: 'B1' })
   await pill(page).waitFor()
@@ -317,8 +352,69 @@ test('the island: one line by priority, a sheet in place, cancel and change noti
   assert.equal(await pill(page).getAttribute('aria-expanded'), 'false')
 })
 
+test('a butler opens beside the current panel from its context menu and by dragging', async t => {
+  const { page } = await fixture(t)
+  await openButlerPage(page)
+  const row = butlerRows(page).filter({ hasText: '运维值守' })
+  const panel = page.locator('.split-panel[data-session-id="B1"]')
+  await row.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '分屏打开' }).click()
+  await panel.getByText('B1_LINE_24', { exact: true }).waitFor()
+  await panel.getByRole('button', { name: '放大' }).click()
+  await panel.getByRole('button', { name: '还原' }).click()
+  await panel.getByRole('button', { name: '关闭面板' }).click()
+  await panel.waitFor({ state: 'detached' })
+  const source = await row.boundingBox(), target = await page.locator('.split-panel').boundingBox()
+  await page.mouse.move(source.x + 40, source.y + source.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(target.x + target.width * .9, target.y + target.height / 2, { steps: 18 })
+  await page.locator('.split-drop[data-zone="right"]').waitFor()
+  await page.mouse.up()
+  await panel.getByText('B1_LINE_24', { exact: true }).waitFor()
+  assert.deepEqual(await page.locator('.split-panel').evaluateAll(nodes => nodes.map(node => node.dataset.sessionId)), ['S', 'B1'])
+})
+
+test('the butler flag filter opens its manager; cards, creation and time-range deletion target butlers', async t => {
+  const { page, requests } = await fixture(t)
+  await openButlerPage(page)
+  const row = butlerRows(page).filter({ hasText: '仓库维护' })
+  await row.hover(); await row.getByRole('button', { name: '标记', exact: true }).click()
+  await page.getByRole('menuitemradio', { name: '紧急' }).click()
+  const filter = page.getByRole('button', { name: '按旗帜筛选', exact: true })
+  await filter.click(); await page.getByRole('menuitemradio', { name: '紧急' }).click()
+  await until(async () => (await butlerRows(page).allInnerTexts()).length === 1 && await row.count() === 1, 'butler list filtered by flag')
+  assert.ok(requests.some(r => r.params.mode === 'butler' && r.params.flag === 'red'))
+  await filter.click(); await page.locator('.quick-filter-manage').click()
+  const manager = page.getByRole('dialog', { name: '管家管理' }), cards = manager.locator('.session-card')
+  await cards.nth(1).waitFor()
+  assert.deepEqual(await cards.locator('strong').allInnerTexts(), ['运维值守', '仓库维护'])
+  await cards.first().getByRole('button', { name: '重命名会话' }).click()
+  const input = manager.getByRole('textbox', { name: '会话名称' })
+  await input.fill('新值守名称'); await input.press('Enter')
+  await cards.first().getByText('新值守名称', { exact: true }).waitFor()
+  await manager.getByRole('button', { name: '批量删除', exact: true }).click()
+  await manager.getByRole('button', { name: '按时间' }).click()
+  await manager.getByRole('button', { name: '删除匹配的会话' }).click()
+  await until(() => requests.some(r => r.path === '/api/sessions/delete-batch' && r.body.mode === 'butler' && r.body.before && r.body.dryRun), 'range deletion preview scoped to butlers')
+  await manager.getByRole('button', { name: '新建管家' }).click()
+  await page.getByText('B3_LINE_24', { exact: true }).waitFor()
+})
+
+test('four butler panels stay live and leave a connection for user actions', async t => {
+  const { page, butlers } = await fixture(t, { start: 'B1', viewport: { width: 2200, height: 900 } })
+  butlers.push(...['B3', 'B4'].map(sessionId => ({ ...butlers[1], sessionId, title: sessionId })))
+  await openButlerPage(page)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  for (const id of ['B2', 'B3', 'B4']) {
+    const row = page.locator(`.butler-scroll .quick-session[data-key=":${id}"]`)
+    await row.hover(); await row.getByRole('button', { name: '分屏打开' }).click()
+    await page.locator(`.split-panel[data-session-id="${id}"]`).getByText(`${id}_LINE_24`, { exact: true }).waitFor()
+  }
+  assert.equal(await page.evaluate(async () => (await fetch('/api/sessions?mode=butler', { signal: AbortSignal.timeout(3000) })).ok), true)
+})
+
 test('split: every butler panel has its own island; an ordinary panel has none; a calm island is faint and slow', async t => {
-  const { page, butlerClients } = await fixture(t, { start: 'B1' })
+  const { page, clients, requests } = await fixture(t, { start: 'B1' })
   await pill(page).waitFor()
   await page.locator('.quick-scroll .quick-session').filter({ hasText: '代码审查' }).hover()
   await page.locator('.quick-scroll .quick-session').filter({ hasText: '代码审查' }).locator('.quick-act[aria-label="分屏打开"]').click()
@@ -332,7 +428,7 @@ test('split: every butler panel has its own island; an ordinary panel has none; 
   await panels.nth(2).locator('.butler-summary').waitFor()
   assert.equal(await page.locator('.butler-island').count(), 2)
   const calm = panels.nth(2).locator('.butler-summary')
-  assert.match(await calm.innerText(), /1 项值守\s*下次 \d\d:\d\d/)
+  assert.match(await calm.innerText(), /1 项值守\s*下次 (?:明天 )?\d\d:\d\d/)
   assert.equal(await calm.locator('.butler-summary-edge').evaluate(el => getComputedStyle(el).animationDuration), '9s')
   assert.ok(Number(await calm.locator('.butler-summary-edge').evaluate(el => getComputedStyle(el).opacity)) <= .3)
   // Each panel's island is centered in its own panel, below the panel head.
@@ -341,9 +437,10 @@ test('split: every butler panel has its own island; an ordinary panel has none; 
     assert.ok(Math.abs(pillBox.x + pillBox.width / 2 - (panelBox.x + panelBox.width / 2)) <= 3)
     assert.ok(pillBox.y >= headBox.y + headBox.height)
   }
-  await until(() => [...butlerClients].map(client => client.id).sort().join() === 'B1,B2', 'one change stream per butler panel')
+  await until(() => ['B1', 'B2'].every(id => [...clients].some(client => client.id === id && client.shared)), 'both butler panels share their session streams')
+  assert.ok(!requests.some(r => r.path === '/api/butler/events'))
   if (shots) await themes(page, 'split', path => page.screenshot({ path }))
   // Closing a panel ends its stream.
   await panels.nth(2).getByRole('button', { name: '关闭面板' }).click()
-  await until(() => [...butlerClients].every(client => client.id === 'B1'), 'closing the panel unsubscribes')
+  await until(() => [...clients].every(client => client.id !== 'B2'), 'closing the panel unsubscribes')
 })

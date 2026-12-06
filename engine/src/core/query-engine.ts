@@ -467,7 +467,7 @@ export class QueryEngine {
           : createTextMessage("user", text);
         this.history.push(userMessage);
         this.sessionStore?.recordMessage(userMessage);
-        if (this.sessionStore?.mode !== "butler") this.scheduleSessionTitleCheck();
+        this.scheduleSessionTitleCheck();
       }
 
       const initMessage = createSystemInitMessage({

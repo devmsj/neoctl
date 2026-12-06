@@ -48,7 +48,7 @@ const sessions = reactive(useSessionPages({
 }))
 const butlers = reactive(useSessionPages({
   load: options => props.loadPage({ ...options, mode: 'butler' }),
-  params: () => ({ q: butlerQuery.value.trim() }),
+  params: () => ({ q: butlerQuery.value.trim(), flag: props.flagFilter }),
   merge: mergeButler,
   viewport: butlerViewport,
 }))
@@ -57,25 +57,20 @@ let observer, resizeObserver
 const calendarDay = ref(new Date().toDateString())
 let calendarTimer, refreshTimer
 // Retain newly persisted sessions when switching away; do not inject unrelated search or filter results.
-const currentListed = () => !query.value.trim() && !!currentSession.value && matchesFlagFilter(flagOf(currentSession.value), props.flagFilter)
-function mergeCurrent(items) {
-  return mergeSessionActivity(items, currentSession.value, { insert: currentListed() && !!currentSession.value?.updatedAt })
+function mergeList(items, current, search, live = false) {
+  const insert = !!current && !search.trim() && matchesFlagFilter(flagOf(current), props.flagFilter) && (live || !!current.updatedAt)
+  const merged = mergeSessionActivity(items, current, { insert })
+  return live && props.flagFilter ? merged.filter(item => matchesFlagFilter(flagOf(item), props.flagFilter)) : merged
 }
-const butlerListed = () => !butlerQuery.value.trim() && !!currentButler.value
-function mergeButler(items) {
-  return mergeSessionActivity(items, currentButler.value, { insert: butlerListed() && !!currentButler.value?.updatedAt })
-}
+function mergeCurrent(items, live) { return mergeList(items, currentSession.value, query.value, live) }
+function mergeButler(items, live) { return mergeList(items, currentButler.value, butlerQuery.value, live) }
 watch(() => [key(props.current), props.current?.updatedAt, props.current?.title, props.current?.mode], () => {
   sessions.rows = mergeCurrent(sessions.rows)
   butlers.rows = mergeButler(butlers.rows)
 }, { immediate: true })
 const currentKey = computed(() => key(props.current))
-// Flags changed here since the page loaded apply at once: a session unflagged under a filter leaves the list.
-const liveRows = computed(() => {
-  const merged = mergeSessionActivity(sessions.rows, currentSession.value, { insert: currentListed() })
-  return props.flagFilter ? merged.filter(item => matchesFlagFilter(flagOf(item), props.flagFilter)) : merged
-})
-const liveButlers = computed(() => mergeSessionActivity(butlers.rows, currentButler.value, { insert: butlerListed() }))
+const liveRows = computed(() => mergeCurrent(sessions.rows, true))
+const liveButlers = computed(() => mergeButler(butlers.rows, true))
 const runningButler = computed(() => liveButlers.value.some(item => props.runningIds.includes(item.sessionId)))
 // While a row's context menu is open, activity elsewhere (a running session
 // moving to the top, background refresh) must not shift rows under the menu.
@@ -151,7 +146,7 @@ watch([selectedKey, visibleButlers, calendarDay], () => placeSelection(1), { flu
 let butlersStarted = false
 function startButlers() { if (!butlersStarted) { butlersStarted = true; butlers.reset() } }
 watch(active, i => { if (i === 1) startButlers() })
-watch(currentButler, butler => { if (butler) startButlers() })
+watch(currentButler, butler => { if (butler) startButlers() }, { immediate: true })
 const startedLists = () => butlersStarted ? lists : [sessions]
 function refresh() { for (const list of startedLists()) void list.refresh() }
 /** A session is gone (deleted here): drop its row now; the next refresh confirms or restores it. */
@@ -159,14 +154,14 @@ function forget(sessionId) {
   for (const list of lists) list.forget(sessionId)
   if (heldRows.value) heldRows.value = heldRows.value.map(rows => rows.filter(item => item.sessionId !== sessionId))
 }
-defineExpose({ refresh: () => { for (const list of startedLists()) void list.refresh({ force: true }) }, forget })
+defineExpose({ mode: computed(() => active.value ? 'butler' : 'normal'), refresh: () => { for (const list of startedLists()) void list.refresh({ force: true }) }, forget })
 watch(query, () => sessions.search())
 watch(butlerQuery, () => { if (butlersStarted) butlers.search() })
 // Another view of the data changed (new session, deletion, replacement): update in place, keep the scroll.
 // A different owner list (administrator) is a different list and starts over.
 watch(() => props.revision, () => { for (const list of startedLists()) list.changed() })
 watch(() => props.admin, () => { for (const list of startedLists()) list.reset() })
-watch(() => props.flagFilter, () => sessions.reset())
+watch(() => props.flagFilter, () => { for (const list of startedLists()) list.reset() })
 
 // Filtering by flag: a small menu under the head's flag button. The list's own '会话管理' entry moved here.
 const FILTER_OPTIONS = [{ id: '', name: '全部' }, { id: FLAG_FILTER_ANY, name: '已标记' }, ...SESSION_FLAGS]
@@ -258,7 +253,7 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
       </div>
       <div class="quick-actions">
         <button ref="searchToggle" class="quick-action quick-search-toggle" type="button" :aria-label="`搜索最近${labels[active]}`" :data-tooltip="`搜索${labels[active]}`" :aria-expanded="searchOpen" @click="toggleSearch"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5"/><path d="m12.5 12.5 4 4"/></svg></button>
-        <button v-if="!active && !admin" ref="filterButton" class="quick-action quick-filter-toggle" :class="{ 'is-active': flagFilter }" type="button" aria-label="按旗帜筛选" :data-tooltip="flagFilter ? `筛选：${flagFilterLabel(flagFilter)}` : '按旗帜筛选'" aria-haspopup="menu" :aria-expanded="filterOpen" :data-filter="flagFilter || undefined" :style="{ '--filter-tint': filterTint }" @click="toggleFilter"><ChromeIcon name="flag" /></button>
+        <button v-if="!admin" ref="filterButton" class="quick-action quick-filter-toggle" :class="{ 'is-active': flagFilter }" type="button" aria-label="按旗帜筛选" :data-tooltip="flagFilter ? `筛选：${flagFilterLabel(flagFilter)}` : '按旗帜筛选'" aria-haspopup="menu" :aria-expanded="filterOpen" :data-filter="flagFilter || undefined" :style="{ '--filter-tint': filterTint }" @click="toggleFilter"><ChromeIcon name="flag" /></button>
         <button v-if="!admin" class="quick-action" type="button" :aria-label="`新建${labels[active]}`" :data-tooltip="`新建${labels[active]}`" @click="emit(active ? 'new-butler' : 'new')"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
       </div>
     </div>
@@ -285,8 +280,8 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
             </button>
           </template>
           <div v-if="!items.length && !lists[i].loading && !lists[i].error" class="quick-empty">
-            <span>{{ (i ? butlerQuery.trim() : query.trim() || flagFilter) ? `没有匹配的${labels[i]}` : `暂无${labels[i]}` }}</span>
-            <button v-if="!i && flagFilter && !query.trim()" type="button" class="quick-empty-action" @click="emit('filter', '')">显示全部</button>
+            <span>{{ ((i ? butlerQuery : query).trim() || flagFilter) ? `没有匹配的${labels[i]}` : `暂无${labels[i]}` }}</span>
+            <button v-if="active === i && flagFilter && !(i ? butlerQuery : query).trim()" type="button" class="quick-empty-action" @click="emit('filter', '')">显示全部</button>
           </div>
           <div :ref="el => sentinels[i] = el" class="quick-load" role="status" aria-live="polite">
             <LoadingRing v-if="lists[i].loading" :aria-label="`正在加载${labels[i]}`" />
@@ -306,7 +301,7 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
           <hr v-if="option.id === FLAG_FILTER_ANY" class="session-menu-divider" />
         </template>
         <hr class="session-menu-divider" />
-        <button type="button" role="menuitem" class="session-menu-item quick-filter-manage" @click="openManager"><ChromeIcon name="list" /><span>会话管理</span></button>
+        <button type="button" role="menuitem" class="session-menu-item quick-filter-manage" @click="openManager"><ChromeIcon name="list" /><span>{{ labels[active] }}管理</span></button>
       </div>
     </Teleport>
   </section>
@@ -366,7 +361,7 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
 .quick-title[data-state='blank']>span{width:1px;height:13px;margin-top:2px;background:var(--chrome-accent);animation:quick-caret 1.1s steps(1) infinite}
 .quick-title[data-state='draft']>span{color:var(--chrome-faint,var(--muted))}
 .quick-title[data-state='draft']>span::after{content:'';display:inline-block;width:1px;height:12px;margin-left:2px;vertical-align:-2px;background:var(--chrome-accent);animation:quick-caret 1.1s steps(1) infinite}
-.quick-title[data-state='naming']>span{color:transparent;background:linear-gradient(90deg,var(--chrome-faint,var(--muted)) 0 35%,var(--chrome-accent) 50%,var(--chrome-faint,var(--muted)) 65% 100%);background-size:300% 100%;-webkit-background-clip:text;background-clip:text;animation:quick-shimmer 1.8s linear infinite}
+.quick-title[data-state='naming']>span{color:transparent;--neo-surface-image:linear-gradient(90deg,var(--chrome-faint,var(--muted)) 0 35%,var(--chrome-accent) 50%,var(--chrome-faint,var(--muted)) 65% 100%);background-size:300% 100%;-webkit-background-clip:text;background-clip:text;animation:quick-shimmer 1.8s linear infinite}
 /* A new session's unsent draft waiting in the list: the draft look, without the live caret. */
 .quick-title[data-state='pending']>span{color:var(--chrome-faint,var(--muted))}
 .quick-draft-mark{display:grid;place-items:center;flex:0 0 12px;width:12px;height:12px;margin-right:-3px;color:var(--chrome-accent)}
@@ -405,5 +400,5 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
 .quick-sessions .quick-loading{width:12px!important;height:12px!important;flex:0 0 12px;color:var(--pink)!important}.quick-running{display:flex;align-items:center;justify-content:center;gap:3px;width:12px;height:12px;flex:0 0 12px}.quick-running i{width:1px;height:6px;background:var(--chrome-accent);animation:quick-pulse 1.5s ease-in-out infinite}.quick-running i+i{animation-delay:.4s}
 .quick-load{min-height:34px;display:flex;align-items:center;justify-content:center;font-size:calc(10px * var(--appearance-ui-scale, 1));color:var(--chrome-muted,var(--muted))}.quick-load .loading-ring{width:15px;height:15px}.quick-sessions .quick-retry{border:0!important;background:none!important;font-size:calc(11px * var(--appearance-ui-scale, 1));color:var(--pink)!important;padding:6px!important}.quick-empty{display:flex;align-items:baseline;gap:10px;padding:18px 10px;font-size:calc(12px * var(--appearance-ui-scale, 1))}.quick-sessions .quick-empty-action{min-height:0;padding:0!important;border:0!important;background:none!important;box-shadow:none!important;color:var(--chrome-accent)!important;font:inherit;cursor:pointer}.quick-sessions .quick-empty-action:hover{text-decoration:underline;text-underline-offset:3px}
 @keyframes quick-pulse{50%{opacity:.25;transform:scaleY(.5)}}
-@media(prefers-reduced-motion:reduce){.quick-running i,.quick-selection::after,.quick-title>span,.quick-title>span::after{animation:none!important}.quick-session,.quick-selection{transition:none}.quick-title[data-state='naming']>span{color:var(--chrome-faint,var(--muted));background:none}}
+@media(prefers-reduced-motion:reduce){.quick-running i,.quick-selection::after,.quick-title>span,.quick-title>span::after{animation:none!important}.quick-session,.quick-selection{transition:none}.quick-title[data-state='naming']>span{color:var(--chrome-faint,var(--muted));--neo-surface-image:none}}
 </style>

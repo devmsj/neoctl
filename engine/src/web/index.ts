@@ -552,6 +552,7 @@ interface WebSubscriber {
   needsSync: boolean;
   snapshotDeltaOffset?: number;
   needsRuntimeContext: boolean;
+  needsButlerRefresh?: boolean;
   pendingClientReload?: WebClientReloadPayload;
   pendingFastModeFallback?: { revision: number; sessionId?: string };
   /** Read-only subagent view: lines/status/history come from this observer, everything else from the owner. */
@@ -1568,7 +1569,7 @@ export class WebRepl {
     return { sessionId: this.currentSessionId(), lines, before: page.before, hasMore: page.hasMore, epoch };
   }
 
-  async subscribe(res: ServerResponse, clientInfo?: WebClientInfoPayload, observeTaskId?: string): Promise<void> {
+  async subscribe(res: ServerResponse, clientInfo?: WebClientInfoPayload, observeTaskId?: string, butlerEvents = false): Promise<void> {
     // Building a subagent view reads its transcript: done with async I/O so other sessions keep running.
     const observer = observeTaskId ? await this.observerForAsync(observeTaskId) : undefined;
     if (res.destroyed || res.writableEnded) {
@@ -1589,8 +1590,14 @@ export class WebRepl {
     this.sendSubscriberSnapshot(subscriber, this.snapshot(true));
     this.publishRuntimeContext([subscriber]);
     reqKeepAlive(res);
+    // A butler panel uses one HTTP connection, like any other panel. Three pairs of
+    // transcript and duty streams would exhaust the browser's HTTP/1.1 origin pool.
+    const butler = butlerEvents && !observeTaskId ? this.butlerSession() : undefined;
+    const stopButler = butler?.scheduler.subscribe(() => this.send(subscriber, "butler.changed", {}), butler.id);
+    if (butler) this.send(subscriber, "butler.changed", {}); // Also refresh on reconnect.
     this.stopModelSpeed ??= globalModelSpeedStore.subscribe(() => this.publishModelSpeed());
     res.on("close", () => {
+      stopButler?.();
       this.subscribers.delete(subscriber);
       if (observer) this.releaseObserver(observer, subscriber);
       if (!this.subscribers.size) { this.stopModelSpeed?.(); this.stopModelSpeed = undefined; }
@@ -1887,6 +1894,7 @@ export class WebRepl {
       modelSpeed: includeCatalog ? this.modelSpeed() : undefined,
       runningSessionIds: this.runningSessionIds(),
       session: engineSnapshot.session,
+      ...(engineSnapshot.session?.mode === "butler" ? { supportsButlerEvents: true } : {}),
       modelSettings: { model: engineSnapshot.model, reasoning: engineSnapshot.reasoning, imageInput: findModelMetadata(engineSnapshot.model || "")?.imageInput },
       pendingSessionSettings,
       fastMode: this.runtime.engine.isFastMode(),
@@ -3775,6 +3783,7 @@ export class WebRepl {
       if (event === "client.reload") subscriber.pendingClientReload = data as WebClientReloadPayload;
       else if (event === "fast-mode.fallback") subscriber.pendingFastModeFallback = data as WebSubscriber["pendingFastModeFallback"];
       else if (event === "runtime.context") subscriber.needsRuntimeContext = true;
+      else if (event === "butler.changed") subscriber.needsButlerRefresh = true;
       else subscriber.needsSync = true;
       return;
     }
@@ -3798,6 +3807,10 @@ export class WebRepl {
         const payload = subscriber.pendingFastModeFallback;
         subscriber.pendingFastModeFallback = undefined;
         this.send(subscriber, "fast-mode.fallback", payload);
+      }
+      if (subscriber.needsButlerRefresh) {
+        subscriber.needsButlerRefresh = false;
+        this.send(subscriber, "butler.changed", {});
       }
       if (subscriber.needsRuntimeContext) {
         subscriber.needsRuntimeContext = false;
@@ -4065,7 +4078,7 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     const observeTaskId = optionalSearchParam(url, "observe");
     // Observing a subagent is read-only: nothing may be written to the owner session through that view.
     if (observeTaskId && req.method !== "GET") return sendJson(res, { error: "观察子代理时为只读" }, 409);
-    if (req.method === "GET" && url.pathname === "/events") return repl.subscribe(res, router.clientInfo(), observeTaskId);
+    if (req.method === "GET" && url.pathname === "/events") return repl.subscribe(res, router.clientInfo(), observeTaskId, url.searchParams.get("butlerEvents") === "1");
     if (req.method === "GET" && url.pathname === "/api/tool-call-detail") {
       res.setHeader("Cache-Control", "no-store");
       const detail = await repl.toolCallDetail(url.searchParams.get("sessionId") ?? "", url.searchParams.get("toolUseId") ?? "", url.searchParams.get("messageId") ?? undefined, observeTaskId);
