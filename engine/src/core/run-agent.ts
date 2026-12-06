@@ -269,7 +269,7 @@ async function createChildAgentSession(options: RunAgentOptions): Promise<Sessio
   const parentSession = options.parentContext?.session;
   if (!parentSession?.sessionDir) return undefined;
   return SessionStore.open({
-    agentId: options.agentId,
+    child: true, agentId: options.agentId,
     sessionId: options.agentId,
     rootDir: path.join(parentSession.sessionDir, "subagents"),
     toolResultThresholdChars: (options.dependencies.toolResultMemory ?? options.parentContext?.toolResultMemory)?.thresholdChars,

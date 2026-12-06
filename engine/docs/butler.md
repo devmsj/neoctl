@@ -5,16 +5,20 @@ A butler is a main agent. It communicates with the user, delegates execution, an
 ## Session contract
 
 - `POST /api/sessions/new` with `{"mode":"butler"}` creates an independent hub and returns `{ok, sessionId, mode}`. It does not navigate the caller's tab. Open the returned ID using the existing `sessionId` scope. The old request without a mode still selects a new ordinary session.
-- `GET /api/sessions?mode=butler` and `?mode=normal` filter **before** pagination. Without a filter the existing mixed list is available. `mode` is present on butler summaries and snapshots. Existing sessions with no mode are ordinary. These endpoints are the contract for the future sidebar; there is no UI in this change.
+- `GET /api/sessions?mode=butler` and `?mode=normal` filter **before** pagination. Without a mode the list scans only the ordinary root. A butler list scans only the butler root. `mode` is present on butler summaries and snapshots. Existing sessions with no mode are ordinary. These endpoints are the contract for the future sidebar; there is no UI in this change.
 - `GET /api/session-wakes?sessionId=…` returns `{wakes, events}` within the same ownership boundary as history. Reading the page can load a cold hub. `pending` rows include their delivery reason.
 - An exclusive new session directory receives a `session-created` transcript entry with `mode: "butler"`. Transcript replay, list summaries and resume caches preserve it across resets. Mode is not a settings patch. A butler may append or reset session instructions, not replace its base prompt.
 - `src/context/butler.md` replaces only the global baseline. Runtime, tool-dependent, app and plugin sections still participate in normal prompt construction. Main-agent execution registries and previews use a name allowlist, not an advisory `readOnly` flag. Allowed operations are file reads/list/search, web search, image inspection, planning, delegation/coordination and alarms. Dynamic per-turn leases are filtered too. Executors acquire independent full **configured** leases, including normal session/plugin restrictions and explicit `disallowed_tools`; no alarm, scheduling agent or nested resume is inherited. Executors report only to the butler.
+
+## Storage layout
+
+For a user with session root `<data>/sessions`, ordinary sessions live in `sessions/<id>` and butlers in `butlers/<id>`. For a custom root named `foo`, the sibling is `foo-butlers` so independent roots do not collide. Both resolve relative to the trusted host root, never a tool argument. `sessionRoots` and `locateSessionRoot` are the shared root/ID lookup boundary: duplicate IDs and misplaced mode metadata are errors. Open, resume, export and delete resolve the owning directory. Child transcripts remain in `<owner>/subagents/<agent>`. Flags and list indexes are per physical root; the workspace registry remains keyed by the unique ID. Title consumers use session summaries, not filenames: a title-override store can resolve the same physical root. No data migration from unpublished development builds is attempted.
 
 ## Alarm and worker journal
 
 `wake_me({after, note})` uses seconds; `wake_me({at, note})` uses an ISO timestamp with timezone. Exactly one time is required. A successful result ends the query loop after its tool-result batch, without another model request. `cancel_wake({wakeId})` cancels an active alarm; both return `{wakeId, dueAt}`. `list_wakes({})` includes history and pending reasons. The tools also use the normal runtime `description` field. Session identity and mode come from the tool-use context, never model arguments; subagents are rejected at execution.
 
-One `WakeScheduler` per canonical local session root writes `.butler-wakes.json`. In isolation mode that root is the configured user's own sessions directory. The versioned table contains:
+One `WakeScheduler` per trusted butler root writes `.butler-wakes.json`. In isolation mode that root is the configured user's own butlers directory. The versioned table contains:
 
 | Field | Contents |
 | --- | --- |

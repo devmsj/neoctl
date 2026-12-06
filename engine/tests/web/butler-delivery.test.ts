@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { SessionStore } from "../../src/session/session-store.js";
+import { SessionStore, sessionRoots } from "../../src/session/session-store.js";
 import { wakeHost, WakeScheduler } from "../../src/agents/wake-scheduler.js";
 import { createLocalAgentTask } from "../../src/agents/local-agent-task.js";
 import { TaskStore } from "../../src/tasks/task-store.js";
@@ -33,14 +33,14 @@ async function host(t: import("node:test").TestContext, respond?: (id: string) =
     const repl = new WebRepl(runtime); (repl as unknown as { publishRuntimeContext(): void }).publishRuntimeContext = () => {};
     return repl;
   } });
-  t.after(async () => { router.closeAlarmDelivery(); await rm(root, { recursive: true, force: true, maxRetries: 5 }); });
+  t.after(async () => { router.closeAlarmDelivery(); await rm(sessionRoots(root).butler, { recursive: true, force: true, maxRetries: 5 }); await rm(root, { recursive: true, force: true, maxRetries: 5 }); });
   const create = (id: string) => SessionStore.open({ sessionId: id, agentId: "main", mode: "butler", rootDir: root });
   return { root, router, requests, loads, create };
 }
 
 test("two cold alarms merged on restart without opening a view; simultaneous browser open joins the same writer", async t => {
   const h = await host(t); const journal = await h.create("A"); journal.recordExecutionState({ status: "running" });
-  const beforeCrash = new WakeScheduler(h.root, { recipient: () => assert.fail("host offline") }, () => Date.now() - 5000);
+  const beforeCrash = new WakeScheduler(sessionRoots(h.root).butler, { recipient: () => assert.fail("host offline") }, () => Date.now() - 5000);
   beforeCrash.schedule("A", Date.now() - 1000, "Inspect output."); beforeCrash.schedule("A", Date.now() - 500, "Verify tests."); beforeCrash.dispose();
   h.router.enableAlarmDelivery(h.root);
   await waitFor(() => h.loads.length === 1, "background load starts with no viewer");
@@ -57,7 +57,7 @@ test("background wake slots queue other sessions; an active writer cannot be rec
   t.after(() => { if (old === undefined) delete process.env.AGENT_BUTLER_BACKGROUND_CONCURRENCY; else process.env.AGENT_BUTLER_BACKGROUND_CONCURRENCY = old; });
   let finish!: () => void; const gate = new Promise<void>(r => finish = r);
   const h = await host(t, id => id === "A" ? gate : Promise.resolve());
-  await h.create("A"); await h.create("B"); const store = wakeHost(h.root).scheduler;
+  await h.create("A"); await h.create("B"); const store = wakeHost(sessionRoots(h.root).butler).scheduler;
   const due = Date.now() + 100; store.schedule("A", due, "Review A."); store.schedule("B", due, "Review B."); h.router.enableAlarmDelivery(h.root);
   await waitFor(() => h.requests.length === 1, "first request"); await new Promise(r => setTimeout(r, 250));
   assert.deepEqual(h.loads, ["A"]); assert.match(store.list("B")[0]!.reason!, /slot/); assert.deepEqual(await h.router.runningSessionIds(), ["A"]);
@@ -71,7 +71,7 @@ test("recovered unfinished workers and unnotified failures wake without any brow
     const task = createLocalAgentTask({ agentId: id, taskId: id, description: "scope", prompt: "task", type: "agent" });
     oldTasks.attachTask(task, s.sessionDir); oldTasks.markRunning(id); if (id === "failed") oldTasks.fail(id, "failed check");
   }
-  const before = new WakeScheduler(h.root, { recipient: () => assert.fail("host offline") }); before.observeWorkers("owner", true, new Map()); before.dispose();
+  const before = new WakeScheduler(sessionRoots(h.root).butler, { recipient: () => assert.fail("host offline") }); before.observeWorkers("owner", true, new Map()); before.dispose();
   h.router.enableAlarmDelivery(h.root);
   await waitFor(() => h.requests.length === 1, "worker-recovery batch opens the owning hub");
   assert.match(requestContext(h.requests[0]!.request), /recoverable interrupted subagent unfinished/); assert.match(requestContext(h.requests[0]!.request), /subagent failed.*status: failed/);
@@ -81,7 +81,7 @@ test("recovered unfinished workers and unnotified failures wake without any brow
 test("persisted user pause suppresses a cold alarm but an interrupted model request does not", async t => {
   const h = await host(t); const paused = await h.create("paused"), failed = await h.create("failed");
   paused.recordExecutionState({ status: "paused", reason: "user_pause" }); failed.recordExecutionState({ status: "interrupted", reason: "model_error", observedAt: "2026-03-01T00:00:00.000Z" });
-  const store = wakeHost(h.root).scheduler; const due = Date.now() + 100;
+  const store = wakeHost(sessionRoots(h.root).butler).scheduler; const due = Date.now() + 100;
   store.schedule("paused", due, "Check paused."); store.schedule("failed", due, "Check failure."); h.router.enableAlarmDelivery(h.root);
   await waitFor(() => store.events("paused").length === 1 && h.requests.length === 1, "both outcomes recorded");
   assert.equal(store.events("paused")[0]!.status, "missed"); assert.match(store.events("paused")[0]!.reason!, /paused/);

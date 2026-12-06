@@ -135,7 +135,7 @@ export class DemoTools {
       const task = createLocalAgentTask({ taskId: id, agentId: `demo-agent-${randomUUID()}`, description: input.description ?? "核对图片引用", prompt: input.prompt, outputFile: path.join(context.session!.sessionDir, "demo", `${id}.json`), abortController: new AbortController() });
       this.taskIds.add(id); this.currentTask = id; this.currentAgent = task.agentId;
       this.tasks.attachTask(task, context.session?.sessionDir);
-      this.taskSessions.set(id, await SessionStore.open({ agentId: task.agentId, sessionId: task.agentId, rootDir: path.join(context.session!.sessionDir, "subagents"), cwd: context.appState.snapshot().cwd }));
+      this.taskSessions.set(id, await SessionStore.open({ child: true, agentId: task.agentId, sessionId: task.agentId, rootDir: path.join(context.session!.sessionDir, "subagents"), cwd: context.appState.snapshot().cwd }));
       this.tasks.markRunning(id);
       this.recordTaskMessage(id, createParentAgentMessage(input.prompt, "task"));
       this.recordTaskMessage(id, createTextMessage("assistant", "正在检查持久图片索引、上下文边界和恢复路径。"));

@@ -13,7 +13,10 @@ const inside = (root, target) => { const relative = path.relative(root, target);
 export async function assertOwnedSession(root, sessionId) {
   if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId) || sessionId === 'latest') throw httpError(404, '会话不存在');
   try {
-    const folder = path.join(root, sessionId);
+    const { locateSessionRoot } = await import('./core-runtime.mjs');
+    const owner = locateSessionRoot ? locateSessionRoot(root, sessionId) : root;
+    if (!owner) throw new Error();
+    const folder = path.join(owner, sessionId);
     const info = await fs.lstat(folder);
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error();
     const transcript = await fs.lstat(path.join(folder, 'transcript.jsonl')).catch(error => {
@@ -85,7 +88,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
       const groups = [];
       for (const owner of allOwners()) {
         const engine = new core.QueryEngine({ agentId: 'main', cwd: path.join(workspaceRoot, 'users', owner.username), session: { rootDir: path.join(dataRoot, 'isolated-users', owner.username, 'sessions') } });
-        groups.push({ user: { ...publicUser(owner), deleted: owner.deleted === true }, sessions: await engine.listSessions(Number.POSITIVE_INFINITY) });
+        groups.push({ user: { ...publicUser(owner), deleted: owner.deleted === true }, sessions: await engine.listSessions(Number.POSITIVE_INFINITY, url.searchParams.get('mode') === 'butler' ? 'butler' : 'normal') });
       }
       const paging = core.sessionPageOptions(url.searchParams);
       if (paging) {
@@ -207,7 +210,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
   }
   // Start only configured owners with an alarm table; no login, browser, or default runtime is needed.
   for (const owner of config.users) {
-    const file = path.join(dataRoot, 'isolated-users', owner.username, 'sessions', '.butler-wakes.json');
+    const file = path.join(dataRoot, 'isolated-users', owner.username, 'butlers', '.butler-wakes.json');
     if (await fs.stat(file).then(stat => stat.isFile(), error => { if (error.code === 'ENOENT') return false; throw error; })) await userContext(owner);
   }
   return {

@@ -34,7 +34,7 @@ import { SessionImageStore } from "./session-images.js";
 import { applyImageRetention, query } from "./query.js";
 import { finalizeAgentTool } from "./run-agent.js";
 import type { TerminalReason } from "./state.js";
-import { SessionStore, resolveSessionRoot, type SessionDisplayEntry, type SessionStoreSnapshot, type SessionSummary, type SessionTitleKind } from "../session/session-store.js";
+import { SessionStore, resolveSessionRoot, locateSessionRoot, sessionRoots, type SessionDisplayEntry, type SessionStoreSnapshot, type SessionSummary, type SessionTitleKind } from "../session/session-store.js";
 import { readSessionFlags, setSessionFlag, type SessionFlag } from "../session/session-flags.js";
 import { cleanSessionTitle } from "../session/session-title.js";
 import type { SessionPromptExportSnapshot } from "../session/session-export.js";
@@ -319,24 +319,28 @@ export class QueryEngine {
     return mutation;
   }
 
-  async listSessions(limit = 10): Promise<SessionSummary[]> {
+  sessionRoots() { return sessionRoots(resolveSessionRoot({ rootDir: this.options.session?.rootDir })); }
+
+  async listSessions(limit = 10, mode: "normal" | "butler" = "normal"): Promise<SessionSummary[]> {
     if (this.options.session?.enabled === false || !this.options.session) return [];
     return SessionStore.list({
       agentId: this.agentId,
       cwd: this.options.cwd ?? process.cwd(),
       rootDir: this.options.session.rootDir,
-      limit,
+      limit, mode,
     });
   }
 
   async sessionFlags(): Promise<Record<string, SessionFlag>> {
     if (this.options.session?.enabled === false || !this.options.session) return {};
-    return readSessionFlags(resolveSessionRoot({ cwd: this.options.cwd ?? process.cwd(), rootDir: this.options.session.rootDir }));
+    return Object.assign({}, ...await Promise.all(Object.values(this.sessionRoots()).map(readSessionFlags)));
   }
 
   async setSessionFlag(sessionId: string, flag: SessionFlag | null): Promise<void> {
     if (this.options.session?.enabled === false || !this.options.session) throw new Error("session transcripts are disabled");
-    await setSessionFlag(resolveSessionRoot({ cwd: this.options.cwd ?? process.cwd(), rootDir: this.options.session.rootDir }), sessionId, flag);
+    const root = locateSessionRoot(this.sessionRoots().normal, sessionId);
+    if (!root) throw Object.assign(new Error(`session not found: ${sessionId}`), { code: "SESSION_NOT_FOUND" });
+    await setSessionFlag(root, sessionId, flag);
   }
 
   async settleSessionWrites(): Promise<void> {
@@ -538,7 +542,7 @@ export class QueryEngine {
           taskNotificationSource: this.options.taskNotificationSource,
           imageStore: this.imageStore,
           toolResultMemory: this.sessionStore?.toolResultMemory,
-          session: this.sessionStore ? { mode: this.sessionStore.mode, sessionId: this.sessionStore.sessionId, sessionDir: this.sessionStore.sessionDir, rootDir: this.options.session?.rootDir } : undefined,
+          session: this.sessionStore ? { mode: this.sessionStore.mode, sessionId: this.sessionStore.sessionId, sessionDir: this.sessionStore.sessionDir, rootDir: dirname(this.sessionStore.sessionDir) } : undefined,
           recordContentReplacements: (records) => this.sessionStore?.recordContentReplacements(records),
           // query owns synthetic tool-use messages; persist them only via the message event below.
           // The export callback is an observer, not a second history writer.
@@ -1054,7 +1058,7 @@ export class QueryEngine {
         mode: this.sessionStore.mode,
         sessionId: this.sessionStore.sessionId,
         sessionDir: this.sessionStore.sessionDir,
-        rootDir: this.options.session?.rootDir,
+        rootDir: dirname(this.sessionStore.sessionDir),
       } : undefined,
       secrets: this.options.secrets,
       secretRedactions: this.options.secretRedactions,

@@ -58,7 +58,7 @@ import { createOpenAIImageGenerationTool } from "../tools/builtins/image-generat
 import { createLoadImageTool } from "../tools/builtins/image-loader-tool.js";
 import { createAgentTool, resumeAgentTask, type AgentToolRuntime } from "../agents/agent-tool.js";
 import { globalAgentActivityStore } from "../agents/agent-activity.js";
-import { SessionTranscriptView } from "../session/session-store.js";
+import { SessionTranscriptView, sessionRoots } from "../session/session-store.js";
 import { buildContextMetricsAsync, pendingContextMetrics } from "../core/context-metrics.js";
 import { prewarmTokenWorkers } from "../core/token-count-pool.js";
 import { createSubagentTools, type SubagentResumeHandler } from "../tasks/subagent-tools.js";
@@ -354,6 +354,7 @@ type WebActionResult<T extends object = object> = ({ ok: true } & T) | WebAction
 
 /** Explicit ids, or every listed session last updated before `before` (optionally narrowed by the list search `q`). */
 export interface WebSessionBatchDeleteRequest {
+  mode?: "normal" | "butler";
   sessionIds?: unknown;
   before?: unknown;
   q?: unknown;
@@ -1033,7 +1034,8 @@ export class WebRuntimeRouter {
     void entry.catch(() => this.repls.delete(key)); return entry;
   }
   /** Bind a trusted session root, including at startup before a user connects. */
-  enableAlarmDelivery(root: string) {
+  enableAlarmDelivery(normalRoot: string) {
+    const root = sessionRoots(normalRoot).butler;
     if (this.wakeDelivery) return;
     this.wakeRoot = root;
     const host = wakeHost(root);
@@ -1142,7 +1144,7 @@ export class WebRuntimeRouter {
       if (targets.length > MAX_BATCH_DELETE_IDS) return actionFailure("INVALID_REQUEST", `at most ${MAX_BATCH_DELETE_IDS} sessions per request`);
     } else {
       // The same filter the list pages use: a range deletes exactly what the list shows for it.
-      const { sessions } = await own.listSessions();
+      const { sessions } = await own.listSessions(undefined, request.mode);
       targets = filterSessions(sessions, { before, q: request.q }).map(session => session.sessionId);
     }
     const live = (await Promise.allSettled([...this.repls.values()])).flatMap(entry => entry.status === "fulfilled" ? [entry.value] : []);
@@ -2161,7 +2163,7 @@ export class WebRepl {
     return { id: session.sessionId, scheduler: wakeHost(path.dirname(session.sessionDir)).scheduler };
   }
 
-  alarmRoot() { const dir = this.runtime.engine.snapshot().session?.sessionDir; return dir ? path.dirname(dir) : undefined; }
+  alarmRoot() { return this.runtime.engine.snapshot().session ? this.runtime.engine.sessionRoots().normal : undefined; }
   alarms() { const s = this.butlerSession(); return { wakes: s?.scheduler.list(s.id) ?? [], events: s?.scheduler.events(s.id) ?? [] }; }
   alarmRecipient(id: string): WakeRecipient {
     if (this.currentSessionId() !== id) return { status: "pending", reason: "Session is not foreground in this runtime.", retry: true };
@@ -2231,8 +2233,8 @@ export class WebRepl {
     }).catch(() => undefined);
   }
 
-  async listSessions(options?: SessionPageOptions) {
-    const [listed, flags] = await Promise.all([this.runtime.engine.listSessions(Number.POSITIVE_INFINITY), this.runtime.engine.sessionFlags()]);
+  async listSessions(options?: SessionPageOptions, mode?: "normal" | "butler") {
+    const [listed, flags] = await Promise.all([this.runtime.engine.listSessions(Number.POSITIVE_INFINITY, (mode ?? options?.mode) === "butler" ? "butler" : "normal"), this.runtime.engine.sessionFlags()]);
     const sessions = listed.map(session => flags[session.sessionId] ? { ...session, flag: flags[session.sessionId] } : session);
     const runningSessionIds = this.runningSessionIds();
     return { ...(options ? paginateSessions(sessions, options) : { sessions }), runningSessionIds };
