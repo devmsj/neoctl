@@ -52,7 +52,7 @@ export function createWorkspaceRuntimeManager(options) {
     syncScheduled = false;
     scopeMutation = Promise.resolve();
 
-    subscribe(res, _clientInfo, observeTaskId) {
+    subscribe(res, _clientInfo, ...viewOptions) {
       if (this.subscribers.size >= maxSubscribers) {
         res.writeHead(503, {
           'Content-Type': 'text/plain; charset=utf-8',
@@ -63,7 +63,7 @@ export function createWorkspaceRuntimeManager(options) {
         return;
       }
       // Async in core (a subagent view is prepared with async reads): return it so failures reach the request handler.
-      return super.subscribe(res, undefined, observeTaskId);
+      return super.subscribe(res, undefined, ...viewOptions);
     }
 
     snapshot(includeCatalog = false) {

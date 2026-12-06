@@ -174,7 +174,7 @@ body.split-resizing .split-panel { pointer-events: none; }
 .session-label[data-state='blank'] > span { width: 1px; height: 13px; margin-top: 3px; background: var(--chrome-accent); animation: session-caret 1.1s steps(1) infinite; }
 .session-label[data-state='draft'] > span { color: var(--chrome-faint); }
 .session-label[data-state='naming'] > span {
-  color: transparent; background: linear-gradient(90deg, var(--chrome-faint) 0 35%, var(--chrome-accent) 50%, var(--chrome-faint) 65% 100%);
+  color: transparent; --neo-surface-image: linear-gradient(90deg, var(--chrome-faint) 0 35%, var(--chrome-accent) 50%, var(--chrome-faint) 65% 100%);
   background-size: 300% 100%; -webkit-background-clip: text; background-clip: text; animation: session-shimmer 1.8s linear infinite;
 }
 @keyframes session-caret { 50% { opacity: .2; } }
@@ -187,5 +187,5 @@ body.split-resizing .split-panel { pointer-events: none; }
 @media (prefers-reduced-motion: reduce) {
   .split-running i, .split-load-line::after, .session-label > span, .split-panel.is-settling .transcript { animation: none !important; }
   .split-panel .transcript, .split-drop-area, .split-gutter::after { transition: none; }
-  .session-label[data-state='naming'] > span { color: var(--chrome-faint); background: none; }
+  .session-label[data-state='naming'] > span { color: var(--chrome-faint); --neo-surface-image: none; }
 }

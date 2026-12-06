@@ -350,6 +350,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
           // Viewing another user's sessions is read-only for their names: only the owner renames a session.
           if (url.pathname === '/api/sessions/rename' && owner.username !== session.user.username) throw httpError(403, '只读查看时不能重命名会话');
         }
+        if (ownerUsernames.length) url.searchParams.delete('butlerEvents'); // No duty notifications in admin views.
         url.searchParams.delete('ownerUsername');
         const user = await userContext(owner);
         for (const name of ['sessionId', 'tabId']) {

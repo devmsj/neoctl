@@ -58,10 +58,10 @@ test('only reminders or only finished duties still say what the island holds', (
 test('pausing is resumed by Continue; a stopped run waits for the next message', () => {
   const overview = { attention: [{ kind: 'user_paused', reason: '' }] }
   const resumable = butlerIslandModel(overview, { now, canResume: true }).attention[0]
-  assert.equal(resumable.action, 'resume'); assert.equal(resumable.actionLabel, '恢复')
+  assert.equal(resumable.action, 'resume'); assert.equal(resumable.actionLabel, '继续运行')
   assert.equal(resumable.text, '已暂停，唤醒不会触发')
   const stopped = butlerIslandModel(overview, { now, canResume: false }).attention[0]
-  assert.equal(stopped.action, 'resume'); assert.equal(stopped.actionLabel, '写消息')
+  assert.equal(stopped.action, 'compose'); assert.equal(stopped.actionLabel, '写消息')
   const later = butlerIslandModel({ attention: [{ kind: 'decision', reason: '要不要升级？' }] }, { now }).attention[0]
   assert.equal(later.text, '要不要升级？'); assert.equal(later.action, null)
 })
@@ -88,13 +88,13 @@ test('open sheet: groups in order needs you, on duty, paused, reminders; finishe
   assert.equal(model.groups[2][0].value, '已暂停')
   assert.equal(model.groups[2][0].meta, '每天 04:00，下次唤醒 明天 04:00')
   assert.equal(model.done[0].value, '昨天 16:40'); assert.equal(model.done[1].value, '12-3 11:05')
-  // Cancelling skips the next wake of the duty; a finished duty has nothing to cancel.
-  assert.deepEqual(soon.cancel, { wakeId: 's1', label: '取消下次唤醒' })
-  assert.equal(none.cancel, null)
-  assert.ok(model.done.every(item => item.cancel === null && item.reply))
+  // Stopping refers to the duty, even without an alarm; it never directly cancels a wake.
+  assert.equal(soon.requestLabel, '停止托管'); assert.equal(soon.id, 'soon')
+  assert.equal(none.requestLabel, '停止托管'); assert.equal(model.groups[2][0].requestLabel, '停止托管')
+  assert.ok(model.done.every(item => !item.requestLabel && item.reply))
   const [first, second] = model.groups[3]
   assert.equal(first.title, '提醒'); assert.equal(second.title, '提醒你看周报')
-  assert.deepEqual(second.cancel, { wakeId: 'r2', label: '取消提醒' })
+  assert.equal(second.requestLabel, '取消提醒'); assert.equal(second.id, 'r2')
   assert.equal(second.reply, false)
 })
 

@@ -752,8 +752,13 @@ function resolveConfirmation(confirmed) {
   resolve?.(confirmed === true)
 }
 
+const managerMode = ref('normal')
+const managerLabel = computed(() => managerMode.value === 'butler' ? '管家' : '会话')
 async function openSessions() {
   if (!await leaveAppearance()) return
+  const mode = quickList.value?.mode || sessionState.session?.mode || 'normal'
+  if (mode !== managerMode.value) { sessionPage.value = 1; sessionSearch.value = '' }
+  managerMode.value = mode
   state.activePanel = 'sessions'
   await loadSessionPage(sessionPage.value)
 }
@@ -769,6 +774,7 @@ async function loadSessionPage(page = 1) {
     const url = new URL(adminViewing.value ? '/api/admin/sessions' : runtimeUrl('/api/sessions'), location.href)
     url.searchParams.set('page', String(page))
     url.searchParams.set('pageSize', String(SESSION_PAGE_SIZE))
+    if (managerMode.value === 'butler') url.searchParams.set('mode', 'butler')
     if (sessionSearch.value.trim()) url.searchParams.set('q', sessionSearch.value.trim())
     // Choosing by time lists exactly the sessions a range deletion would match.
     const before = sessionBatchListBefore()
@@ -1010,7 +1016,7 @@ async function deleteSessionBatch() {
   if (!sessionBatchReady.value || adminViewing.value) return
   const request = sessionBatch.mode === 'page'
     ? { sessionIds: [...sessionBatch.selected] }
-    : { before: new Date(sessionBatchListBefore()).toISOString(), ...(sessionSearch.value.trim() ? { q: sessionSearch.value.trim() } : {}) }
+    : { ...(managerMode.value === 'butler' ? { mode: 'butler' } : {}), before: new Date(sessionBatchListBefore()).toISOString(), ...(sessionSearch.value.trim() ? { q: sessionSearch.value.trim() } : {}) }
   sessionBatch.busy = true
   try {
     const preview = await postJson('/api/sessions/delete-batch', { ...request, protectSessionIds: openSessionIds(), dryRun: true })
@@ -1064,7 +1070,7 @@ async function returnToChat() {
 // Pages (session manager, users, settings) are a dialog over the chat. Opening one moves focus into it unless
 // focus is already there; closing it returns focus to whatever opened it.
 const pageModal = ref(null)
-const pageModalTitle = computed(() => ({ sessions: '会话管理', users: '用户管理', settings: '全局配置' })[state.activePanel] || '运行时能力')
+const pageModalTitle = computed(() => ({ sessions: `${managerLabel.value}管理`, users: '用户管理', settings: '全局配置' })[state.activePanel] || '运行时能力')
 let pageModalOrigin = null
 watch(() => state.activePanel !== 'chat', async open => {
   if (open) {
@@ -1362,11 +1368,11 @@ provide(SESSION_HOST, createSessionHost({
             <div class="sessions-page-top" :class="{ scrolled: sessionPageScrolled }">
               <div class="page-head sessions-page-head">
                 <div>
-                  <h2>会话管理</h2>
+                  <h2>{{ managerLabel }}管理</h2>
                 </div>
                 <div v-if="!adminViewing" class="sessions-head-actions">
                   <button type="button" class="page-icon-button session-batch-toggle" :class="{ active: sessionBatch.active }" :aria-pressed="sessionBatch.active" :data-tooltip="sessionBatch.active ? '退出批量删除' : '批量删除'" aria-label="批量删除" @click="toggleSessionBatch"><ChromeIcon name="select" /></button>
-                  <button class="primary page-icon-button" data-tooltip="新建会话" aria-label="新建会话" @click="newSession"><ChromeIcon name="plus" /></button>
+                  <button class="primary page-icon-button" :data-tooltip="`新建${managerLabel}`" :aria-label="`新建${managerLabel}`" @click="managerMode === 'butler' ? newButlerFromList() : newSession()"><ChromeIcon name="plus" /></button>
                 </div>
               </div>
               <div class="session-toolbar">
