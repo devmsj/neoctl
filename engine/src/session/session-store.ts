@@ -17,9 +17,11 @@ import { jsonClone } from "../core/json-clone.js";
 import { getNeoctlHome } from "../paths.js";
 import { FileToolResultMemory, type ContentReplacementRecord, type ToolResultMemory } from "./tool-result-memory.js";
 
+export type SessionMode = "butler";
 export type SessionTitleKind = "initial" | "refinement";
 
 export type SessionTranscriptEntry =
+  | { type: "session-created"; sessionId: string; agentId: string; mode: SessionMode }
   | { type: "execution"; sessionId: string; agentId: string; execution: ExecutionState }
   | { type: "timing"; sessionId: string; agentId: string; timing: TimingRecord; runGeneration?: number }
   | { type: "message"; sessionId: string; agentId: string; message: Message; runGeneration?: number }
@@ -46,6 +48,7 @@ export type SessionTranscriptEntry =
   | { type: "reset"; sessionId: string; agentId: string; createdAt: string };
 
 export interface SessionStoreOptions {
+  mode?: SessionMode;
   cwd?: string;
   agentId: string;
   sessionId?: string;
@@ -70,6 +73,7 @@ export interface SessionDeleteOptions {
 }
 
 export interface SessionSummary {
+  mode?: SessionMode;
   sessionId: string;
   sessionDir: string;
   transcriptPath: string;
@@ -85,6 +89,7 @@ export type SessionDisplayEntry =
   | { type: "compact"; createdAt: string; reason?: CompactionReason; report?: CompactionReport };
 
 export interface SessionStoreSnapshot {
+  mode?: SessionMode;
   createdAt?: string;
   updatedAt?: string;
   sessionId: string;
@@ -125,6 +130,7 @@ export interface SessionTitleState {
 }
 
 export class SessionStore {
+  readonly mode?: SessionMode;
   readonly sessionId: string;
   readonly sessionDir: string;
   readonly transcriptPath: string;
@@ -174,6 +180,7 @@ export class SessionStore {
   private durableDirty = false;
 
   private constructor(options: SessionStoreOptions, sessionId: string, loaded: LoadedTranscript) {
+    this.mode = loaded.mode;
     this.agentId = options.agentId;
     this.lazyDisplay = options.lazyDisplay === true;
     this.displayStart = loaded.displayStart;
@@ -220,11 +227,21 @@ export class SessionStore {
     const sessionDir = path.join(resolveSessionRoot(options), sessionId);
     checkSessionPaths(sessionDir);
     const transcriptPath = path.join(sessionDir, "transcript.jsonl");
+    if (options.mode && (options.resume || options.mode !== "butler")) throw new Error("Mode is only set when creating a butler session.");
+    if (options.mode) {
+      await fsp.mkdir(path.dirname(sessionDir), { recursive: true });
+      await fsp.mkdir(sessionDir); // Exclusive creation: never convert an existing session.
+    }
     const loaded = options.resume
       ? await loadTranscript(transcriptPath, options.agentId, { repairUnterminatedTail: true, lazyDisplay: options.lazyDisplay })
       : createEmptyLoadedTranscript();
     await fsp.mkdir(sessionDir, { recursive: true });
     checkSessionPaths(sessionDir);
+    if (options.mode) loaded.mode = options.mode;
+    else if (!options.resume && fs.existsSync(transcriptPath)) {
+      // Reopening an existing id without history must not drop its immutable policy.
+      loaded.mode = (await readTranscriptSummary(transcriptPath, await fsp.stat(transcriptPath), options.agentId)).mode;
+    }
     const store = new SessionStore(options, sessionId, loaded);
     // Read once on open, never stat the transcript on streaming snapshots.
     const transcriptStat = await fsp.stat(transcriptPath).catch(() => undefined);
@@ -245,6 +262,7 @@ export class SessionStore {
     } else if (!transcriptStat?.size) {
       store.timingLog = { size: 0, displayStart: store.displayStart, records: [] };
     }
+    if (options.mode) store.appendEntry({ type: "session-created", mode: options.mode, sessionId, agentId: options.agentId });
     return store;
   }
 
@@ -557,6 +575,7 @@ export class SessionStore {
 
   recordSessionPrompt(prompt: SessionPromptState): void {
     validateSessionPromptState(prompt);
+    if (this.mode && prompt.content !== null && prompt.mode !== "append") throw new Error("Butler sessions only allow appended instructions.");
     if (!prompt.revision.trim()) throw new Error("session prompt revision is required");
     const stored = { ...prompt };
     this.appendEntry({ type: "session-prompt", sessionId: this.sessionId, agentId: this.agentId, createdAt: new Date().toISOString(), prompt: stored });
@@ -638,6 +657,7 @@ export class SessionStore {
 
   snapshot(): SessionStoreSnapshot {
     return {
+      ...(this.mode ? { mode: this.mode } : {}),
       updatedAt: this.updatedAt,
       createdAt: this.createdAt,
       sessionId: this.sessionId,
@@ -670,7 +690,7 @@ export class SessionStore {
     // Serialized once, synchronously: this is the snapshot (later appends cannot leak in) and the cache payload.
     const payload = JSON.stringify({
       messages: this.resumedMessages, displayEntries: [], replacements: this.contentReplacements,
-      entries: 0, displayStart: this.displayStart, displayCount: this.displayCount, demoMode: this.demoMode,
+      mode: this.mode, entries: 0, displayStart: this.displayStart, displayCount: this.displayCount, demoMode: this.demoMode,
       lastCompactOffset: this.lastCompactOffset, execution: this.execution,
       title: this.title, titleKind: this.titleKind, hasInitialTitle: this.hasInitialTitle, hasTitleRefinement: this.hasTitleRefinement,
       appPrompt: this.appPrompt, sessionPrompt: this.sessionPrompt, fastMode: this.fastMode,
@@ -761,6 +781,7 @@ const inflightLists = new Map<string, { generation: number; promise: Promise<Ses
 let transcriptWrites = 0;
 
 interface LoadedTranscript {
+  mode?: SessionMode;
   sourceStamp?: string;
   displayStart: number;
   displayCount: number;
@@ -833,6 +854,7 @@ async function loadTranscript(transcriptPath: string, agentId?: string, options:
     }
     if (agentId && entry.agentId !== agentId) continue;
     loaded.entries += 1;
+    if (entry.type === "session-created" && entry.mode === "butler") loaded.mode = entry.mode;
     if (entry.type === "reset") {
       loaded.displayStart = line.end; loaded.displayCount = 0; loaded.demoMode = undefined; loaded.lastCompactOffset = -1;
       loaded.execution = undefined;

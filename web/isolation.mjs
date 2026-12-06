@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { createIsolationAuth, createIsolationAccounts, publicUser, loadIsolationConfig, jsonReply, readBoundedJson, httpError } from './isolation-auth.mjs';
 
 const SESSION_ID = /^(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,220}$/;
-const GET_ROUTES = new Set(['/api/client-info', '/api/state', '/api/history', '/api/runtime-context', '/api/sessions', '/api/sessions/running', '/api/cwd', '/api/cwd/scope', '/api/tools', '/api/session-tools', '/api/session-plugins', '/api/tool-call-detail', '/api/terminal-output', '/events']);
+const GET_ROUTES = new Set(['/api/client-info', '/api/state', '/api/history', '/api/runtime-context', '/api/sessions', '/api/sessions/running', '/api/cwd', '/api/cwd/scope', '/api/tools', '/api/session-tools', '/api/session-plugins', '/api/session-wakes', '/api/tool-call-detail', '/api/terminal-output', '/events']);
 const POST_ROUTES = new Set(['/api/submit', '/api/submit-now', '/api/interrupt', '/api/run/pause', '/api/run/continue', '/api/queue/cancel', '/api/queue/send-now', '/api/sessions/resume', '/api/sessions/new', '/api/sessions/delete', '/api/sessions/delete-batch', '/api/sessions/flag', '/api/cwd/change', '/api/cwd/add', '/api/cwd/remove', '/api/cwd/create', '/api/cwd/delete', '/api/session-model', '/api/session-tools', '/api/session-plugins', '/api/compact', '/api/fast-mode', '/api/context-window']);
 const inside = (root, target) => { const relative = path.relative(root, target); return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative)); };
 
@@ -67,7 +67,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
     modelConfigQueue = result.catch(() => {});
     return result;
   };
-  const accounts = createIsolationAccounts(config, { dataRoot, onDelete: username => auth.revokeUser(username) });
+  const accounts = createIsolationAccounts(config, { dataRoot, onDelete: username => { auth.revokeUser(username); void users.get(username)?.then(ctx => ctx.router.closeAlarmDelivery?.()); } });
   const auth = createIsolationAuth(config, accounts);
   const allOwners = () => [...config.users, ...config.retiredUsernames.map(username => ({ username, role: 'user', deleted: true }))];
   async function adminRoute(req, res, url) {
@@ -117,7 +117,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
       projectRoot: workRoot, workspaceRoot: workRoot, registryFile: path.join(root, 'workspaces.json'),
       createRuntime: options => core.createWebRuntime({
         frameworkFeedbackDir: path.join(dataRoot, 'framework-feedback'),
-        ...options, sessionId: options.sessionId || randomUUID(), sessionRootDir: sessionsRoot, resume: !!options.sessionId,
+        ...options, sessionId: options.sessionId || randomUUID(), sessionRootDir: sessionsRoot, resume: options.mode ? false : !!options.sessionId,
         ...pluginHost.runtimePlugins(options.sessionId),
         globalToolOverrides: globalTools.globalOverrides(),
         resolveGlobalToolOverrides: () => globalTools.globalOverrides(),
@@ -128,7 +128,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
       }),
     });
     const router = new core.WebRuntimeRouter({
-      createRuntime: options => manager.createRuntime({ ...options, resume: !!options?.sessionId }),
+      createRuntime: options => manager.createRuntime({ ...options, resume: options?.mode ? false : !!options?.sessionId }),
       createRepl(runtime) {
         const repl = manager.createRepl(runtime);
         const snapshot = repl.snapshot.bind(repl);
@@ -149,6 +149,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
     });
     const getRuntime = router.get.bind(router);
     router.get = scope => withModelConfigLock(() => getRuntime(scope));
+    router.enableAlarmDelivery?.(sessionsRoot);
     async function checkedWorkspace(target, allowMissing = false) {
       const absolute = path.resolve(target);
       if (!inside(workRoot, absolute)) throw httpError(403, '工作区访问被拒绝');
@@ -204,9 +205,14 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
       res.end();
     } finally { await handle?.close(); }
   }
+  // Start only configured owners with an alarm table; no login, browser, or default runtime is needed.
+  for (const owner of config.users) {
+    const file = path.join(dataRoot, 'isolated-users', owner.username, 'sessions', '.butler-wakes.json');
+    if (await fs.stat(file).then(stat => stat.isFile(), error => { if (error.code === 'ENOENT') return false; throw error; })) await userContext(owner);
+  }
   return {
     enabled: true,
-    close: () => auth.close(),
+    close: () => { auth.close(); for (const context of users.values()) void context.then(u => u.router.closeAlarmDelivery?.()); },
     async route(req, res, url) {
       // Static application assets contain no user data. Every dynamic route is handled here.
       if (!/^\/(api(?:\/|$)|events(?:\/|$)|vendor(?:\/|$))/.test(url.pathname)) return false;

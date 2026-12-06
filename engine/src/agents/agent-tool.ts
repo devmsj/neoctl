@@ -7,7 +7,7 @@ import type { ToolRegistry } from "../tools/registry.js";
 import { finalizeAgentTool, runAgent, type RunAgentDependencies } from "../core/run-agent.js";
 import { createLocalAgentTask, updateProgressFromEvent, updateProgressFromMessage, type AgentToolResult, type LocalAgentTask } from "./local-agent-task.js";
 import {
-  GENERAL_PURPOSE_AGENT,
+  GENERAL_PURPOSE_AGENT, BUTLER_EXECUTOR,
   type AgentDefinition,
 } from "./agent-definition.js";
 import { globalTaskStore, type TaskStore } from "../tasks/task-store.js";
@@ -110,7 +110,7 @@ export function createAgentTool(runtime?: AgentToolRuntime): Tool<AgentToolInput
       const toolError = checkToolNames(input, context, runtime);
       if (toolError) return { ok: false, output: { error: toolError } };
 
-      const agent = runtime.agent ?? GENERAL_PURPOSE_AGENT;
+      const agent = context.session?.mode === "butler" ? BUTLER_EXECUTOR : runtime.agent ?? GENERAL_PURPOSE_AGENT;
       const description = input.description ?? input.prompt.slice(0, 80);
       const background = Boolean(input.run_in_background || input.mode === "background" || agent.background);
       const agentId = makeAgentId(input.name ?? agent.agentType);
@@ -533,7 +533,7 @@ export function resumeAgentTask(
   if (task.ownerSessionDir && path.resolve(parentContext.session?.sessionDir ?? "") !== task.ownerSessionDir) return Promise.resolve({ ok: false, error: "Resume the owning main session before resuming this agent." });
 
   // One worker kind: tasks recorded under former kinds (explore, fork) resume as the worker.
-  const agent = runtime.agent ?? GENERAL_PURPOSE_AGENT;
+  const agent = parentContext.session?.mode === "butler" || task.agentType === "executor" ? BUTLER_EXECUTOR : runtime.agent ?? GENERAL_PURPOSE_AGENT;
   const abortController = new AbortController();
 
   if (!taskStore.isTerminal(task)) return Promise.resolve({ ok: false, error: "Only terminal agent tasks can be resumed" });

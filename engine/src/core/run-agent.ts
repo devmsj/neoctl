@@ -215,7 +215,7 @@ export function resolveAgentTools(parentTools: ToolRegistry, agent: AgentDefinit
   const registry = parentTools.clone();
   const allowed = agent.tools;
   // Scheduling is reserved to the main agent, including custom/wildcard agents.
-  const disallowed = new Set([...(agent.disallowedTools ?? []), ...disallowedTools, "subagent_run", "subagent_resume"]);
+  const disallowed = new Set([...(agent.disallowedTools ?? []), ...disallowedTools, "wake_me", "cancel_wake", "list_wakes", "subagent_run", "subagent_resume"]);
   for (const name of registry.names({ includeDisabled: true })) {
     if (disallowed.has(name) || (allowed && !allowed.includes("*") && !allowed.includes(name))) registry.unregister(name);
   }

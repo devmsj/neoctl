@@ -106,6 +106,7 @@ export interface ToolRuntimeOptions {
 }
 
 export interface ToolUseContextSession {
+  mode?: import("../session/session-store.js").SessionMode;
   sessionId: string;
   sessionDir: string;
   rootDir?: string;
