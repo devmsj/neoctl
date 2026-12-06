@@ -57,6 +57,7 @@ const files = [
   'sidebar-actions-browser.test.mjs',
   'split-view-browser.test.mjs',
   'butler-browser.test.mjs',
+  'butler-flag-browser.test.mjs',
   'side-columns-browser.test.mjs',
   'mobile-session-drawer-browser.test.mjs',
   'home-navigation-browser.test.mjs',
