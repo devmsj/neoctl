@@ -44,6 +44,7 @@ import { createOriginalDimensions, originalDimensionFacts } from './image-origin
 import { originalImageResource, generatedImageMetadata, alphaChannelLabel } from './image-result-metadata.mjs'
 import { SESSION_HOST, createSessionHost } from './session-host.mjs'
 import { createSessionState } from './session-state.mjs'
+import { agentViewSnapshot } from './agent-view.mjs'
 import { actionErrorMessage, formatSessionTime, requestError } from './app-actions.mjs'
 import { inject, provide, proxyRefs } from 'vue'
 
@@ -1169,11 +1170,11 @@ function applySync(payload) {
   }
   // Views never mix: a snapshot of another agent's view than the one requested is stale, except the
   // first snapshot of an observing connection that falls back to the main agent (task gone/session switched).
+  // A panel opened on a subagent waits for its stream: its first state request may still answer with the main agent.
   const incomingViewTaskId = String(payload.observing?.taskId || '')
-  if (incomingViewTaskId !== agentView.taskId) {
-    if (incomingViewTaskId || !(acceptingObservationFallback || incomingSessionId !== previousSessionId)) return
-    agentView.taskId = ''
-  }
+  const viewAction = agentViewSnapshot({ requested: agentView.taskId, incoming: incomingViewTaskId, previousSessionId, incomingSessionId, streamFallback: acceptingObservationFallback })
+  if (viewAction === 'ignore') return
+  if (viewAction === 'fallback') agentView.taskId = ''
   const viewChanged = incomingSessionId === previousSessionId && incomingViewTaskId !== String(state.observing?.taskId || '')
   sessionSettingsSyncRevision += 1
   const shouldFollow = transcriptFollow.following || viewChanged
