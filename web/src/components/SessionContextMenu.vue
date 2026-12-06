@@ -101,7 +101,7 @@ onBeforeUnmount(() => {
 .session-context-menu .session-menu-item.is-danger{color:var(--chrome-danger,var(--red))}
 .session-context-menu .session-menu-item .chrome-icon{width:15px;height:15px;flex:0 0 15px}
 .session-context-menu .session-menu-item:is(:hover,:focus-visible){background:var(--chrome-hover)!important;outline:none}
-.session-context-menu .session-menu-item[aria-disabled='true']{color:var(--chrome-muted,var(--muted));opacity:.5;cursor:not-allowed}
+.session-context-menu .session-menu-item:is([aria-disabled='true'],:disabled){color:var(--chrome-muted,var(--muted));opacity:.5;cursor:not-allowed}
 .session-context-menu .session-menu-divider{border:0;border-top:1px solid var(--chrome-line-soft,var(--line));margin:4px 2px}
 .session-flag-swatches{display:flex;align-items:center;gap:7px;padding:6px 6px}
 .session-context-menu .session-flag-swatch{display:grid;place-items:center;flex:0 0 16px;width:16px;height:16px;min-height:0;padding:0;border:0!important;border-radius:50%!important;background:var(--flag)!important;box-shadow:none!important;cursor:pointer;transition:transform .12s ease!important}
