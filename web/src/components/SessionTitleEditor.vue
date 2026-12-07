@@ -44,10 +44,11 @@ function track() {
   const box = anchor.getBoundingClientRect(), style = getComputedStyle(anchor)
   // The list was hidden (a drawer closed, the column folded): leaving the title saves like leaving the field.
   if (!box.width && !box.height) { finish('commit'); return }
-  const height = Math.max(22, Math.round(box.height) + 6)
+  // The field's border + padding (6px) sit outside the title box so the text keeps its exact position.
+  const height = Math.max(24, Math.round(box.height) + 8)
   place.value = {
-    left: `${Math.round(box.left) - 5}px`, top: `${Math.round(box.top + box.height / 2 - height / 2)}px`,
-    width: `${Math.max(80, Math.round(box.width) + 10)}px`, height: `${height}px`,
+    left: `${Math.round(box.left) - 6}px`, top: `${Math.round(box.top + box.height / 2 - height / 2)}px`,
+    width: `${Math.max(80, Math.round(box.width) + 12)}px`, height: `${height}px`,
     fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight, letterSpacing: style.letterSpacing,
   }
   frame = requestAnimationFrame(track)
@@ -82,9 +83,19 @@ onBeforeUnmount(() => {
 <style>
 .session-title-editor{display:flex;flex:1;min-width:0;align-items:center}
 .session-title-editor.is-overlay{position:fixed;z-index:9000;display:flex}
-.session-title-editor .session-title-input{width:100%;min-width:0;height:100%;min-height:22px;margin:0;padding:0 4px;border:1px solid var(--chrome-accent)!important;border-radius:var(--appearance-radius, 4px);background:var(--chrome-surface,var(--panel))!important;color:var(--chrome-text,var(--text));font:inherit;letter-spacing:inherit;box-shadow:0 0 0 2px var(--chrome-accent-soft)!important;outline:none}
-.session-title-editor:not(.is-overlay) .session-title-input{height:auto;padding:1px 5px;font-weight:600}
-.session-title-editor .session-title-input::placeholder{color:var(--chrome-faint,var(--muted));opacity:1}
-.session-title-editor.is-busy .session-title-input{color:var(--chrome-muted,var(--muted));cursor:progress}
 [data-renaming] .quick-title{visibility:hidden}
+/* The overlay is teleported to <body>, outside the chrome-scoped form rules, so the legacy global
+   `input:not(...)` rules of neo-brutalist-soft.css (2px dark border, code font, hard offset focus shadow) and its
+   `* { border-radius: 0 !important }` would win. Important declarations in a cascade layer outrank every unlayered
+   important declaration, so the field keeps the chrome look wherever it is mounted without touching other inputs. */
+@layer session-title-editor {
+  .session-title-editor .session-title-input{box-sizing:border-box!important;width:100%!important;min-width:0!important;height:100%!important;min-height:0!important;margin:0!important;padding:0 5px!important;border:1px solid color-mix(in srgb,var(--chrome-accent) 60%,var(--chrome-line))!important;border-radius:var(--appearance-radius, 5px)!important;background:var(--chrome-surface)!important;color:var(--chrome-text)!important;caret-color:var(--chrome-accent)!important;font:inherit!important;letter-spacing:inherit!important;line-height:normal!important;text-overflow:clip!important;outline:none!important;box-shadow:0 0 0 3px color-mix(in srgb,var(--chrome-accent) 16%,transparent)!important;transform:none!important;transition:border-color .16s ease,box-shadow .16s ease!important;animation:session-title-editor-in .18s ease-out!important}
+  /* In place of a manager card title: same type as `.session-card-title strong`, padding and border pulled outside. */
+  .session-title-editor:not(.is-overlay) .session-title-input{height:auto!important;margin:-1px 0 -1px -6px!important;font-size:calc(14px * var(--appearance-ui-scale, 1))!important;font-weight:500!important;line-height:1.6!important}
+  .session-title-editor .session-title-input::selection{background:color-mix(in srgb,var(--chrome-accent) 26%,transparent)!important;color:inherit!important}
+  .session-title-editor .session-title-input::placeholder{color:var(--chrome-faint)!important;opacity:1!important}
+  .session-title-editor.is-busy .session-title-input{color:var(--chrome-muted)!important;border-color:var(--chrome-line)!important;box-shadow:0 0 0 3px color-mix(in srgb,var(--chrome-accent) 8%,transparent)!important;cursor:progress!important}
+}
+@keyframes session-title-editor-in{from{border-color:var(--chrome-line);box-shadow:0 0 0 0 transparent}}
+@media(prefers-reduced-motion:reduce){@layer session-title-editor{.session-title-editor .session-title-input{transition:none!important;animation:none!important}}}
 </style>
