@@ -7,6 +7,21 @@
 :root[data-theme] .agent-switch-button.observing { color: var(--chrome-accent) !important; }
 .agent-switch-button .agent-tree-icon { width: 17px; height: 17px; }
 :root[data-theme] .agent-switch-button:focus-visible { outline: 1px solid var(--chrome-accent); outline-offset: 2px; }
+/* Running subagents: an accent pill over the glyph's top-right corner (geometry in agent-count.mjs); the glyph is notched around it.
+   Not named *badge*: the soft theme restyles every [class*='badge']. */
+.agent-switch-button { position: relative; }
+.agent-count { position: absolute; z-index: 1; overflow: hidden; border-radius: 999px !important; background: var(--chrome-accent); color: var(--chrome-bg); pointer-events: none; transition: width .18s cubic-bezier(.22, .9, .3, 1); }
+.agent-count-digit { position: absolute; inset: 0; display: grid; place-items: center; font: 700 9px/1 var(--appearance-code-font, ui-monospace, SFMono-Regular, Consolas, monospace); font-variant-numeric: tabular-nums; letter-spacing: -.3px; }
+.agent-count-enter-active { transition: opacity .12s ease, transform .24s cubic-bezier(.34, 1.56, .64, 1); }
+.agent-count-leave-active { transition: opacity .32s ease, transform .32s ease-in; }
+.agent-count-enter-from, .agent-count-leave-to { opacity: 0; transform: scale(.4); }
+/* The number rolls up as it grows and down as it shrinks. */
+.agent-count-roll-up-enter-active, .agent-count-roll-up-leave-active,
+.agent-count-roll-down-enter-active, .agent-count-roll-down-leave-active { transition: transform .22s cubic-bezier(.22, .9, .3, 1), opacity .22s cubic-bezier(.22, .9, .3, 1); }
+.agent-count-roll-up-enter-from, .agent-count-roll-down-leave-to { opacity: 0; transform: translateY(85%); }
+.agent-count-roll-up-leave-to, .agent-count-roll-down-enter-from { opacity: 0; transform: translateY(-85%); }
+.agent-tree-notch { transition: x .32s ease-in, y .32s ease-in, width .32s ease-in, height .32s ease-in, rx .32s ease-in; }
+.agent-tree-notch.open { transition-duration: .18s; transition-timing-function: cubic-bezier(.22, .9, .3, 1); }
 
 /* The menu is the session context menu (same surface, rows and hover); only width and row colour differ. */
 .agent-switch-backdrop { position: fixed; inset: 0; z-index: 9999; }
@@ -51,4 +66,11 @@
   .agent-switch-menu-enter-active,
   .agent-switch-menu-leave-active { transition: none; }
   .transcript.agent-view-entering { animation: none; }
+  /* The badge only fades; size, number and notch change at once. */
+  .agent-count, .agent-tree-notch, .agent-tree-notch.open,
+  .agent-count-roll-up-enter-active, .agent-count-roll-up-leave-active,
+  .agent-count-roll-down-enter-active, .agent-count-roll-down-leave-active { transition: none; }
+  /* !important: the global reduced-motion rule zeroes every transition duration. */
+  .agent-count-enter-active, .agent-count-leave-active { transition: opacity .12s ease !important; }
+  .agent-count-enter-from, .agent-count-leave-to { transform: none; }
 }
