@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { QueryEngine } from "../../src/core/query-engine.js";
 import { resolveAgentTools } from "../../src/core/run-agent.js";
-import { BUTLER_EXECUTOR } from "../../src/agents/agent-definition.js";
+import { BUTLER_EXECUTOR, GENERAL_PURPOSE_AGENT } from "../../src/agents/agent-definition.js";
+import { createAgentTool, type AgentToolRuntime } from "../../src/agents/agent-tool.js";
+import { AgentActivityStore } from "../../src/agents/agent-activity.js";
+import { resolveDelegationMode } from "../../src/agents/delegation-mode.js";
+import { InMemoryAppState } from "../../src/app/app-state.js";
+import { TaskStore, describeWakeConditions } from "../../src/tasks/task-store.js";
+import { finalizeAgentTool } from "../../src/core/run-agent.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { butlerTools } from "../../src/tools/builtins/butler-tools.js";
 import type { ToolUseContext } from "../../src/tools/tool.js";
@@ -91,4 +97,82 @@ test("alarm tools bind mode, owner and subagent identity at execution", async t 
   assert.deepEqual((await call("list_wakes", { sessionId: "A" }, ctx("B", "butler"))).output, []);
   for (const name of ["wake_me", "cancel_wake", "list_wakes"]) for (const context of [ctx("A", "butler", true), ctx("A")]) assert.equal((await call(name, { ...input, wakeId }, context)).ok, false);
   assert.deepEqual((await call("cancel_wake", { wakeId }, ctx("A", "butler"))).output, { wakeId, dueAt });
+});
+
+// --- subagent_run effective mode: one resolver for concurrency and execution ---------------------------------
+
+function delegationFixture(root: string, store: TaskStore) {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let launches = 0;
+  const rt: AgentToolRuntime = {
+    taskStore: store, modelGateway: { async *stream() { throw new Error("runner is faked"); } }, tools: new ToolRegistry(), agentActivityStore: new AgentActivityStore(),
+    agent: { ...GENERAL_PURPOSE_AGENT, requiresReport: false },
+    async *runAgent(options) {
+      launches++;
+      await gate;
+      return { status: "completed", messages: [], terminalReason: "completed",
+        result: finalizeAgentTool({ agentId: options.agentId, agentType: options.agent.agentType, messages: [], durationMs: 1 }) };
+    },
+  };
+  const context = (mode?: "butler") => ({ agentId: "parent", messages: [], appState: new InMemoryAppState("parent", root),
+    session: { mode, sessionId: mode ?? "normal", sessionDir: root } }) as unknown as ToolUseContext;
+  return { rt, release, launches: () => launches, normal: context(), butler: context("butler"), tool: createAgentTool(rt) };
+}
+
+test("butler delegation defaults to background, normal to sync, an explicit choice wins and parallel is not background", () => {
+  const f = delegationFixture(tmpdir(), new TaskStore());
+  assert.equal(BUTLER_EXECUTOR.background, undefined, "the default comes from the resolver, not a background flag that would override explicit sync");
+  type Row = [label: string, input: Record<string, unknown>, normal: "sync" | "background", butler: "sync" | "background", normalConcurrent: boolean, butlerConcurrent: boolean];
+  const rows: Row[] = [
+    ["omitted", {}, "sync", "background", false, true],
+    ["mode=sync", { mode: "sync" }, "sync", "sync", false, false],
+    ["run_in_background=false", { run_in_background: false }, "sync", "sync", false, false],
+    ["mode=background", { mode: "background" }, "background", "background", true, true],
+    ["run_in_background=true", { run_in_background: true }, "background", "background", true, true],
+    ["parallel alone", { parallel: true }, "sync", "background", true, true],
+    ["parallel + mode=sync", { parallel: true, mode: "sync" }, "sync", "sync", true, true],
+    ["parallel + run_in_background=false", { parallel: true, run_in_background: false }, "sync", "sync", true, true],
+    ["parallel=false", { parallel: false }, "sync", "background", false, true],
+    ["mode=sync + run_in_background=true (background wins, never blocks by accident)", { mode: "sync", run_in_background: true }, "background", "background", true, true],
+  ];
+  for (const [label, input, normalMode, butlerMode, normalConcurrent, butlerConcurrent] of rows) {
+    for (const [name, context, mode, concurrent] of [["normal", f.normal, normalMode, normalConcurrent], ["butler", f.butler, butlerMode, butlerConcurrent]] as const) {
+      assert.equal(resolveDelegationMode(input, context), mode, `${name}: ${label}`);
+      assert.equal(f.tool.isConcurrencySafe!(input as never, context), concurrent, `${name} concurrency: ${label}`);
+    }
+  }
+  // A worker definition does not turn its caller into a butler.
+  f.rt.agent = { ...BUTLER_EXECUTOR, background: true };
+  assert.equal(f.tool.isConcurrencySafe!({ prompt: "p" }, f.normal), false);
+});
+
+test("the execution branch follows the resolver: butler returns a receipt at once, explicit sync waits, normal waits", async () => {
+  const root = await mkdtemp(join(tmpdir(), "butler-delegation-"));
+  const store = new TaskStore();
+  store.bindSession(root);
+  const f = delegationFixture(root, store);
+  try {
+    const receipt = await f.tool.call!({ prompt: "p", description: "butler default" }, f.butler, {});
+    const output = receipt.output as Record<string, unknown>;
+    assert.equal(output.status, "async_launched");
+    assert.equal(output.wake, describeWakeConditions(), "the wake line is generated by code from the wake policy");
+    assert.match(String(output.wake), /draft/);
+    assert.equal(store.get(output.task_id as string)?.notified, false, "a background task is announced when it ends");
+
+    const settled: string[] = [];
+    const calls = [
+      f.tool.call!({ prompt: "p", description: "butler sync", mode: "sync" }, f.butler, {}).then((r) => { settled.push("butler sync"); return r; }),
+      f.tool.call!({ prompt: "p", description: "normal default" }, f.normal, {}).then((r) => { settled.push("normal default"); return r; }),
+    ];
+    const normalBackground = await f.tool.call!({ prompt: "p", description: "normal explicit background", run_in_background: true }, f.normal, {});
+    assert.equal((normalBackground.output as { status: string }).status, "async_launched");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(settled, [], "sync calls wait for the worker");
+    f.release();
+    const results = await Promise.all(calls);
+    // The butler executor requires a subagent_report; the faked runner sends none, so that worker is "incomplete" - but it did wait.
+    assert.deepEqual(results.map((r) => (r.output as { status: string }).status), ["incomplete", "completed"]);
+    assert.equal(f.launches(), 4);
+  } finally { f.release(); store.flush(); await rm(root, { recursive: true, force: true }); }
 });

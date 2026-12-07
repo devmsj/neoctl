@@ -70,6 +70,8 @@ export interface LocalAgentTask {
   result?: AgentToolResult;
   error?: string;
   notified: boolean;
+  /** Process-local sync claim: suppress duplicate wakes in memory, but never persist it as delivery. */
+  awaitingSyncDelivery?: boolean;
   retain: boolean;
   abortController?: AbortController;
   pendingMessages: Message[];

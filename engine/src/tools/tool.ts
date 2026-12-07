@@ -66,6 +66,8 @@ export interface ToolResult {
   ok: boolean;
   output: unknown;
   summary?: string;
+  /** Internal receipt, kept even when the model-facing output is truncated. */
+  taskDelivery?: { taskId: string; runGeneration: number };
   newMessages?: Message[];
   contextModifier?: (context: ToolUseContext) => ToolUseContext;
   mcpMeta?: {
@@ -118,6 +120,10 @@ export interface ToolUseContext {
   /** Runtime-owned marker: child agents may not delegate or resume other agents. */
   isSubagent?: boolean;
   toolUseId?: string;
+  /** Identity of this tool batch; per-call recovery records expire with it. */
+  toolBatch?: object;
+  /** Parent query commits task-delivery receipts after its history writer consumes the message. */
+  trackTaskDelivery?: boolean;
   abortSignal?: AbortSignal;
   tools: ToolRegistryLike;
   appState: AppStatePort;
@@ -170,6 +176,13 @@ export interface Tool<TInput = unknown> {
   isDestructive?(input: TInput, context: ToolUseContext): boolean;
   interruptBehavior?(input: TInput, context: ToolUseContext): "cancel" | "block";
   backfillObservableInput?(input: TInput, context: ToolUseContext): unknown;
+  /**
+   * Called synchronously when the parent run was aborted while this call had not settled and its late result
+   * would be discarded. Return a structured result to record in history instead of a generic synthetic failure
+   * (e.g. "the delegated task is detached/cancelled: task_id ..."); undefined keeps the generic repair.
+   * context.toolUseId identifies the call. Must not throw or await.
+   */
+  interruptedResult?(request: ToolUseRequest, context: ToolUseContext): ToolResult | undefined;
 
   execute?(input: TInput, context: ToolUseContext): Promise<ToolResult>;
   call?(input: TInput, context: ToolUseContext, options: ToolCallOptions<TInput>): Promise<ToolResult>;

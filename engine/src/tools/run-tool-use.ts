@@ -64,6 +64,8 @@ export async function runToolUse(
       return [{ message: createToolResultMessage(request, false, { error: decision.reason ?? "Tool use denied" }) }];
     }
 
+    // Approval/validation can finish after cancellation. Never start work in an already-closed batch.
+    if (context.abortSignal?.aborted) return [{ message: createToolResultMessage(request, false, { error: "Tool use aborted before execution" }) }];
     const sanitizedInput = stripToolRuntimeInput(customValidation.value, tool);
     const result = await callTool(tool, sanitizedInput, contextWithToolUseId, {
       canUseTool: options.canUseTool,
@@ -71,19 +73,7 @@ export async function runToolUse(
       onProgress,
     });
 
-    const safeResult = { ...result, output: redactWithRegistry(contextWithToolUseId.secretRedactions, result.output), summary: redactWithRegistry(contextWithToolUseId.secretRedactions, result.summary) };
-    // Render first: custom image renderers need the structured result, but their
-    // final textual output must pass through the same budget/persistence path.
-    const rendered = tool.renderToolResultMessage?.(safeResult, request);
-    const resultMessage = rendered ?? createToolResultMessage(request, safeResult.ok,
-      tool.mapResult ? tool.mapResult(safeResult, request) : safeResult.output);
-    for (const block of resultMessage.blocks) {
-      if (block.type !== "tool_result") continue;
-      block.output = await processToolOutput(tool, request,
-        redactWithRegistry(contextWithToolUseId.secretRedactions, block.output), contextWithToolUseId);
-    }
-    resultMessage.metadata = { ...resultMessage.metadata, toolResultBudgetApplied: true };
-    const normalizedResult = context.imageStore ? await context.imageStore.persistMessage(resultMessage) : resultMessage;
+    const normalizedResult = await renderToolOutcome(tool, request, result, contextWithToolUseId);
     updates.push({ message: normalizedResult, context: result.contextModifier?.(contextWithToolUseId) });
 
     for (const message of result.newMessages ?? []) {
@@ -101,6 +91,36 @@ export async function runToolUse(
         }),
       },
     ];
+  }
+}
+
+// Normal settlement and interrupted history repair can race while an output file is being written.
+// Share the rendering promise within this batch, including redaction, budgeting and persistence.
+const batchRenders = new WeakMap<object, Map<string, Promise<Message>>>();
+export function renderToolOutcome(tool: Tool, request: ToolUseRequest, result: ToolResult, context: ToolUseContext): Promise<Message> {
+  if (!context.toolBatch || !tool.interruptedResult) return render();
+  let renders = batchRenders.get(context.toolBatch);
+  if (!renders) batchRenders.set(context.toolBatch, renders = new Map());
+  const existing = renders.get(request.id);
+  if (existing) return existing;
+  const pending = render();
+  renders.set(request.id, pending);
+  return pending;
+
+  async function render(): Promise<Message> {
+    const safeResult = { ...result, output: redactWithRegistry(context.secretRedactions, result.output), summary: redactWithRegistry(context.secretRedactions, result.summary) };
+    // Render first: custom image renderers need the structured result, but their
+    // final textual output must pass through the same budget/persistence path.
+    const rendered = tool.renderToolResultMessage?.(safeResult, request);
+    const resultMessage = rendered ?? createToolResultMessage(request, safeResult.ok,
+      tool.mapResult ? tool.mapResult(safeResult, request) : safeResult.output);
+    for (const block of resultMessage.blocks) {
+      if (block.type !== "tool_result") continue;
+      block.output = await processToolOutput(tool, request,
+        redactWithRegistry(context.secretRedactions, block.output), context);
+    }
+    resultMessage.metadata = { ...resultMessage.metadata, toolResultBudgetApplied: true, ...(result.taskDelivery ? { taskDelivery: result.taskDelivery } : {}) };
+    return context.imageStore ? await context.imageStore.persistMessage(resultMessage) : resultMessage;
   }
 }
 

@@ -170,6 +170,15 @@ export class AgentActivityStore {
     return activity;
   }
 
+  /** A synchronous run whose caller stopped waiting continues as a background run. */
+  markBackground(agentId: string): void {
+    const activity = this.activities.get(agentId);
+    if (!activity || activity.mode === "background") return;
+    activity.mode = "background";
+    activity.updatedAt = new Date().toISOString();
+    this.push(activity, { kind: "status", title: "detached to background", detail: "The caller stopped waiting; the run continues.", status: "running" });
+  }
+
   recordEvent(agentId: string, event: AgentEvent): void {
     this.recordLive(agentId, event);
     for (const listener of this.eventListeners) {

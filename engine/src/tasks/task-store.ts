@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { INTERRUPTED_TASK_ERROR, loadTasks, loadTasksAsync, persistTask, type LoadedTasks, type TaskLoadSummary, type RecoverableTask } from "./task-persistence.js";
 import { createParentAgentMessage, userDisplayText, type Message } from "../types/messages.js";
-import { advanceParentCursor, formatProgressDelta, progressDelta } from "../agents/progress-journal.js";
+import { advanceParentCursor, formatProgressDelta, progressDelta, type ProgressMilestone } from "../agents/progress-journal.js";
 import { agentRunDurationMs, writeLocalAgentTaskOutput, type AgentMessageReceipt, type AgentToolResult, type LocalAgentTask, type LocalAgentTaskStatus } from "../agents/local-agent-task.js";
 
 export class TaskStore {
@@ -176,13 +176,17 @@ export class TaskStore {
 
   queueMessageInSession(agentNameOrId: string, text: string, sessionDir?: string): { ok: true; task: LocalAgentTask; receipt: AgentMessageReceipt } | { ok: false; error: string } {
     const owner = sessionDir ? resolve(sessionDir) : undefined;
-    const tasks = this.listInSession(owner);
-    const agentId = tasks.find((task) => task.names?.includes(agentNameOrId))?.agentId
-      ?? this.agentNames.get(`${owner ?? ""}\0${agentNameOrId}`)
-      ?? tasks.find((task) => task.agentId === agentNameOrId)?.agentId;
-    if (!agentId) return { ok: false, error: `Unknown agent: ${agentNameOrId}` };
-    const task = tasks.find((task) => task.agentId === agentId);
-    if (!task) return { ok: false, error: `No task found for agent: ${agentNameOrId}` };
+    // Only this session's tasks are candidates: another session's task/agent ids and names are unknown here.
+    const tasks = this.listInSession(owner).filter(task => task.type === "agent");
+    // Exact identifiers first (task_id, then agent_id), then the alias/name; an alias never shadows an id.
+    const byName = () => {
+      const named = tasks.find((task) => task.names?.includes(agentNameOrId))?.agentId ?? this.agentNames.get(`${owner ?? ""}\0${agentNameOrId}`);
+      return named ? tasks.find((task) => task.agentId === named) : undefined;
+    };
+    const task = tasks.find((candidate) => candidate.taskId === agentNameOrId)
+      ?? tasks.find((candidate) => candidate.agentId === agentNameOrId)
+      ?? byName();
+    if (!task) return { ok: false, error: `Unknown agent or task: ${agentNameOrId}` };
     if (task.pendingMessages.length >= 256) return { ok: false, error: "Agent inbox is full (256 pending messages); retry after delivery or resume" };
     if (text.length > 16 * 1024) return { ok: false, error: "Agent message exceeds 16384 characters; split it into smaller messages" };
     const message = createParentAgentMessage(text, "message");
@@ -322,6 +326,7 @@ export class TaskStore {
     task.completedAt = undefined;
     task.startedAt = undefined;
     task.durationMs = undefined;
+    task.awaitingSyncDelivery = false;
     task.notified = false;
     // Replace the stable output file so it cannot masquerade as the new generation's result.
     this.persistTerminalOutput(task);
@@ -361,15 +366,17 @@ export class TaskStore {
     controller?.abort(reason);
   }
 
-  markNotified(taskId: string): void {
+  markNotified(taskId: string, runGeneration?: number): void {
     const task = this.require(taskId);
-    if (task.notified || !this.isTerminal(task)) return;
+    if (runGeneration !== undefined && task.runGeneration !== runGeneration) return;
+    if ((task.notified && !task.awaitingSyncDelivery) || !this.isTerminal(task)) return;
     // Collection is read-only. Commit the acknowledgement before exposing it in
     // memory; a failed atomic write must leave the completion retryable.
-    const acknowledged = { ...task, notified: true, updatedAt: new Date().toISOString() };
+    const acknowledged = { ...task, awaitingSyncDelivery: false, notified: true, updatedAt: new Date().toISOString() };
     // The completion notification carries the final report: the main agent has now seen this run.
     advanceParentCursor(acknowledged);
     persistTask(acknowledged);
+    task.awaitingSyncDelivery = false;
     task.notified = true;
     task.updatedAt = acknowledged.updatedAt;
     task.parentCursor = acknowledged.parentCursor;
@@ -407,10 +414,10 @@ export class TaskStore {
     for (const task of this.tasks.values()) {
       if (task.ownerSessionDir !== owner || task.type !== "agent") continue;
       if (this.isTerminal(task)) {
-        if (!task.notified && (task.status === "completed" || task.status === "failed")) keys.push(`${task.taskId}:${task.runGeneration}:${task.status}`);
+        if (!task.notified && wakesOnTerminalStatus(task.status)) keys.push(`${task.taskId}:${task.runGeneration}:${task.status}`);
         continue;
       }
-      const blocking = progressDelta(task).milestones.filter((milestone) => milestone.status !== "draft").at(-1);
+      const blocking = progressDelta(task).milestones.filter((milestone) => wakesOnReportStatus(milestone.status)).at(-1);
       if (blocking) keys.push(`${task.taskId}:${task.runGeneration}:report:${blocking.seq}`);
     }
     return keys;
@@ -507,6 +514,35 @@ export class TaskStore {
     for (const waiter of [...this.waiters]) waiter();
     for (const subscriber of [...this.subscribers]) subscriber();
   }
+}
+
+/**
+ * The single definition of what wakes an idle main agent, shared by wakeCandidates and the text the main agent
+ * is shown (background launch receipt, tool rules), so the promise and the behaviour cannot drift apart.
+ */
+export const WAKE_POLICY = {
+  /** Finished runs that wake. A stopped (killed) run never does: whoever stopped it already knows. */
+  terminalStatuses: ["completed", "failed"] as const satisfies readonly LocalAgentTaskStatus[],
+  /** Report statuses of a still-running agent that do NOT wake; every other one (completed, incomplete = blocked) does. */
+  reportStatuses: { draft: false, completed: true, incomplete: true } satisfies Record<ProgressMilestone["status"], boolean>,
+};
+
+export function wakesOnTerminalStatus(status: LocalAgentTaskStatus): boolean {
+  return (WAKE_POLICY.terminalStatuses as readonly string[]).includes(status);
+}
+
+export function wakesOnReportStatus(status: ProgressMilestone["status"]): boolean {
+  return WAKE_POLICY.reportStatuses[status];
+}
+
+/** Human/model-readable wake conditions generated from WAKE_POLICY. */
+export function describeWakeConditions(): string {
+  const reports = Object.entries(WAKE_POLICY.reportStatuses);
+  const wakingReports = reports.filter(([, wakes]) => wakes).map(([status]) => status);
+  const silentReports = reports.filter(([, wakes]) => !wakes).map(([status]) => status).join("/");
+  return `After your turn ends, an idle session with automatic wakes enabled is eligible for a wake when this task reaches ${WAKE_POLICY.terminalStatuses.join(" or ")}`
+    + `, or if it sends a ${wakingReports.join("/")} (blocking) report; ${silentReports} reports and stopped (killed) runs never wake you`
+    + " (pending notifications reach you before your next model request, even if a wake is suppressed or capped). No polling needed: end your turn and act when the notification arrives.";
 }
 
 export function isTerminalStatus(status: LocalAgentTaskStatus): boolean {

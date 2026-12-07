@@ -143,7 +143,7 @@ export function serializeTask(task: RecoverableTask, options: { includeMessages?
       if (!Number.isSafeInteger(entry.runGeneration) || entry.runGeneration < 1) throw new Error("Invalid delivery generation");
       return { message: messages([entry.message])[0], runGeneration: entry.runGeneration };
     }),
-    result: result(task.result), error: task.error, notified: task.notified === true, retain: task.retain, runGeneration: task.runGeneration,
+    result: result(task.result), error: task.error, notified: task.notified === true && !task.awaitingSyncDelivery, retain: task.retain, runGeneration: task.runGeneration,
     parentCursor: cursor(task.parentCursor),
     executionOptions: execution(task.executionOptions), names: task.names?.filter((n) => typeof n === "string"),
     messageReceipts: task.messageReceipts?.map((r) => ({ id: r.id, messageId: r.messageId, status: r.status, queuedAt: r.queuedAt, deliveredAt: r.deliveredAt, runGeneration: r.runGeneration })),

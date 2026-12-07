@@ -82,3 +82,25 @@ test("reports arriving during a tool round are injected before the next request,
   assert.ok(index > second.findIndex((message) => message.role === "tool_result"), "after the tool result it followed");
   assert.match(textOf(second[index]!), /type="progress">\nstatus: running\nreport \(draft\): half done/);
 }));
+
+test("restart after one terminal notification was journaled but before ACK: no duplicate and no loss of the next one", () => withEngine(async dir => {
+  const fake = fakeSource();
+  const requests: ModelRequest[] = [];
+  const gateway = { async *stream(request: ModelRequest): AsyncIterable<ModelStreamEvent> {
+    requests.push(request); yield { type: "assistant_message", message: createTextMessage("assistant", "ok") };
+  } };
+  const make = (resume: boolean) => new QueryEngine({ model: "test", tools: new ToolRegistry(), modelGateway: gateway,
+    session: { rootDir: dir, sessionId: "restart-notification", resume }, taskNotificationSource: fake.source,
+    compactor: { async compact(messages: Message[]) { return { messages, changed: false }; } } });
+  for (const id of ["one", "two"]) fake.completions.push({ taskId: id, agentId: id, runGeneration: 1, type: "agent", status: "completed", content: id });
+  for await (const event of make(false).sendUserText("first")) {
+    if (event.type === "message" && event.message.metadata?.taskDelivery) break; // first append committed, generator never resumes to ACK
+  }
+  assert.deepEqual(fake.notified, []);
+  assert.equal(requests.length, 0);
+  const restarted = make(true);
+  await collect(restarted.sendUserText("retry"));
+  assert.deepEqual(fake.notified, ["one", "two"]);
+  const restored = requests[0].messages.filter(m => m.metadata?.taskDelivery);
+  assert.deepEqual(restored.map(m => m.metadata?.taskDelivery), [{ taskId: "one", runGeneration: 1 }, { taskId: "two", runGeneration: 1 }]);
+}));

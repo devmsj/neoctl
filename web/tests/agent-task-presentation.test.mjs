@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { agentTaskResult, agentTaskArchives, agentTaskDelivery, agentToolStatus, agentTaskNeedsResume, agentRunElapsedMs } from '../src/agent-task-presentation.mjs'
+import { agentCommStatus, agentTaskResult, agentTaskArchives, agentTaskDelivery, agentToolStatus, agentTaskNeedsResume, agentRunElapsedMs } from '../src/agent-task-presentation.mjs'
 
 test('running generation never exposes stale result; archives are separate and bounded', () => {
  const task = { status: 'running', runGeneration: 5, result: { content: 'old' }, runHistory: Array.from({length:5},(_,i)=>({runGeneration:i+1,status:'completed',result:{content:'old'}})) }
@@ -38,4 +38,10 @@ test('queued for resume and unknown are never green completed', () => {
  assert.deepEqual(agentToolStatus({...line,titleStatus:'failure'}), { key: 'failed', label: '失败' })
  assert.equal(agentToolStatus({toolName:'subagent_run'}).key,'unknown')
  assert.equal(agentToolStatus({...line,toolDisplay:{facts:[{label:'任务状态',value:'future_status'}]}}).key,'unknown')
+})
+
+test('interrupted delegations distinguish a continuing background worker from cancellation', () => {
+ assert.deepEqual(agentCommStatus('detached'), ['已转后台继续运行', ''])
+ assert.deepEqual(agentCommStatus('cancelled'), ['已取消', 'warn'])
+ assert.equal(agentCommStatus('unrecognized'), null)
 })

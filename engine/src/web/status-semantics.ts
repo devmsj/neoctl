@@ -2,11 +2,11 @@
 export type StatusDomain = 'call' | 'task' | 'delivery' | 'readiness' | 'completeness' | 'launch';
 const labels: Record<StatusDomain, Record<string, string>> = {
   call: { running: '调用中', success: '调用成功', failed: '调用失败' },
-  task: { pending: '排队中', running: '运行中', completed: '已完成', failed: '失败', killed: '已停止' },
+  task: { pending: '排队中', running: '运行中', completed: '已完成', failed: '失败', killed: '已停止', cancelled: '已取消' },
   delivery: { queued: '已入队', queued_for_resume: '已入队，待显式续跑', delivered: '已交付', not_queued: '未入队', failed: '投递失败' },
   readiness: { ready: '结果已就绪', not_ready: '暂无终态结果' },
   completeness: { completed: '完整', incomplete: '不完整' },
-  launch: { async_launched: '已异步启动', resumed: '已启动续跑' },
+  launch: { async_launched: '已异步启动', resumed: '已启动续跑', detached: '已转后台继续运行' },
 };
 export function statusText(domain: StatusDomain, value: unknown): string {
   if (value === undefined || value === null || value === '') return '未提供';
@@ -38,7 +38,7 @@ export function subagentStatusFacts(name: string, output: unknown, ok?: boolean)
     add('消息交付', 'delivery', delivery);
     if (['queued', 'queued_for_resume'].includes(delivery)) facts.push({ label: '交付说明', value: '仅入队，不代表已交付或完成' });
     if (delivery === 'delivered') facts.push({ label: '交付说明', value: '已进入模型上下文，不代表采纳或完成' });
-  } else if (['async_launched', 'resumed'].includes(data.status)) add('启动状态', 'launch', data.status);
+  } else if (['async_launched', 'resumed', 'detached'].includes(data.status)) add('启动状态', 'launch', data.status);
   else if (name === 'subagent_run' && ['completed', 'incomplete'].includes(data.status)) add('结果完整性', 'completeness', data.status);
   else if (name !== 'subagent_list') add('任务状态', 'task', data.status);
   if (name === 'subagent_output' || data.retrieval_status !== undefined) add('结果就绪', 'readiness', data.retrieval_status);

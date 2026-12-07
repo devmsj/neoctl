@@ -47,3 +47,12 @@ export function callStatus(line) {
   if (line?.titleStatus === 'failure' || line?.titleStatus === 'failed' || line?.kind === 'error' || !!line?.toolError) return { key: 'failed', label: '失败' }
   return line?.titleStatus === 'success' ? { key: 'completed', label: '完成' } : { key: 'unknown', label: '未提供' }
 }
+
+const STATUS = {
+  queued: ['已入队', ''], queued_for_resume: ['待续跑', 'warn'], resumed: ['已续跑', ''], async_launched: ['后台运行', ''], detached: ['已转后台继续运行', ''],
+  draft: ['', ''], completed: ['已完成', 'ok'], incomplete: ['未完成', 'warn'], failed: ['失败', 'bad'], killed: ['已停止', 'warn'], cancelled: ['已取消', 'warn'],
+}
+export function agentCommStatus(code) {
+  const value = STATUS[code]
+  return value?.[0] ? value : null
+}

@@ -10,10 +10,12 @@ import {
   GENERAL_PURPOSE_AGENT, BUTLER_EXECUTOR,
   type AgentDefinition,
 } from "./agent-definition.js";
-import { globalTaskStore, type TaskStore } from "../tasks/task-store.js";
+import { describeWakeConditions, globalTaskStore, type TaskStore } from "../tasks/task-store.js";
 import { globalAgentActivityStore, type AgentActivityStore } from "./agent-activity.js";
 import path from "node:path";
 import { AGENT_REPORT_TOOL_NAME } from "./agent-report-tool.js";
+import { isUserInterjectAbort } from "../core/abort-reason.js";
+import { resolveDelegationMode } from "./delegation-mode.js";
 
 export const AGENT_TOOL_NAME = "subagent_run";
 const SUBAGENT_WALL_TIMEOUT_PREFIX = "Subagent wall-clock timeout";
@@ -21,10 +23,10 @@ const SUBAGENT_WALL_TIMEOUT_PREFIX = "Subagent wall-clock timeout";
 export const AGENT_TOOL_PROMPT_RULES = [
   "Subagents do not inherit your conversation; the prompt must state goal, relevant files, constraints, allowed edits and expected output.",
   "Tools: a worker uses the configured worker tool set; block the ones it must not use with disallowed_tools (e.g. [\"file_edit\",\"file_write\"] for read-only work). Unknown names are rejected. subagent_report is always available; subagent_run/subagent_resume never are.",
-  "Concurrency: parallel=true runs several sync calls of one turn concurrently; run_in_background (or mode=background) returns a task_id immediately. Otherwise calls run one after another. Runs have no wall-clock limit unless AGENT_SUBAGENT_WALL_TIMEOUT_MS is set.",
+  "Execution mode: mode / run_in_background override the session default. If both are supplied and disagree, background wins. When omitted, a butler session runs it in the background (a task_id returns at once) and a normal session runs it synchronously (you wait for the report). parallel=true only lets several sync calls of one turn run concurrently; it is NOT background. Sync calls without parallel run one after another. If the user interrupts your wait to send a message immediately, the worker keeps running as a background task and its notification reaches you later; pause or stop while waiting ends the sync worker instead; stop-all also ends background workers. Runs have no wall-clock limit unless AGENT_SUBAGENT_WALL_TIMEOUT_MS is set.",
   "Subagents cannot reach sibling agents; you relay every cross-agent question, decision and interface change. Give workers disjoint write scopes and settle shared contracts first.",
   "Workers report through subagent_report: draft for progress (does not pause), incomplete for a blocking question (ends the run; decide, then subagent_resume). Send additions with subagent_message; queued or delivered is not proof of implementation.",
-  "Background workers' reports, repeated tool failures and completions are added to your context as task notifications before your next model request. When your turn has ended, a finished, failed or blocked (incomplete report) background worker wakes you with a new turn that carries its notification (drafts never wake you), so you need not poll or wait for background work: end your turn and act when woken. Use subagent_get for a worker's current state and what changed since your last check (wait_ms waits for the next change); never fabricate results before completion.",
+  `Background workers' reports, repeated tool failures and completions are added to your context as task notifications before your next model request. After a background launch, end your turn: do not poll or wait. ${describeWakeConditions()} Use subagent_get for a worker's current state and what changed since your last check (wait_ms waits for the next change); never fabricate results before completion.`,
 ].join("\n");
 
 export interface AgentToolInput {
@@ -58,6 +60,7 @@ export interface AgentToolRuntime {
 }
 
 export function createAgentTool(runtime?: AgentToolRuntime): Tool<AgentToolInput> {
+  const delegations = new DelegationRegistry();
   return {
     name: AGENT_TOOL_NAME,
     searchHint: "delegate work to a subagent",
@@ -72,11 +75,11 @@ export function createAgentTool(runtime?: AgentToolRuntime): Tool<AgentToolInput
         description: { type: "string", description: "Short task label for progress and task lists." },
         model: { type: "string" },
         disallowed_tools: { type: "array", items: { type: "string" }, description: "Configured tools this subagent must not use. Omit for its default tool set." },
-        run_in_background: { type: "boolean" },
-        name: { type: "string", description: "Optional stable name for later subagent_message routing." },
-        mode: { type: "string", enum: ["sync", "background"], description: "sync (default) or background." },
+        run_in_background: { type: "boolean", description: "true: launch in the background and return a task_id at once; false: wait for the result. Omitted: follows the session default (see mode). If mode disagrees, background wins." },
+        name: { type: "string", description: "Optional stable name for later subagent_message routing (a task_id or agent_id also routes)." },
+        mode: { type: "string", enum: ["sync", "background"], description: "sync (wait for the report) or background (return a task_id at once; end your turn and act on the notification). Omitted: background in a butler session, sync in a normal session. If both fields are supplied and disagree, background wins." },
         cwd: { type: "string", description: "Working directory for child tools (list/read/exec); resolved against parent cwd if relative." },
-        parallel: { type: "boolean", description: "Set true when launching multiple independent agents in the same turn so they run concurrently." },
+        parallel: { type: "boolean", description: "Set true when launching multiple independent SYNC agents in the same turn so they run concurrently. It does not make a call background: you still wait for every result." },
       },
       required: ["prompt"],
       additionalProperties: false,
@@ -84,8 +87,9 @@ export function createAgentTool(runtime?: AgentToolRuntime): Tool<AgentToolInput
     outputSchema: {
       type: "object",
       properties: {
-        status: { type: "string", enum: ["completed", "incomplete", "async_launched"] },
+        status: { type: "string", enum: ["completed", "incomplete", "async_launched", "detached", "cancelled", "failed"] },
         task_id: { type: "string" },
+        wake: { type: "string", description: "Background launch/detach receipts: when the runtime wakes you (generated from the wake policy)." },
       },
     },
     metadata: { readOnly: false, concurrent: true, visible: true, requiresApproval: false, searchHint: "delegate subagent work" },
@@ -97,8 +101,13 @@ export function createAgentTool(runtime?: AgentToolRuntime): Tool<AgentToolInput
       if (value.mode !== undefined && !["sync", "background"].includes(value.mode)) throw new Error("mode must be sync or background");
       return value;
     },
-    isConcurrencySafe(input) {
-      return Boolean(input.run_in_background || input.mode === "background" || input.parallel === true);
+    // The same resolver as the execution branch in call(): a background call never blocks the batch; `parallel` only overlaps sync calls.
+    isConcurrencySafe(input, context) {
+      return resolveDelegationMode(input, context) === "background" || input.parallel === true;
+    },
+    interruptedResult(request, context) {
+      const record = delegations.take({ ...context, toolUseId: request.id });
+      return record ? interruptedDelegationResult(record) : undefined;
     },
     async call(input, context, options) {
       if (!runtime) {
@@ -107,21 +116,97 @@ export function createAgentTool(runtime?: AgentToolRuntime): Tool<AgentToolInput
       if (context.isSubagent) {
         return { ok: false, output: { error: "Subagents cannot delegate additional agents; ask the main agent to coordinate." } };
       }
+      if (context.abortSignal?.aborted) return { ok: false, output: { error: "Delegation aborted before launch" } };
       const toolError = checkToolNames(input, context, runtime);
       if (toolError) return { ok: false, output: { error: toolError } };
 
-      const agent = context.session?.mode === "butler" ? BUTLER_EXECUTOR : runtime.agent ?? GENERAL_PURPOSE_AGENT;
+      const agent = selectDelegationAgent(context, runtime);
       const description = input.description ?? input.prompt.slice(0, 80);
-      const background = Boolean(input.run_in_background || input.mode === "background" || agent.background);
       const agentId = makeAgentId(input.name ?? agent.agentType);
 
-      if (background) {
-        return launchAsyncAgent({ input, context, options, runtime, agent, agentId, description });
+      if (resolveDelegationMode(input, context) === "background") {
+        return launchAsyncAgent({ input, context, options, runtime, agent, agentId, description, delegations });
       }
 
-      return runSyncAgent({ input, context, options, runtime, agent, agentId, description });
+      return runSyncAgent({ input, context, options, runtime, agent, agentId, description, delegations });
     },
   };
+}
+
+function selectDelegationAgent(context: ToolUseContext | undefined, runtime: AgentToolRuntime | undefined): AgentDefinition {
+  return context?.session?.mode === "butler" ? BUTLER_EXECUTOR : runtime?.agent ?? GENERAL_PURPOSE_AGENT;
+}
+
+/** What became of a synchronous delegation whose caller stopped waiting, as seen by the parent's history. */
+interface DelegationRecord {
+  taskId: string;
+  agentId: string;
+  runGeneration: number;
+  /** running: the caller waits; detached: the caller stopped waiting and the run continues as a background task; cancelled: the run is being stopped. */
+  state: "running" | "detached" | "cancelled";
+  reason?: string;
+  /** The result the call returned (or is about to return) to its caller. */
+  final?: ToolResult;
+}
+
+/** Keep launch outcomes only for this tool batch (direct callers without a batch use their signal). */
+class DelegationRegistry {
+  private readonly bySignal = new WeakMap<object, Map<string, DelegationRecord>>();
+
+  register(context: ToolUseContext, record: DelegationRecord): DelegationRecord | undefined {
+    const signal = context.toolBatch ?? context.abortSignal;
+    if (!signal || !context.toolUseId) return undefined;
+    let records = this.bySignal.get(signal);
+    if (!records) this.bySignal.set(signal, records = new Map());
+    records.set(context.toolUseId, record);
+    return record;
+  }
+
+  take(context: ToolUseContext): DelegationRecord | undefined {
+    const key = context.toolBatch ?? context.abortSignal;
+    const records = key ? this.bySignal.get(key) : undefined;
+    const record = context.toolUseId ? records?.get(context.toolUseId) : undefined;
+    if (record) records!.delete(context.toolUseId!);
+    return record;
+  }
+}
+
+function detachedDelegationResult(taskId: string, agentId: string, runGeneration: number): ToolResult {
+  return {
+    ok: true,
+    output: {
+      status: "detached",
+      task_id: taskId,
+      agent_id: agentId,
+      run_generation: runGeneration,
+      mode: "background",
+      reason: "user_interjected",
+      note: "The user interrupted your wait. This worker was not stopped: it keeps running as a background task; its result is not in this tool result. Do not relaunch it.",
+      wake: describeWakeConditions(),
+    },
+  };
+}
+
+function cancelledDelegationResult(record: Pick<DelegationRecord, "taskId" | "agentId" | "runGeneration" | "reason">): ToolResult {
+  return {
+    ok: false,
+    output: {
+      status: "cancelled",
+      task_id: record.taskId,
+      agent_id: record.agentId,
+      run_generation: record.runGeneration,
+      error: "The run was interrupted before this worker returned; the worker is being stopped.",
+      ...(record.reason ? { reason: record.reason } : {}),
+    },
+  };
+}
+
+/** The structured outcome recorded in the parent's history when its run is aborted while the call is unsettled. */
+function interruptedDelegationResult(record: DelegationRecord): ToolResult {
+  if (record.state === "detached") return detachedDelegationResult(record.taskId, record.agentId, record.runGeneration);
+  // The call finished just before the abort but its result could not be delivered: record the real result, not a guess.
+  if (record.final) return record.final;
+  return { ...cancelledDelegationResult(record), taskDelivery: { taskId: record.taskId, runGeneration: record.runGeneration } };
 }
 
 async function runSyncAgent(input: {
@@ -132,12 +217,16 @@ async function runSyncAgent(input: {
   agent: AgentDefinition;
   agentId: string;
   description: string;
+  delegations: DelegationRegistry;
 }): Promise<ToolResult> {
   const taskStore = input.runtime.taskStore ?? globalTaskStore;
+  const activityStore = input.runtime.agentActivityStore ?? globalAgentActivityStore;
   const abortController = new AbortController();
   const task = createLocalAgentTask({ taskId: makeTaskId(), agentId: input.agentId, agentType: input.agent.agentType, description: input.description, prompt: input.input.prompt, abortController });
   task.executionOptions = effectiveExecutionOptions(input.input, input.agent, input.context);
-  task.notified = true; // The synchronous caller receives the result directly.
+  // A sync waiter suppresses wakes in this process; the disk flag is not an ACK until the parent journals its result.
+  task.notified = true;
+  task.awaitingSyncDelivery = input.context.trackTaskDelivery === true;
   task.names = input.input.name ? [input.input.name] : [];
   taskStore.attachTask(task, input.context.session?.sessionDir);
   const runGeneration = task.runGeneration;
@@ -150,14 +239,38 @@ async function runSyncAgent(input: {
     if (current?.runGeneration === runGeneration && current.status === "killed") {
       activityStore.fail(input.agentId, current.error ?? "Task stopped", "killed");
     }
-    return { ok: false, output: { status: "cancelled", task_id: task.taskId, agent_id: input.agentId, error: "Task stopped or superseded" } };
+    return deliver({ ok: false, output: { status: "cancelled", task_id: task.taskId, agent_id: input.agentId, run_generation: runGeneration, error: "Task stopped or superseded" } });
   };
-  const onParentAbort = () => abortController.abort(input.context.abortSignal?.reason);
-  input.context.abortSignal?.addEventListener("abort", onParentAbort, { once: true });
-  if (input.context.abortSignal?.aborted) onParentAbort();
+
+  const parentSignal = input.context.abortSignal;
+  const record = input.delegations.register(input.context, { taskId: task.taskId, agentId: input.agentId, runGeneration, state: "running" });
+  let detached = false;
+  let requestDetach!: () => void;
+  const detachRequested = new Promise<void>((resolve) => { requestDetach = resolve; });
+  /** The user interjected: stop waiting, keep the SAME run going as a background task (never kill and relaunch). */
+  const detach = () => {
+    detached = true;
+    if (record) record.state = "detached";
+    task.awaitingSyncDelivery = false;
+    task.notified = false; // its terminal state now reaches the main agent through the background notification/wake path
+    taskStore.upsert(task);
+    if (ownsRun()) activityStore.markBackground(input.agentId);
+    requestDetach();
+  };
+  const onParentAbort = () => {
+    if (detached || record?.final) return;
+    if (ownsRun() && isUserInterjectAbort(parentSignal)) return detach();
+    if (record && !record.final) {
+      record.state = "cancelled";
+      if (typeof parentSignal?.reason === "string") record.reason = parentSignal.reason;
+    }
+    if (ownsRun()) taskStore.kill(task.taskId, String(parentSignal?.reason ?? "Parent stopped"), undefined, runGeneration);
+    else abortController.abort(parentSignal?.reason);
+  };
+  parentSignal?.addEventListener("abort", onParentAbort, { once: true });
+  if (parentSignal?.aborted) onParentAbort();
   taskStore.markRunning(task.taskId, runGeneration);
   const workspaceCwd = task.executionOptions.cwd;
-  const activityStore = input.runtime.agentActivityStore ?? globalAgentActivityStore;
   activityStore.start({
     agentId: input.agentId,
     taskId: task.taskId,
@@ -168,101 +281,123 @@ async function runSyncAgent(input: {
     cwd: workspaceCwd,
     model: input.input.model,
   });
+  if (detached) activityStore.markBackground(input.agentId);
   const wall = mergeAbortWithWallClock(abortController.signal, resolveSubagentWallTimeoutMs());
-  let stream: ReturnType<typeof runAgent> | undefined;
-  try {
-    stream = (input.runtime.runAgent ?? runAgent)({
-      agentId: input.agentId,
-      agent: input.agent,
-      prompt: input.input.prompt,
-      parentContext: input.context,
-      dependencies: buildRunAgentDependencies(input.runtime, input.context.session?.sessionId, input.context.options?.modelGateway),
-      ...task.executionOptions,
-      runGeneration,
-      onInitialMessages: (messages) => {
-        if (ownsRun()) taskStore.reconcileMessages(task.taskId, messages);
-      },
-      onContextMessagesChanged: (messages) => {
-        if (!ownsRun()) return;
-        // The child transcript already holds these messages durably: keep the live copy, coalesce the record write.
-        task.messages = [...messages];
-        taskStore.confirmDelivery(task.taskId, messages.map((message) => message.id), runGeneration);
-        taskStore.upsert(task, { persist: false });
-      },
-      takePendingMessages: () => ownsRun() ? taskStore.deliverPendingMessages(task.taskId, runGeneration) : [],
-      abortSignal: wall?.signal ?? abortController.signal,
-      workspaceCwd,
-    });
 
-    input.options.onProgress?.({ toolName: AGENT_TOOL_NAME, message: input.description, channel: "state", operation: "replace", phase: "running", data: { task_id: task.taskId, run_generation: task.runGeneration, agent_id: input.agentId, agent_type: input.agent.agentType } });
-    let completed = await stream.next();
-    while (!completed.done) {
-      if (!ownsRun()) {
-        if (taskStore.get(task.taskId)?.runGeneration !== runGeneration || taskStore.get(task.taskId)?.status !== "killed") return cancelled();
+  const lifecycle = async (): Promise<ToolResult> => {
+    let stream: ReturnType<typeof runAgent> | undefined;
+    try {
+      stream = (input.runtime.runAgent ?? runAgent)({
+        agentId: input.agentId,
+        agent: input.agent,
+        prompt: input.input.prompt,
+        parentContext: input.context,
+        dependencies: buildRunAgentDependencies(input.runtime, input.context.session?.sessionId, input.context.options?.modelGateway),
+        ...task.executionOptions,
+        runGeneration,
+        onInitialMessages: (messages) => {
+          if (ownsRun()) taskStore.reconcileMessages(task.taskId, messages);
+        },
+        onContextMessagesChanged: (messages) => {
+          if (!ownsRun()) return;
+          // The child transcript already holds these messages durably: keep the live copy, coalesce the record write.
+          task.messages = [...messages];
+          taskStore.confirmDelivery(task.taskId, messages.map((message) => message.id), runGeneration);
+          taskStore.upsert(task, { persist: false });
+        },
+        takePendingMessages: () => ownsRun() ? taskStore.deliverPendingMessages(task.taskId, runGeneration) : [],
+        abortSignal: wall?.signal ?? abortController.signal,
+        workspaceCwd,
+      });
+
+      input.options.onProgress?.({ toolName: AGENT_TOOL_NAME, message: input.description, channel: "state", operation: "replace", phase: "running", data: { task_id: task.taskId, run_generation: task.runGeneration, agent_id: input.agentId, agent_type: input.agent.agentType } });
+      let completed = await stream.next();
+      while (!completed.done) {
+        if (!ownsRun()) {
+          if (taskStore.get(task.taskId)?.runGeneration !== runGeneration || taskStore.get(task.taskId)?.status !== "killed") return cancelled();
+          completed = await stream.next();
+          continue;
+        }
+        activityStore.recordEvent(input.agentId, completed.value);
+        // After a detach the parent's tool call is over: nobody renders its child progress any more.
+        if (!detached) emitSyncAgentEvent(input.options.onProgress, input.agentId, completed.value);
+        if (!ownsRun()) {
+          if (taskStore.get(task.taskId)?.runGeneration !== runGeneration || taskStore.get(task.taskId)?.status !== "killed") return cancelled();
+          completed = await stream.next();
+          continue;
+        }
+        if (completed.value.type === "message") {
+          updateProgressFromMessage(task, completed.value.message);
+        } else updateProgressFromEvent(task, completed.value, runGeneration, input.context.secretRedactions);
+        taskStore.updateProgress(task);
         completed = await stream.next();
-        continue;
       }
-      activityStore.recordEvent(input.agentId, completed.value);
-      emitSyncAgentEvent(input.options.onProgress, input.agentId, completed.value);
+      // Public reports are rebuilt from this run's authorized messages, including
+      // when an injected runner supplies a broader legacy fallback result.
+      const result = finalizeAgentTool({ agentId: input.agentId, agentType: input.agent.agentType, agent: input.agent,
+        messages: completed.value.messages, durationMs: completed.value.result.total_duration_ms,
+        totalToolUseCount: completed.value.result.total_tool_use_count });
+      result.total_tokens = completed.value.result.total_tokens;
+      result.usage = completed.value.result.usage;
+      const partial = allowedPartialResult(result, completed.value.messages, input.agent);
       if (!ownsRun()) {
-        if (taskStore.get(task.taskId)?.runGeneration !== runGeneration || taskStore.get(task.taskId)?.status !== "killed") return cancelled();
-        completed = await stream.next();
-        continue;
+        if (taskStore.get(task.taskId)?.runGeneration === runGeneration && taskStore.get(task.taskId)?.status === "killed") {
+          taskStore.kill(task.taskId, taskStore.get(task.taskId)?.error, partial, runGeneration);
+        }
+        return cancelled();
       }
-      if (completed.value.type === "message") {
-        updateProgressFromMessage(task, completed.value.message);
-      } else updateProgressFromEvent(task, completed.value, runGeneration, input.context.secretRedactions);
-      taskStore.updateProgress(task);
-      completed = await stream.next();
-    }
-    // Public reports are rebuilt from this run's authorized messages, including
-    // when an injected runner supplies a broader legacy fallback result.
-    const result = finalizeAgentTool({ agentId: input.agentId, agentType: input.agent.agentType, agent: input.agent,
-      messages: completed.value.messages, durationMs: completed.value.result.total_duration_ms,
-      totalToolUseCount: completed.value.result.total_tool_use_count });
-    result.total_tokens = completed.value.result.total_tokens;
-    result.usage = completed.value.result.usage;
-    const partial = allowedPartialResult(result, completed.value.messages, input.agent);
-    if (!ownsRun()) {
-      if (taskStore.get(task.taskId)?.runGeneration === runGeneration && taskStore.get(task.taskId)?.status === "killed") {
-        taskStore.kill(task.taskId, taskStore.get(task.taskId)?.error, partial, runGeneration);
+      if (wallTimedOut(wall, abortController)) throw wall!.signal.reason;
+      if (completed.value.status === "aborted") {
+        taskStore.kill(task.taskId, completed.value.terminalReason, partial, runGeneration);
+        if (taskStore.get(task.taskId)?.runGeneration !== runGeneration) return cancelled();
+        activityStore.fail(input.agentId, completed.value.terminalReason, "killed");
+        return deliver({ ok: false, output: agentRunOutput("cancelled", task, partial, completed.value.terminalReason) });
       }
-      return cancelled();
+      if (completed.value.status === "failed") {
+        const outcome = deliver({ ok: false, output: agentRunOutput("failed", task, partial, completed.value.terminalReason) });
+        taskStore.fail(task.taskId, completed.value.terminalReason, partial, runGeneration);
+        if (taskStore.get(task.taskId)?.runGeneration === runGeneration) activityStore.fail(input.agentId, completed.value.terminalReason);
+        return outcome;
+      }
+      // Terminal subscribers may synchronously interrupt or resume. Freeze this generation's reply before notifying them.
+      const outcome = deliver({ ok: true, output: agentRunOutput(result.status ?? "completed", task, result) });
+      taskStore.complete(task.taskId, result, runGeneration);
+      if (taskStore.get(task.taskId)?.runGeneration === runGeneration) activityStore.complete(input.agentId, result);
+      return outcome;
+    } catch (error) {
+      if (!ownsRun()) return cancelled();
+      const message = error instanceof Error ? error.message : String(error);
+      if (abortController.signal.aborted) {
+        taskStore.kill(task.taskId, message, undefined, runGeneration);
+        if (taskStore.get(task.taskId)?.runGeneration !== runGeneration) return cancelled();
+        activityStore.fail(input.agentId, message, "killed");
+        return cancelled();
+      }
+      const outcome = deliver({ ok: false, output: agentRunOutput("failed", task, undefined, message) });
+      taskStore.fail(task.taskId, message, undefined, runGeneration);
+      if (taskStore.get(task.taskId)?.runGeneration === runGeneration) activityStore.fail(input.agentId, message);
+      return outcome;
+    } finally {
+      parentSignal?.removeEventListener("abort", onParentAbort);
+      wall?.dispose();
+      await stream?.return(undefined as never);
     }
-    if (completed.value.status === "aborted") {
-      taskStore.kill(task.taskId, completed.value.terminalReason, partial, runGeneration);
-      if (taskStore.get(task.taskId)?.runGeneration !== runGeneration) return cancelled();
-      activityStore.fail(input.agentId, completed.value.terminalReason, "killed");
-      return { ok: false, output: agentRunOutput("cancelled", task, partial, completed.value.terminalReason) };
-    }
-    if (completed.value.status === "failed") {
-      taskStore.fail(task.taskId, completed.value.terminalReason, partial, runGeneration);
-      if (taskStore.get(task.taskId)?.runGeneration !== runGeneration) return cancelled();
-      activityStore.fail(input.agentId, completed.value.terminalReason);
-      return { ok: false, output: agentRunOutput("failed", task, partial, completed.value.terminalReason) };
-    }
-    taskStore.complete(task.taskId, result, runGeneration);
-    if (taskStore.get(task.taskId)?.runGeneration !== runGeneration) return cancelled();
-    activityStore.complete(input.agentId, result);
-    return { ok: true, output: agentRunOutput(result.status ?? "completed", task, result) };
-  } catch (error) {
-    if (!ownsRun()) return cancelled();
-    const message = error instanceof Error ? error.message : String(error);
-    if (abortController.signal.aborted || wall?.signal.aborted) {
-      taskStore.kill(task.taskId, message, undefined, runGeneration);
-      if (taskStore.get(task.taskId)?.runGeneration !== runGeneration) return cancelled();
-      activityStore.fail(input.agentId, message, "killed");
-      return cancelled();
-    }
-    taskStore.fail(task.taskId, message, undefined, runGeneration);
-    if (taskStore.get(task.taskId)?.runGeneration !== runGeneration) return cancelled();
-    activityStore.fail(input.agentId, message);
-    return { ok: false, output: agentRunOutput("failed", task, undefined, message) };
-  } finally {
-    input.context.abortSignal?.removeEventListener("abort", onParentAbort);
-    wall?.dispose();
-    await stream?.return(undefined as never);
+  };
+  /** Remember what the call returns: if the parent run is aborted before the result is recorded, the same result is. */
+  const deliver = (result: ToolResult): ToolResult => {
+    result.taskDelivery = { taskId: task.taskId, runGeneration };
+    if (record && record.state === "running") record.final = result;
+    return result;
+  };
+
+  const running = lifecycle();
+  const outcome = await Promise.race([running, detachRequested.then(() => "detached" as const)]);
+  if (outcome === "detached") {
+    // The run goes on in lifecycle(); its remaining outcome only reaches the task store (and, from there, the notification path).
+    void running.catch(() => undefined);
+    return detachedDelegationResult(task.taskId, input.agentId, runGeneration);
   }
+  return outcome;
 }
 
 function emitSyncAgentEvent(
@@ -313,6 +448,7 @@ function childToolPurpose(toolUse: { name: string; input: unknown }): string {
 }
 
 function launchAsyncAgent(input: {
+  delegations: DelegationRegistry;
   input: AgentToolInput;
   context: ToolUseContext;
   options: { onProgress?: (event: { toolName: string; message: string; data?: unknown }) => void };
@@ -343,7 +479,10 @@ function launchAsyncAgent(input: {
   });
 
   // The main agent just wrote the prompt: echo only what it needs to follow the task.
-  return { ok: true, output: { status: "async_launched", task_id: taskId, agent_id: input.agentId, run_generation: task.runGeneration } };
+  // The wake line comes from the same policy wakeCandidates uses: what is promised here is what happens.
+  const final = { ok: true, output: { status: "async_launched", task_id: taskId, agent_id: input.agentId, run_generation: runGeneration, mode: "background", wake: describeWakeConditions() } };
+  input.delegations.register(input.context, { taskId, agentId: input.agentId, runGeneration, state: "running", final });
+  return final;
 }
 
 /** What the main agent receives from a sync run: the report and the ids to follow up, nothing else.

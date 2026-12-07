@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
+import { agentCommStatus } from '../agent-task-presentation.mjs'
 import { useMainAgentLabel } from '../agent-names.mjs'
 
 /**
@@ -25,10 +26,6 @@ const props = defineProps({
 const emit = defineEmits(['detail'])
 
 const KINDS = { delegate: '委派', message: '消息', resume: '续跑指令', report: '进度报告', final: '最终汇报' }
-const STATUS = {
-  queued: ['已入队', ''], queued_for_resume: ['待续跑', 'warn'], resumed: ['已续跑', ''], async_launched: ['后台运行', ''],
-  draft: ['', ''], completed: ['已完成', 'ok'], incomplete: ['未完成', 'warn'], failed: ['失败', 'bad'], killed: ['已停止', 'warn'], cancelled: ['已取消', 'warn'],
-}
 /** Above this size the text starts height-limited (no layout measurement needed). */
 const LONG_CHARS = 600
 const LONG_LINES = 8
@@ -45,10 +42,6 @@ function route(direction, peer) {
 }
 const canOpen = computed(() => Boolean(props.openAgent && props.comm.taskId))
 function openPeer() { if (canOpen.value) props.openAgent(props.comm.taskId) }
-function statusOf(code) {
-  const value = STATUS[code]
-  return value?.[0] ? value : null
-}
 function isLong(text) {
   const value = String(text || '')
   if (value.length > LONG_CHARS) return true
@@ -62,10 +55,10 @@ const parts = computed(() => {
   const list = [{
     key: 'main', kind: KINDS[comm.kind] || '通信', route: route(comm.direction, comm.peer), up: comm.direction === 'up',
     // A delegation's outcome is stated once, on its final report.
-    status: props.live ? ['进行中', 'live'] : comm.reply?.text ? null : statusOf(comm.status),
+    status: props.live ? ['进行中', 'live'] : comm.reply?.text ? null : agentCommStatus(comm.status),
     text: comm.text || '', truncated: comm.truncated === true,
   }]
-  if (comm.reply?.text) list.push({ key: 'reply', kind: KINDS.final, route: route('up', comm.peer), up: true, status: statusOf(comm.reply.status), text: comm.reply.text, truncated: comm.reply.truncated === true })
+  if (comm.reply?.text) list.push({ key: 'reply', kind: KINDS.final, route: route('up', comm.peer), up: true, status: agentCommStatus(comm.reply.status), text: comm.reply.text, truncated: comm.reply.truncated === true })
   return list.map(part => ({ ...part, html: part.text ? props.render(part.text) : '', long: props.clamp && isLong(part.text) }))
 })
 

@@ -64,6 +64,7 @@ import { prewarmTokenWorkers } from "../core/token-count-pool.js";
 import { createSubagentTools, type SubagentResumeHandler } from "../tasks/subagent-tools.js";
 import { TaskStore } from "../tasks/task-store.js";
 import type { TaskNotificationSource } from "../core/query.js";
+import { USER_INTERJECT_ABORT_REASON } from "../core/abort-reason.js";
 import { RouterWakeDelivery } from "./wake-delivery.js";
 import { DutyStore } from "../agents/duty-store.js";
 import { BUTLER_ONLY } from "../tools/builtins/butler-tools.js";
@@ -953,6 +954,7 @@ export function createTaskNotificationSource(taskStore: TaskStore): TaskNotifica
         || task.ownerSessionDir === (sessionDir ? path.resolve(sessionDir) : undefined)).map((task) => ({
         taskId: task.taskId,
         agentId: task.agentId,
+        runGeneration: task.runGeneration,
         status: task.status,
         type: task.type,
         content: task.result?.content ?? task.error ?? "",
@@ -961,8 +963,8 @@ export function createTaskNotificationSource(taskStore: TaskStore): TaskNotifica
         description: task.description,
       }));
     },
-    markNotified(taskId: string) {
-      taskStore.markNotified(taskId);
+    markNotified(taskId: string, runGeneration?: number) {
+      taskStore.markNotified(taskId, runGeneration);
     },
     collectProgressUpdates(sessionDir?: string) {
       return taskStore.collectProgressUpdates(sessionDir);
@@ -2210,7 +2212,8 @@ export class WebRepl {
     const queuedAttachments = this.queuedAttachments ?? [];
     if (queuedText === undefined) return Promise.resolve({ ok: true, interrupted: false });
     const pending = (async (): Promise<{ ok: true; interrupted: boolean }> => {
-      const interrupted = await this.stopForegroundRun("Interrupted to send queued web input", { keepBusy: true });
+      // A user interjection only ends the parent's wait: synchronous delegations continue as background tasks (see abort-reason.ts).
+      const interrupted = await this.stopForegroundRun(USER_INTERJECT_ABORT_REASON, { keepBusy: true });
       this.startRun(queuedText, queuedAttachments);
       return { ok: true, interrupted };
     })();
@@ -2886,7 +2889,6 @@ export class WebRepl {
     // Suppress wakes before cancelling workers: their completions notify the parent.
     this.suppressWakes();
     this.demoSessions.get(this.runtime.engine)?.stop();
-    const foreground = this.stopForegroundRun("Interrupted from neo web", { discardExecution: true });
     let stoppedAgents = 0;
     if (stopAgents) {
       const store = this.runtime.taskStore;
@@ -2896,7 +2898,8 @@ export class WebRepl {
         stoppedAgents++;
       }
     }
-    return { ok: true as const, interrupted: await foreground, stoppedAgents };
+    const interrupted = await this.stopForegroundRun("Interrupted from neo web", { discardExecution: true });
+    return { ok: true as const, interrupted, stoppedAgents };
   }
 
   cancelQueue(): { ok: true; cancelled: boolean } {

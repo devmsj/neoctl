@@ -6,8 +6,11 @@ import path from "node:path";
 import { createAgentTool, resumeAgentTask, type AgentToolRuntime } from "../../src/agents/agent-tool.js";
 import { AgentActivityStore } from "../../src/agents/agent-activity.js";
 import { GENERAL_PURPOSE_AGENT } from "../../src/agents/agent-definition.js";
-import { TaskStore } from "../../src/tasks/task-store.js";
+import { TaskStore, describeWakeConditions } from "../../src/tasks/task-store.js";
+import { USER_INTERJECT_ABORT_REASON } from "../../src/core/abort-reason.js";
+import { finalizeAgentTool } from "../../src/core/run-agent.js";
 import { createSubagentStopTool } from "../../src/tasks/subagent-tools.js";
+import { runToolUse } from "../../src/tools/run-tool-use.js";
 import { SessionStore } from "../../src/session/session-store.js";
 import { InMemoryAppState } from "../../src/app/app-state.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
@@ -147,7 +150,10 @@ for (const background of [false, true]) test(`${background ? "async" : "sync"} o
   } finally { store.flush(); await rm(root, { recursive: true, force: true }); }
 });
 
-for (const cancellation of ["stop", "parent", "already-aborted", "superseded"] as const) test(`sync ${cancellation} cancels model and guards terminal/generation writes`, async () => {
+// Parent aborts that are NOT a user interjection end the delegated work: pause, stop all and any other reason kill the task.
+// (A user interjection detaches it instead; see "sync user interjection" below.)
+const PARENT_ABORT_REASONS = { parent: "parent cancelled", pause: "用户暂停了会话", "stop-all": "Interrupted from neo web" } as const;
+for (const cancellation of ["stop", "parent", "pause", "stop-all", "already-aborted", "superseded"] as const) test(`sync ${cancellation} cancels model and guards terminal/generation writes`, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "neo-agent-tool-cancel-"));
   const store = new TaskStore();
   let release!: () => void;
@@ -166,11 +172,12 @@ for (const cancellation of ["stop", "parent", "already-aborted", "superseded"] a
     } });
     if (cancellation === "already-aborted") controller.abort("already cancelled");
     const running = createAgentTool(rt).call!({ prompt: "cancel me" }, parent, {});
+    if (cancellation === "already-aborted") { assert.equal((await running).ok, false); assert.equal(store.list().length, 0); return; }
     await until(() => store.list().length === 1);
     const task = store.list()[0];
-    if (cancellation !== "already-aborted") {
+    {
       await until(() => !!signal);
-      if (cancellation === "parent") controller.abort("parent cancelled");
+      if (cancellation in PARENT_ABORT_REASONS) controller.abort(PARENT_ABORT_REASONS[cancellation as keyof typeof PARENT_ABORT_REASONS]);
       else assert.equal((await createSubagentStopTool(store).call!({ task_id: task.taskId }, parent, {})).ok, true);
       assert.equal(signal?.aborted, true);
       assert.equal(task.abortController?.signal.aborted, true);
@@ -188,6 +195,138 @@ for (const cancellation of ["stop", "parent", "already-aborted", "superseded"] a
     if (snapshot) assert.equal(JSON.stringify({ messages: task.messages, progress: task.progress, result: task.result, activity: rt.agentActivityStore?.get(task.agentId) }), snapshot);
     assert.doesNotMatch(JSON.stringify(task.messages), /STALE/);
   } finally { release(); store.flush(); await rm(root, { recursive: true, force: true }); }
+});
+
+function visibleText(text: string) {
+  return { ...createTextMessage("assistant", text), blocks: [{ type: "text" as const, text, displayChannel: "visible" as const }] };
+}
+
+async function detachFixture(callId = "call-1") {
+  const root = await mkdtemp(path.join(os.tmpdir(), "neo-agent-tool-detach-"));
+  const store = new TaskStore();
+  store.bindSession(root);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const parent = context(root);
+  const controller = new AbortController();
+  parent.abortSignal = controller.signal;
+  parent.toolUseId = callId;
+  const seen: { calls: number; signal?: AbortSignal } = { calls: 0 };
+  const rt = runtime(store, { async *stream(request): AsyncIterable<ModelStreamEvent> {
+    seen.calls++;
+    seen.signal = request.cancellation;
+    await gate;
+    yield { type: "assistant_message", message: visibleText("DETACHED_RESULT") };
+    yield { type: "response_completed", stopReason: "completed" };
+  } });
+  const tool = createAgentTool(rt);
+  const cleanup = async () => { release(); store.flush(); await rm(root, { recursive: true, force: true }); };
+  return { root, store, parent, controller, seen, rt, tool, release, cleanup };
+}
+
+test("sync user interjection detaches the same run to the background: no kill, no relaunch, one notification", async () => {
+  const f = await detachFixture();
+  try {
+    const running = f.tool.call!({ prompt: "long job", description: "long job" }, f.parent, {});
+    await until(() => !!f.seen.signal);
+    const task = f.store.list()[0];
+    assert.equal(task.notified, true, "a waiting sync caller receives the result itself");
+    f.controller.abort(USER_INTERJECT_ABORT_REASON);
+    const result = await running;
+    const output = result.output as Record<string, unknown>;
+    assert.equal(result.ok, true);
+    assert.equal(output.status, "detached");
+    assert.equal(output.task_id, task.taskId);
+    assert.equal(output.agent_id, task.agentId);
+    assert.equal(output.mode, "background");
+    assert.equal(output.wake, describeWakeConditions());
+    assert.match(String(output.wake), /draft/);
+    assert.equal(task.status, "running");
+    assert.equal(task.abortController?.signal.aborted, false, "interjection must not abort the child");
+    assert.equal(f.seen.signal?.aborted, false);
+    assert.equal(task.notified, false, "a detached run's terminal state must reach the main agent");
+    assert.equal(f.rt.agentActivityStore?.get(task.agentId)?.mode, "background");
+    assert.deepEqual(f.store.wakeCandidates(f.root), [], "still running: nothing to wake for yet");
+    // The abort reached the parent query before this call settled: its history gets the same structured outcome.
+    const recorded = f.tool.interruptedResult!({ id: "call-1", name: "subagent_run", input: {} }, f.parent);
+    assert.equal((recorded?.output as { status?: string }).status, "detached");
+    assert.equal((recorded?.output as { task_id?: string }).task_id, task.taskId);
+
+    f.release();
+    await until(() => task.status === "completed");
+    assert.equal(f.seen.calls, 1, "the same child run continued; it was not relaunched");
+    assert.equal(f.store.listInSession(f.root).length, 1);
+    assert.equal(task.result?.content, "DETACHED_RESULT");
+    assert.equal(task.notified, false);
+    assert.deepEqual(f.store.collectUnnotifiedCompletions(f.root).map((entry) => entry.taskId), [task.taskId]);
+    assert.deepEqual(f.store.wakeCandidates(f.root), [`${task.taskId}:${task.runGeneration}:completed`]);
+    f.store.markNotified(task.taskId);
+    assert.deepEqual(f.store.collectUnnotifiedCompletions(f.root), [], "announced once");
+    assert.deepEqual(f.store.wakeCandidates(f.root), []);
+  } finally { await f.cleanup(); }
+});
+
+test("a detached delegation is still stopped by an explicit stop", async () => {
+  const f = await detachFixture();
+  try {
+    const running = f.tool.call!({ prompt: "long job", description: "long job" }, f.parent, {});
+    await until(() => !!f.seen.signal);
+    const task = f.store.list()[0];
+    f.controller.abort(USER_INTERJECT_ABORT_REASON);
+    assert.equal(((await running).output as { status?: string }).status, "detached");
+    assert.equal((await createSubagentStopTool(f.store).call!({ task_id: task.taskId }, context(f.root), {})).ok, true);
+    assert.equal(task.status, "killed");
+    assert.equal(f.seen.signal?.aborted, true);
+    assert.deepEqual(f.store.wakeCandidates(f.root), [], "a stopped run never wakes");
+    assert.deepEqual(f.store.collectUnnotifiedCompletions(f.root).map((entry) => entry.taskId), [task.taskId], "but it is still announced once");
+  } finally { await f.cleanup(); }
+});
+
+for (const reason of ["用户暂停了会话", "Interrupted from neo web"]) test(`sync parent abort "${reason}" kills the run and records a structured cancelled outcome`, async () => {
+  const f = await detachFixture();
+  try {
+    const running = f.tool.call!({ prompt: "long job", description: "long job" }, f.parent, {});
+    await until(() => !!f.seen.signal);
+    const task = f.store.list()[0];
+    f.controller.abort(reason);
+    assert.equal(f.seen.signal?.aborted, true);
+    const recorded = f.tool.interruptedResult!({ id: "call-1", name: "subagent_run", input: {} }, f.parent);
+    assert.equal(recorded?.ok, false);
+    assert.deepEqual({ ...recorded?.output as object }, { status: "cancelled", task_id: task.taskId, agent_id: task.agentId, run_generation: 1,
+      error: "The run was interrupted before this worker returned; the worker is being stopped.", reason });
+    f.release();
+    assert.equal((await running).ok, false);
+    assert.equal(task.status, "killed");
+    assert.equal(task.notified, true, "the cancelled outcome was recorded for the parent; killed runs are not announced again");
+    assert.equal(f.tool.interruptedResult!({ id: "call-1", name: "subagent_run", input: {} }, f.parent), undefined, "an outcome is recorded once");
+  } finally { await f.cleanup(); }
+});
+
+test("pause freezes the generation even if the runner ignores abort and later claims completion", async () => {
+  const f = await detachFixture();
+  try {
+    let started = false;
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => { finish = resolve; });
+    // A runner that does not notice the abort and still ends "completed".
+    f.rt.runAgent = async function* (options) {
+      const message = visibleText("LATE_REPORT");
+      yield { type: "message", message };
+      started = true;
+      await finished;
+      return { status: "completed", messages: [message], terminalReason: "completed",
+        result: finalizeAgentTool({ agentId: options.agentId, agentType: options.agent.agentType, messages: [message], durationMs: 1 }) };
+    };
+    const running = f.tool.call!({ prompt: "long job", description: "long job" }, f.parent, {});
+    await until(() => started);
+    const task = f.store.list()[0];
+    f.controller.abort("用户暂停了会话");
+    finish();
+    await running;
+    assert.equal(task.status, "killed");
+    assert.deepEqual(f.store.wakeCandidates(f.root), []);
+    assert.deepEqual(f.store.collectUnnotifiedCompletions(f.root), []);
+  } finally { await f.cleanup(); }
 });
 
 for (const boundary of ["before-append", "before-ack", "after-ack-compact"] as const) test(`handoff restart at ${boundary}`, async () => {
@@ -279,4 +418,70 @@ for (const background of [false, true]) for (const failure of ["initial", "confi
     assert.equal(models, 0);
     assert.equal(compactions, compactionsAtFailure, "no compaction may run after confirmation fails");
   } finally { store.flush(); await rm(root, { recursive: true, force: true }); }
+});
+
+// Stop exactly between the task's terminal commit and the parent's durable tool result.
+test("a sync claim is not a durable ACK; replay of an old receipt cannot acknowledge a resumed generation", async () => {
+  const f = await detachFixture();
+  try {
+    f.parent.trackTaskDelivery = true;
+    const running = f.tool.call!({ prompt: "p" }, f.parent, {});
+    await until(() => !!f.seen.signal);
+    f.release();
+    const result = await running;
+    const task = f.store.list()[0];
+    const reload = () => { const next = new TaskStore(); next.bindSession(f.root); return next; };
+    assert.deepEqual(result.taskDelivery, { taskId: task.id, runGeneration: 1 });
+    assert.equal(f.store.wakeCandidates(f.root).length, 0, "sync caller still owns the result");
+    assert.equal(reload().collectUnnotifiedCompletions()[0]?.id, task.id, "process died before recording the sync result");
+    f.store.markNotified(task.id, 1);
+    assert.equal(reload().collectUnnotifiedCompletions().length, 0, "process died after recording and ACK");
+    f.store.prepareResume(task.id, new AbortController());
+    f.store.fail(task.id, "new generation", undefined, 2);
+    f.store.markNotified(task.id, 1);
+    assert.equal(reload().collectUnnotifiedCompletions()[0]?.runGeneration, 2);
+  } finally { await f.cleanup(); }
+});
+
+test("a launched background task has a receipt even when its caller aborts before settlement", async () => {
+  const f = await detachFixture();
+  try {
+    const unsubscribe = f.store.subscribe(() => f.controller.abort(USER_INTERJECT_ABORT_REASON));
+    const result = await f.tool.call!({ prompt: "p", mode: "background" }, f.parent, {});
+    unsubscribe();
+    const recorded = f.tool.interruptedResult!({ id: "call-1", name: "subagent_run", input: {} }, f.parent);
+    assert.deepEqual(recorded, result);
+    assert.equal((recorded!.output as { status: string }).status, "async_launched");
+    f.release();
+    await until(() => f.store.list()[0].status === "completed");
+    assert.equal(f.store.wakeCandidates(f.root).length, 1);
+  } finally { await f.cleanup(); }
+});
+
+test("approval that resolves after interjection never launches a worker", async () => {
+  const f = await detachFixture();
+  try {
+    const tools = new ToolRegistry(); tools.register(f.tool);
+    const result = await runToolUse({ id: "pending", name: "subagent_run", input: { description: "launch", prompt: "p", mode: "background" } },
+      { ...f.parent, tools }, { async canUseTool() { f.controller.abort(USER_INTERJECT_ABORT_REASON); return true; } });
+    assert.match(JSON.stringify(result[0].message), /aborted before execution/);
+    assert.equal(f.store.list().length, 0);
+  } finally { await f.cleanup(); }
+});
+
+test("completion winning an interjection during terminal notification returns the real result, not a cancelled receipt", async () => {
+  const f = await detachFixture();
+  try {
+    const running = f.tool.call!({ prompt: "p" }, f.parent, {});
+    await until(() => !!f.seen.signal);
+    const task = f.store.list()[0];
+    const unsubscribe = f.store.subscribe(() => { if (task.status === "completed") f.controller.abort(USER_INTERJECT_ABORT_REASON); });
+    f.release();
+    const result = await running;
+    unsubscribe();
+    const recorded = f.tool.interruptedResult!({ id: "call-1", name: "subagent_run", input: {} }, f.parent);
+    assert.deepEqual(recorded, result);
+    assert.equal((result.output as { content: string }).content, "DETACHED_RESULT");
+    assert.deepEqual(f.store.wakeCandidates(f.root), []);
+  } finally { await f.cleanup(); }
 });

@@ -11,6 +11,9 @@ import { createTextMessage, type Message } from "../../src/types/messages.js";
 import { TaskStore } from "../../src/tasks/task-store.js";
 import { createLocalAgentTask, type AgentToolResult } from "../../src/agents/local-agent-task.js";
 import { recordMilestone } from "../../src/agents/progress-journal.js";
+import { createAgentTool } from "../../src/agents/agent-tool.js";
+import { AgentActivityStore } from "../../src/agents/agent-activity.js";
+import { GENERAL_PURPOSE_AGENT } from "../../src/agents/agent-definition.js";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitFor(predicate: () => boolean, message: string) {
@@ -150,6 +153,108 @@ test("web: stop all interrupts foreground and kills only live workers of this se
   taskStore.complete(launch().taskId, result);
   await sleep(600);
   assert.equal(requests.length, 1, "worker completions did not wake the stopped foreground");
+});
+
+// --- a synchronous delegation when the user interjects, pauses or stops everything -----------------------------
+
+async function setupDelegation(t: import("node:test").TestContext) {
+  const tools = new ToolRegistry();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const child: { calls: number; signal?: AbortSignal } = { calls: 0 };
+  let parentTurns = 0;
+  const base = await setup(t, { tools, onRequest: (request) => {
+    // A subagent inherits the parent's gateway; tell them apart by origin.
+    if (request.queryOrigin === "subagent") return (async function* () {
+      child.calls++; child.signal = request.cancellation;
+      await Promise.race([gate, new Promise<void>((resolve) => request.cancellation?.addEventListener("abort", () => resolve(), { once: true }))]);
+      if (request.cancellation?.aborted) return;
+      yield { type: "assistant_message" as const, message: { ...createTextMessage("assistant", "CHILD_REPORT"), blocks: [{ type: "text" as const, text: "CHILD_REPORT", displayChannel: "visible" as const }] } };
+      yield { type: "response_completed" as const };
+    })();
+    return ++parentTurns === 1 ? (async function* () {
+      yield { type: "tool_use" as const, toolUse: { id: "call-delegate", name: "subagent_run", input: { prompt: "long job", description: "Long job" } } };
+      yield { type: "response_completed" as const };
+    })() : undefined;
+  } });
+  tools.register(createAgentTool({ taskStore: base.taskStore, modelGateway: { async *stream() { throw new Error("the parent's gateway is inherited"); } }, tools: new ToolRegistry(),
+    agentActivityStore: new AgentActivityStore(), agent: { ...GENERAL_PURPOSE_AGENT, requiresReport: false },
+    contextManager: { async build() { return { systemPrompt: "child", promptSections: [], userContext: {}, systemContext: { cwd: process.cwd(), platform: process.platform } }; } },
+    compactor: { async compact(messages: Message[]) { return { messages, changed: false }; } } }));
+  t.after(() => release());
+  const parentRequests = () => base.requests.filter((request) => request.queryOrigin !== "subagent");
+  const delegated = async () => {
+    await base.repl.submit("delegate the long job");
+    await waitFor(() => child.calls === 1, "the worker is running inside the parent's sync call");
+    return base.taskStore.list().find((task) => task.type === "agent")!;
+  };
+  const notifications = (request: ModelRequest | undefined) => JSON.stringify(request?.messages).split("<task-notification task_id=").length - 1;
+  const recorded = () => base.engine.getHistoryMessages().flatMap((message) => message.blocks).find((block) => block.type === "tool_result" && block.toolUseId === "call-delegate") as { ok: boolean; output: Record<string, unknown> } | undefined;
+  return { ...base, child, release, parentRequests, delegated, notifications, recorded };
+}
+
+test("web: submitImmediately detaches a sync delegation (not killed), records it, and wakes once when it finishes", { timeout: 20000 }, async (t) => {
+  const f = await setupDelegation(t);
+  const task = await f.delegated();
+  assert.deepEqual(await f.repl.submitImmediately("change of plan"), { ok: true, interrupted: true });
+  await waitFor(() => f.parentRequests().length === 2 && f.idle(), "the interjected turn runs and ends");
+  assert.equal(task.status, "running", "an interjection does not stop the worker");
+  assert.equal(f.child.signal?.aborted, false);
+  assert.equal(f.recorded()?.output.status, "detached");
+  assert.equal(f.recorded()?.output.task_id, task.taskId);
+  assert.equal(f.recorded()?.output.agent_id, task.agentId);
+  const second = JSON.stringify(f.parentRequests()[1].messages);
+  assert.doesNotMatch(second, /did not have a recorded result/);
+  assert.match(second, /detached/);
+  assert.equal(f.notifications(f.parentRequests()[1]), 0);
+
+  f.release();
+  await waitFor(() => task.status === "completed" && f.parentRequests().length === 3 && f.idle(), "the idle session is woken by the detached run");
+  assert.equal(f.child.calls, 1, "the same run finished; nothing was relaunched");
+  assert.equal(f.notifications(f.parentRequests()[2]), 1);
+  assert.ok(hasNotification(f.parentRequests()[2], task.taskId));
+  await sleep(500);
+  assert.equal(f.parentRequests().length, 3, "the terminal state does not wake or notify twice");
+});
+
+test("web: stop all still kills a delegation that an interjection detached", { timeout: 20000 }, async (t) => {
+  const f = await setupDelegation(t);
+  const task = await f.delegated();
+  await f.repl.submitImmediately("change of plan");
+  await waitFor(() => f.parentRequests().length === 2 && f.idle(), "interjected turn ends");
+  assert.equal(task.status, "running");
+  const stopped = await f.repl.stopAll();
+  assert.equal(stopped.stoppedAgents, 1);
+  assert.equal(task.status, "killed");
+  assert.equal(task.error, "Stopped by user (stop all)");
+  assert.equal(f.child.signal?.aborted, true);
+  await sleep(500);
+  assert.equal(f.parentRequests().length, 2, "a stop never wakes the session");
+});
+
+test("web: pause kills the delegation and records a cancelled result; no wake follows", { timeout: 20000 }, async (t) => {
+  const f = await setupDelegation(t);
+  const task = await f.delegated();
+  assert.equal(f.repl.pauseRun().ok, true);
+  await waitFor(() => task.status === "killed", "pause stops the delegated worker");
+  assert.equal(f.child.signal?.aborted, true);
+  await waitFor(() => f.recorded() !== undefined, "the interrupted call has a recorded result");
+  assert.equal(f.recorded()?.output.status, "cancelled");
+  assert.equal(f.recorded()?.output.task_id, task.taskId);
+  assert.doesNotMatch(JSON.stringify(f.engine.getHistoryMessages()), /did not have a recorded result/);
+  await sleep(500);
+  assert.equal(f.parentRequests().length, 1, "a paused session is not woken by the stopped worker");
+});
+
+test("web: stop all kills a sync delegation and records a cancelled result", { timeout: 20000 }, async (t) => {
+  const f = await setupDelegation(t);
+  const task = await f.delegated();
+  const stopped = await f.repl.stopAll();
+  assert.equal(stopped.stoppedAgents, 1);
+  assert.equal(task.status, "killed");
+  assert.equal(f.recorded()?.output.status, "cancelled");
+  assert.equal(f.recorded()?.output.task_id, task.taskId);
+  assert.equal(f.child.signal?.aborted, true);
 });
 
 test("web: the wake cap bounds automatic turns without user input", { timeout: 20000 }, async (t) => {

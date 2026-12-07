@@ -14,8 +14,9 @@ import { ModelAPIError } from "../model/errors.js";
 import { AGENT_REPORT_TOOL_NAME } from "../agents/agent-report-tool.js";
 import { supportsImageInput } from "../model/context-window.js";
 import type { ToolRegistry } from "../tools/registry.js";
+import { renderToolOutcome } from "../tools/run-tool-use.js";
 import { runTools, type RunToolsEvent } from "../tools/tool-orchestration.js";
-import type { CanUseTool, ToolUseContext } from "../tools/tool.js";
+import type { CanUseTool, ToolResult, ToolUseContext } from "../tools/tool.js";
 import type { ContextMetrics, AgentEvent } from "../types/events.js";
 import { createTaskNotificationMessage, createTextMessage, createThinkingMessage, withoutThinkingBlocks, type Message, type MessageBlock, type ToolUseRequest } from "../types/messages.js";
 import {
@@ -136,8 +137,8 @@ export interface QueryDependencies {
 
 export interface TaskNotificationSource {
   /** displaySource/description are display metadata only; they never enter the notification text the model reads. */
-  collectUnnotifiedCompletions(sessionDir?: string): { taskId: string; agentId: string; status: string; type: string; content: string; reportStatus?: string; displaySource?: string; description?: string }[];
-  markNotified(taskId: string): void;
+  collectUnnotifiedCompletions(sessionDir?: string): { taskId: string; agentId: string; status: string; type: string; content: string; runGeneration?: number; reportStatus?: string; displaySource?: string; description?: string }[];
+  markNotified(taskId: string, runGeneration?: number): void;
   /** Semantic progress of running subagents since the main agent last saw it (consumed on collection). */
   collectProgressUpdates?(sessionDir?: string): { taskId: string; agentId: string; content: string }[];
 }
@@ -167,6 +168,8 @@ export async function* query(
   dependencies = { ...dependencies, imageStore, contextTokenCalibration: dependencies.contextTokenCalibration ?? new ContextTokenCalibration() };
   // One catalog transaction for the whole history (not one lock + read + compare per image message per turn).
   const normalizedMessages = await imageStore.persistMessages(messages, { touch: false });
+  // Restart between transcript append and task ACK: consume the existing receipt, never inject it twice.
+  reconcileTaskDeliveries(normalizedMessages, dependencies.taskNotificationSource, dependencies.session?.sessionDir);
   const initialState = createInitialState(normalizedMessages, {
     model: options.model,
   });
@@ -227,6 +230,7 @@ async function* queryLoop(
       fastMode: options.fastMode,
     },
     toolResultMemory: dependencies.toolResultMemory,
+    trackTaskDelivery: !!dependencies.taskNotificationSource,
     session: dependencies.session,
     imageStore: dependencies.imageStore,
     secrets: dependencies.secrets,
@@ -557,6 +561,7 @@ async function* callModelForTurn(
       state.messages = [...state.messages, message];
       if (state.modelInputMessages) state.modelInputMessages = [...state.modelInputMessages, message];
       yield { type: "message", message };
+      acknowledgeDelivery(message, dependencies.taskNotificationSource);
     }
     if (options.requestContext) {
       options.onRequestContextConsumed?.();
@@ -892,6 +897,7 @@ async function* executeToolsForTurn(
 
   if (options.abortSignal?.aborted) return { terminal: "aborted_tools", messages: [], context };
 
+  context = { ...context, toolBatch: {} };
   const settledMessages: Message[] = [];
   const events = new AsyncEventQueue<RunToolsEvent & { timing?: TimingRecord }>(2048, compactRunToolsQueue);
   const closeOnAbort = () => events.close();
@@ -921,6 +927,7 @@ async function* executeToolsForTurn(
       const messages = event.updates.map((update) => update.message);
       settledMessages.push(...messages);
       yield { type: "tool.result.available", toolUse: event.request, ok: event.ok, messages, index: event.index, total: event.total };
+      for (const message of messages) acknowledgeDelivery(message, dependencies.taskNotificationSource);
       yield { type: "tool.finished", toolUse: event.request, ok: event.ok, index: event.index, total: event.total };
       for (const message of messages) {
         context.appState.appendMessage(message);
@@ -932,7 +939,12 @@ async function* executeToolsForTurn(
   }
 
   const result = await running;
-  if (!result.completed) return { terminal: "aborted_tools", messages: [], context };
+  if (!result.completed) {
+    // The event queue is closed: a late result of an unsettled call would be discarded and the history
+    // repaired with a generic "no recorded result". Let tools that know what became of their call say so.
+    yield* interruptedToolResults(toolUses, settledMessages, context, dependencies.taskNotificationSource);
+    return { terminal: "aborted_tools", messages: [], context };
+  }
 
   const succeeded = toolUses.filter((toolUse) => {
     const resultMessage = result.value.messages.find((message) =>
@@ -943,6 +955,30 @@ async function* executeToolsForTurn(
   yield { type: "tool.batch.completed", total: toolUses.length, succeeded, failed: toolUses.length - succeeded };
 
   return { messages: settledMessages, context: result.value.context };
+}
+
+async function* interruptedToolResults(
+  toolUses: readonly ToolUseRequest[],
+  settledMessages: readonly Message[],
+  context: ToolUseContext,
+  source?: TaskNotificationSource,
+): AsyncGenerator<AgentEvent, void, void> {
+  const settledIds = new Set(settledMessages.flatMap((message) => message.blocks.flatMap((block) => block.type === "tool_result" ? [block.toolUseId] : [])));
+  for (const [index, toolUse] of toolUses.entries()) {
+    if (settledIds.has(toolUse.id)) continue;
+    const tool = context.tools.get(toolUse.name) ?? context.tools.getByAlias?.(toolUse.name);
+    if (!tool?.interruptedResult) continue;
+    let outcome: ToolResult | undefined;
+    try { outcome = tool.interruptedResult(toolUse, { ...context, toolUseId: toolUse.id }); } catch { outcome = undefined; }
+    if (!outcome) continue;
+    const message = await renderToolOutcome(tool, toolUse, outcome, { ...context, toolUseId: toolUse.id });
+    message.metadata = { ...message.metadata, interruptedToolResult: true };
+    yield { type: "tool.result.available", toolUse, ok: outcome.ok, messages: [message], index, total: toolUses.length };
+    acknowledgeDelivery(message, source);
+    yield { type: "tool.finished", toolUse, ok: outcome.ok, index, total: toolUses.length };
+    context.appState.appendMessage(message);
+    yield { type: "message", message };
+  }
 }
 
 function maybeRecoverWithoutTools(
@@ -1181,12 +1217,35 @@ function isContextLengthError(error: unknown): boolean {
   return error instanceof ModelAPIError && error.category === "context_length";
 }
 
+/** Receipts live in runtime metadata, independent of model-controlled content or a truncated result. */
+function taskDelivery(message: Message) {
+  const receipt = message.metadata?.taskDelivery as { taskId?: unknown; runGeneration?: number } | undefined;
+  return receipt && typeof receipt.taskId === "string" ? { taskId: receipt.taskId, runGeneration: receipt.runGeneration } : undefined;
+}
+
+function acknowledgeDelivery(message: Message, source?: TaskNotificationSource): void {
+  const receipt = taskDelivery(message);
+  if (source && receipt) source.markNotified(receipt.taskId, receipt.runGeneration);
+}
+
+function reconcileTaskDeliveries(history: Message[], source?: TaskNotificationSource, sessionDir?: string): void {
+  if (!source) return;
+  const pending = new Map(source.collectUnnotifiedCompletions(sessionDir).map(task => [task.taskId, task.runGeneration]));
+  if (!pending.size) return;
+  for (const message of history) {
+    const receipt = taskDelivery(message);
+    if (receipt && pending.has(receipt.taskId) && pending.get(receipt.taskId) === receipt.runGeneration) {
+      source.markNotified(receipt.taskId, receipt.runGeneration);
+      pending.delete(receipt.taskId);
+    }
+  }
+}
+
 function collectTaskNotifications(source?: TaskNotificationSource, sessionDir?: string): Message[] {
   if (!source) return [];
   const completed = source.collectUnnotifiedCompletions(sessionDir);
   const completions = completed.map((task) => {
-    source.markNotified(task.taskId);
-    return createTaskNotificationMessage({
+    const message = createTaskNotificationMessage({
       taskId: task.taskId,
       agentId: task.agentId,
       status: task.status,
@@ -1196,6 +1255,8 @@ function collectTaskNotifications(source?: TaskNotificationSource, sessionDir?: 
       displaySource: task.displaySource,
       description: task.description,
     });
+    message.metadata!.taskDelivery = { taskId: task.taskId, runGeneration: task.runGeneration };
+    return message;
   });
   // Milestones/failures of still-running subagents: compact deltas, each delivered once.
   const progress = (source.collectProgressUpdates?.(sessionDir) ?? []).map((update) => createTaskNotificationMessage({

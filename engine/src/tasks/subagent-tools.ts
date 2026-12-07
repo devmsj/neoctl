@@ -83,8 +83,8 @@ export function createSubagentOutputTool(taskStore: TaskStore = globalTaskStore)
         return { ok: true, output: formatSubagentOutput(latest, "not_ready", readProgress(taskStore, latest, context).text) };
       }
 
-      taskStore.markNotified(latest.taskId);
-      return { ok: true, output: formatSubagentOutput(latest, "ready") };
+      if (!context.trackTaskDelivery) taskStore.markNotified(latest.taskId);
+      return { ok: true, output: formatSubagentOutput(latest, "ready"), taskDelivery: { taskId: latest.taskId, runGeneration: latest.runGeneration } };
     },
     mapResult(result) {
       return result.output;
@@ -175,11 +175,11 @@ export function createSubagentStopTool(taskStore: TaskStore = globalTaskStore): 
 export function createSubagentMessageTool(taskStore: TaskStore = globalTaskStore): Tool<SubagentMessageInput> {
   return {
     name: "subagent_message",
-    description: "Queue a message for a named or identified background agent. Queued does not mean delivered or implemented. Terminal tasks require explicit subagent_resume; inspect subagent_get for delivery receipts.",
+    description: "Queue a message for a subagent of this session. target is its task_id, agent_id or name (exact ids are matched before names; unknown targets and other sessions' agents are rejected). Queued does not mean delivered or implemented. Terminal tasks require explicit subagent_resume; inspect subagent_get for delivery receipts.",
     inputSchema: {
       type: "object",
       properties: {
-        target: { type: "string" },
+        target: { type: "string", description: "The subagent's task_id, agent_id or name, from this session." },
         message: { type: "string" },
       },
       required: ["target", "message"],

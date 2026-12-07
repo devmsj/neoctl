@@ -4,6 +4,8 @@
 
 Only the main agent schedules work. All child agents (including custom and wildcard definitions) exclude `subagent_run` and `subagent_resume`; runtime calls from child contexts are also rejected. Reporting and messaging remain available. This is an application-tool policy, not an OS sandbox against arbitrary programs launched through a terminal.
 
+Omitting the execution mode means background in a butler session and sync in a normal session. An explicit `mode` or `run_in_background` overrides that default (background wins a contradictory pair). `parallel` only overlaps sync waits. Sending queued input immediately detaches an active sync wait without restarting the worker; pause or stop while waiting does not detach it. A detached worker remains stoppable by task ID or stop-all.
+
 Keep delegation prompts short: specify the goal, file boundaries and acceptance checks; report cross-boundary needs to the main agent rather than expanding scope.
 
 ## Current run and prior runs
@@ -14,7 +16,7 @@ Keep delegation prompts short: specify the goal, file boundaries and acceptance 
 
 ## Message delivery
 
-`subagent_message` returns a message receipt ID. `queued` means the message is waiting. `delivered` means it has been inserted into the agent's model-request context at a safe boundary; it does not prove the model understood, accepted, implemented or tested the request. Check the eventual report and tests for those claims.
+`subagent_message` targets a task ID, agent ID, or name within the calling session, in that order. It returns a message receipt ID. `queued` means the message is waiting. `delivered` means it has been inserted into the agent's model-request context at a safe boundary; it does not prove the model understood, accepted, implemented or tested the request. Check the eventual report and tests for those claims.
 
 The inbox is bounded to 256 pending messages and 16,384 characters per submitted message; excess submissions are rejected without dropping accepted messages. Each model request takes at most 32,768 characters in FIFO order. This is a character bound after context preparation, not a token-exact context reservation. Up to 128 delivered receipts and eight archived runs are retained; displayed retained counts are not lifetime totals. When a main session directory is available, coordination metadata is persisted underneath it; disabled/sessionless runs remain in memory.
 
@@ -28,7 +30,7 @@ Each child uses `<main-session-dir>/subagents/<agentId>/`: `task.json` stores ve
 
 Resume retains the resolved model, cwd, reasoning, context-window/output-token overrides and service tier. Child queries use the same query/compaction pipeline as the main thread. Durable compacted context is authoritative, including an empty checkpoint; stale task snapshots cannot resurrect discarded history. These are separate conversations, not a shared mutable main-thread context.
 
-Task metadata uses atomic replacement; progress-only writes are coalesced while inbox/lifecycle boundaries are saved immediately. Task records have a matching 64 MiB UTF-8 read/write limit; oversized writes fail before replacing the previous snapshot. Completion-notification acknowledgements survive restart, though acknowledgement and delivery into the parent transcript are not a cross-file transaction; task status/output remain inspectable after an interrupted notification. Runtime gateways, abort controllers and credential-provider objects are not serialized. Session files are not encrypted and conversation text can contain sensitive content: protect the parent session directory accordingly.
+Task metadata uses atomic replacement; progress-only writes are coalesced while inbox/lifecycle boundaries are saved immediately. Task records have a matching 64 MiB UTF-8 read/write limit; oversized writes fail before replacing the previous snapshot. A sync waiter temporarily suppresses duplicate notifications, but its claim is not persisted as delivery. Parent tool results and terminal notifications carry generation-specific receipts: the task is acknowledged after transcript append, and on a process restart an appended receipt with a missing ACK is reconciled before injecting new notifications. Runtime gateways, abort controllers and credential-provider objects are not serialized. Session files are not encrypted and conversation text can contain sensitive content: protect the parent session directory accordingly.
 
 An unconfirmed delivery outbox covers the gap between saving an inbox receipt and appending the child transcript. Appended messages are acknowledged before further model execution; recovery retries only unconfirmed messages, never historical receipts whose IDs disappeared through compaction.
 
