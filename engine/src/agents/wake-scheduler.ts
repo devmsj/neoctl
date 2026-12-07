@@ -7,13 +7,16 @@ export interface SystemWake { source: string; agenda: string }
 export type WakeStatus = "scheduled" | "pending" | "fired" | "missed" | "cancelled";
 export interface WakeRecord {
   id: string; sessionId: string; createdAt: string; dueAt: string; note: string; status: WakeStatus;
-  reason?: string; firedAt?: string; taskKey?: string; kind?: "alarm";
+  reason?: string; firedAt?: string; taskKey?: string;
+  /** `retry` re-delivers an accepted batch whose turn failed: note holds its agenda items, error the failure. */
+  kind?: "alarm" | "retry"; error?: string;
 }
 interface WakeEvent { catchup?: boolean; batchId?: string; agenda?: string; wakeId: string; sessionId: string; at: string; status: Exclude<WakeStatus, "scheduled" | "pending"> | "error"; reason?: string }
 interface Counter { suppressed?: boolean; workersRunning?: boolean; failures?: number; retryAt?: number; failureSince?: number; lastError?: string }
 interface Table { version: 1; records: WakeRecord[]; events: WakeEvent[]; counters: Record<string, Counter> }
-/** Two-phase delivery: resolve a ready recipient, then submit the batch with a durable acceptance callback. */
-export type WakeRecipient = { status: "pending" | "missed"; reason: string; retry?: boolean } | {
+/** Two-phase delivery: resolve a ready recipient, then submit the batch with a durable acceptance callback.
+ * `error` (e.g. the runtime failed to load) counts as a failed wake and waits for the error backoff. */
+export type WakeRecipient = { status: "pending" | "missed" | "error"; reason: string; retry?: boolean } | {
   status: "ready"; deliver(wake: SystemWake, acknowledge: () => void): Promise<void>;
 };
 export interface WakeDelivery { recipient(sessionId: string): WakeRecipient; sweep?(active: (id: string) => boolean): void }
@@ -23,18 +26,22 @@ const delay = (raw: string | undefined, fallback: number) => raw?.trim() && Numb
 const live = (r: WakeRecord) => r.status === "pending" || r.status === "scheduled";
 // Legacy worker intents carry taskKey but no kind. An explicitly typed alarm may carry a duty ID in the same field.
 const isWorker = (r: WakeRecord) => r.kind !== "alarm" && r.taskKey !== undefined;
-const alarmView = (r: WakeRecord) => ({ wakeId: r.id, note: r.note, dueAt: r.dueAt, status: r.status === "scheduled" ? "scheduled" : "queued" });
+const alarmView = (r: WakeRecord) => ({ wakeId: r.id, note: r.kind === "retry" ? `Retry after failed wake: ${r.note}` : r.note, dueAt: r.dueAt, status: r.status === "scheduled" ? "scheduled" : "queued" });
+const agendaItem = (r: WakeRecord, now: number) => isWorker(r) ? r.note
+  : r.kind === "retry" ? `A previous wake turn failed at ${r.createdAt}: ${r.error}. It may have run partially; verify before repeating work. Its agenda was:\n${r.note}`
+  : `${r.taskKey ? `Duty: ${r.taskKey}. ` : ""}Scheduled for ${r.dueAt}; late by ${Math.max(0, now - Date.parse(r.dueAt))} ms. Note: ${JSON.stringify(r.note)}`;
 // English runtime/model-facing agenda, not a synthesized user message. Notes are data supplied by the butler.
 export function alarmAgenda(records: WakeRecord[], now: number, recovered = false): SystemWake {
   return { source: records.every(isWorker) ? "worker" : "alarm", agenda: "No user message: the runtime woke you. Handle only this agenda, then end the turn.\n"
     + `Actual wake time: ${iso(now)}. ` + (recovered ? "This is catch-up delivery after a restart. Decide what to do next.\n" : "\n")
-    + records.map(r => isWorker(r) ? r.note : `${r.taskKey ? `Duty: ${r.taskKey}. ` : ""}Scheduled for ${r.dueAt}; late by ${Math.max(0, now - Date.parse(r.dueAt))} ms. Note: ${JSON.stringify(r.note)}`).join("\n") };
+    + records.map(r => agendaItem(r, now)).join("\n") };
 }
 
 export class WakeScheduler {
   private table: Table;
   private readonly recovering = new Set<string>();
-  private readonly inflight = new Map<string, string>();
+  /** Per session: first record ID, agenda items to repeat on a retry, and whether the engine accepted the batch. */
+  private readonly inflight = new Map<string, { batchId: string; items: string; accepted: boolean }>();
   private listeners = new Set<(ids: ReadonlySet<string>) => void>();
   private dirty?: Set<string>;
   subscribe(listener: () => void, sessionId?: string) {
@@ -126,9 +133,16 @@ export class WakeScheduler {
       const run = this.inflight.get(id);
       c.failureSince = failed ? c.failureSince ?? this.now() : undefined;
       c.lastError = failed ? reason.slice(0, 200) : undefined;
-      if (failed && run) t.events.push({ status: "error", sessionId: id, wakeId: run, at: iso(this.now()), reason: c.lastError });
+      if (failed && run) t.events.push({ status: "error", sessionId: id, wakeId: run.batchId, at: iso(this.now()), reason: c.lastError });
       c.failures = failed ? (c.failures ?? 0) + 1 : 0;
       c.retryAt = failed ? this.now() + Math.min(delay(process.env.AGENT_BUTLER_BACKOFF_MAX_MS, 600_000), delay(process.env.AGENT_BUTLER_BACKOFF_BASE_MS, 30_000) * 2 ** Math.min(30, c.failures - 1)) : undefined;
+      // Accepted records are already fired; unaccepted ones stay live and need no copy. Keep one retry per session.
+      if (failed && run?.accepted) {
+        const at = iso(this.now()), prior = t.records.find(r => r.sessionId === id && r.kind === "retry" && live(r));
+        if (prior) this.finish(t, prior, "cancelled", at, "Superseded by a newer retry.");
+        t.records.push({ id: randomUUID(), sessionId: id, kind: "retry", createdAt: at, dueAt: iso(c.retryAt!), status: "scheduled",
+          note: prior ? `${prior.note}\n${run.items}` : run.items, error: c.lastError });
+      }
     });
     this.poke();
   }
@@ -179,12 +193,13 @@ export class WakeScheduler {
       const records = due.filter(r => r.sessionId === id);
       const c = this.table.counters[`session:${id}`];
       const recipient: WakeRecipient = c?.suppressed ? { status: "missed", reason: "Session was stopped or paused." }
-        : (c?.retryAt ?? 0) > now ? { status: "pending", reason: "Waiting after an interrupted wake.", retry: true }
+        : (c?.retryAt ?? 0) > now ? { status: "pending", reason: "Waiting after an interrupted wake." }
         : this.delivery.recipient(id);
-      if (!c?.suppressed && recipient.status === "pending") {
+      if (!c?.suppressed && (recipient.status === "pending" || recipient.status === "error")) {
         if (records.some(r => r.status !== "pending" || r.reason !== recipient.reason)) this.commit(id, t => {
           for (const r of t.records) if (r.sessionId === id && live(r) && Date.parse(r.dueAt) <= now) { r.status = "pending"; r.reason = recipient.reason; }
         });
+        if (recipient.status === "error") this.result(id, true, recipient.reason);
         // Busy/transition states may end without a new binding. Unopened sessions wait for registration.
         retry ||= !!recipient.retry;
         continue;
@@ -204,17 +219,18 @@ export class WakeScheduler {
       // Still live on disk until the engine accepts the agenda at the first provider request boundary.
       // An unacknowledged claim dies with this process; on restart it is eligible again.
       const recovered = records.some(r => this.recovering.has(r.id));
-      this.inflight.set(id, records[0]!.id);
+      // A retry repeats the original items, not its own failure notice, so retries never nest.
+      const run = { batchId: records[0]!.id, items: records.map(r => r.kind === "retry" ? r.note : agendaItem(r, now)).join("\n"), accepted: false };
+      this.inflight.set(id, run);
       this.invalidate(id);
-      let acknowledged = false;
       const wake = alarmAgenda(records, now, recovered);
       void recipient.deliver(wake, () => {
-        if (acknowledged) return;
-        finish("fired", undefined, wake); acknowledged = true;
+        if (run.accepted) return;
+        finish("fired", undefined, wake); run.accepted = true;
       }).finally(() => {
         this.inflight.delete(id); this.invalidate(id);
-        if (!acknowledged && this.table.counters['session:' + id]?.suppressed) finish("missed", "Session was stopped or paused.");
-        else if (!acknowledged && (this.table.counters['session:' + id]?.retryAt ?? 0) <= this.now()) this.result(id, true);
+        if (!run.accepted && this.table.counters['session:' + id]?.suppressed) finish("missed", "Session was stopped or paused.");
+        else if (!run.accepted && (this.table.counters['session:' + id]?.retryAt ?? 0) <= this.now()) this.result(id, true);
         this.poke();
       }).catch(error => console.error("Wake delivery failed", error));
     }
@@ -222,7 +238,9 @@ export class WakeScheduler {
     this.delivery.sweep?.(id => !((this.table.counters[`session:${id}`]?.retryAt ?? 0) > now)
       && this.table.records.some(r => r.sessionId === id && live(r) && Date.parse(r.dueAt) <= now));
     const future = this.table.records.filter(r => r.status === "scheduled" && !this.inflight.has(r.sessionId)).map(r => Date.parse(r.dueAt));
-    for (const [key, c] of Object.entries(this.table.counters)) if (c.failureSince !== undefined && (c.failures ?? 0) >= 2) {
+    for (const [key, c] of Object.entries(this.table.counters)) if (c.failureSince !== undefined) {
+      if ((c.retryAt ?? 0) > now) future.push(c.retryAt!);
+      if ((c.failures ?? 0) < 2) continue;
       const due = c.failureSince + this.attentionMs;
       if (due > now) future.push(due);
       else if (this.attentionNotified.get(key) !== c.failureSince) { this.attentionNotified.set(key, c.failureSince); this.invalidate(key.slice(8)); }

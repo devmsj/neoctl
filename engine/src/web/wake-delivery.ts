@@ -39,7 +39,7 @@ export class RouterWakeDelivery<R extends AlarmRuntime> implements WakeDelivery 
     if (prepared) {
       this.ready.delete(id);
       const { runtime, release, error } = prepared;
-      if (!runtime) { release(); return error ? { status: "pending", reason: error, retry: true } : { status: "missed", reason: "Owning butler session no longer exists." }; }
+      if (!runtime) { release(); return error ? { status: "error", reason: error } : { status: "missed", reason: "Owning butler session no longer exists." }; }
       const target = runtime.alarmRecipient(id);
       if (target.status !== "ready") { release(); this.router.release(id, runtime); return target; }
       // Ready is a one-tick capability. Release an unused reservation too.
