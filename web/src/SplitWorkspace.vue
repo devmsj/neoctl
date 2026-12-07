@@ -25,7 +25,6 @@ const props = defineProps({
 })
 const emit = defineEmits(['changed'])
 
-const SLOW_OPEN_MS = 260
 // A panel can be dragged very narrow (a session kept in view at a glance); its content compacts to fit.
 const MIN_PANEL_WIDTH = 150
 const layout = reactive(createLayout())
@@ -85,7 +84,7 @@ watch(() => layout.panels.map(panel => [panel.key, views[panel.key]?.state.sessi
     if (removed) dropView(removed)
   }
 }, { deep: true })
-function dropView(key) { delete views[key]; viewRefs.delete(key); delete opening[key] }
+function dropView(key) { delete views[key]; viewRefs.delete(key) }
 
 function panelSession(panel) {
   const view = views[panel.key]
@@ -105,27 +104,6 @@ function panelLabel(panel) {
   return draft ? { state: 'draft', text: draft } : { state: 'blank', text: '' }
 }
 const panelFlag = panel => panel.sessionId ? props.flags[panel.sessionId] || null : null
-
-// Opening a session in a panel keeps the previous content until the new one arrives. Only an open that is
-// still running after SLOW_OPEN_MS (a cold, long transcript) shows the loading look; it fades in when done.
-const opening = reactive({})
-const timers = new Map()
-watch(() => layout.panels.map(panel => [panel.key, isOpening(panel)]), entries => {
-  for (const [key, busy] of entries) {
-    const entry = opening[key] || (opening[key] = { slow: false, settling: false })
-    if (busy && !timers.has(key) && !entry.slow) timers.set(key, setTimeout(() => { timers.delete(key); entry.slow = true }, SLOW_OPEN_MS))
-    if (!busy) {
-      clearTimeout(timers.get(key)); timers.delete(key)
-      if (entry.slow) { entry.slow = false; entry.settling = true; setTimeout(() => { entry.settling = false }, 360) }
-    }
-  }
-}, { deep: true, immediate: true })
-function isOpening(panel) {
-  const view = views[panel.key]
-  if (!view) return Boolean(panel.sessionId)
-  if (view.quickPendingKey) return true
-  return panel.key !== PRIMARY_KEY && Boolean(panel.sessionId) && view.state.session?.sessionId !== panel.sessionId
-}
 
 function focus(key) {
   if (layout.focusedKey !== key || (layout.maximizedKey && layout.maximizedKey !== key)) focusPanel(layout, key)
@@ -334,7 +312,7 @@ function forwardClick(panel, event) {
 }
 
 onBeforeUnmount(() => {
-  cancelDrag(); endResize(); for (const timer of timers.values()) clearTimeout(timer)
+  cancelDrag(); endResize()
   resizeObserver?.disconnect(); panelResize.disconnect(); viewportQuery?.removeEventListener('change', updateViewport)
 })
 
@@ -382,7 +360,7 @@ defineExpose({ layout, views, focusedView, panelNumbers, split, stacked, open, o
           v-show="panelShown(panel)"
           :ref="panelElement(panel.key)"
           class="split-panel"
-          :class="[{ 'is-focused': split && layout.focusedKey === panel.key, 'is-loading': opening[panel.key]?.slow, 'is-settling': opening[panel.key]?.settling }, widthClass(panel.key)]"
+          :class="[{ 'is-focused': split && layout.focusedKey === panel.key }, widthClass(panel.key)]"
           :style="{ flexGrow: layout.maximizedKey || stacked ? 1 : panel.grow }"
           :data-panel-key="panel.key"
           :data-session-id="panel.sessionId || undefined"
@@ -391,7 +369,6 @@ defineExpose({ layout, views, focusedView, panelNumbers, split, stacked, open, o
           @focusin="focus(panel.key)"
           @click="forwardClick(panel, $event)"
         >
-          <span class="split-load-line" aria-hidden="true"></span>
           <header v-if="split && !stacked" class="split-panel-head" @pointerdown="pressHead($event, panel)">
             <span class="split-number">{{ panelNumber(panel.key) }}</span>
             <span v-if="panelFlag(panel)" class="split-flag" :style="{ '--flag': flagColor(panelFlag(panel)) }" role="img" :aria-label="`标记：${flagName(panelFlag(panel))}`"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 17V3.5"/><path d="M5.5 4h9l-2.2 3.5 2.2 3.5h-9z"/></svg></span>

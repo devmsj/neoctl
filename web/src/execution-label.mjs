@@ -1,6 +1,5 @@
 // Short status beside the elapsed clock. Never include tool names or help text.
-export function executionLabel({ loading, runState, phase, compactSaving, busy, image, imagePending, imageQueued, outputKind } = {}) {
-  if (loading) return '加载会话'
+export function executionLabel({ runState, phase, compactSaving, busy, image, imagePending, imageQueued, outputKind } = {}) {
   if (runState === 'paused') return '已暂停'
   if (runState === 'interrupted') return '已中断'
   if (runState === 'resuming') return '恢复中'

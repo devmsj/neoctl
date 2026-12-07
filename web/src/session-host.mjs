@@ -20,6 +20,8 @@ export function createSessionHost(overrides = {}) {
     showChat: () => {},
     /** Session list content changed (created, opened, replaced). */
     sessionsChanged: () => {},
+    /** The session's hub is loaded on the server (or running), so opening it is fast. */
+    isSessionHot: () => false,
     /** A session deletion is in progress: switching must wait. */
     isDeleting: () => false,
     /** Opens the page's model configuration; false when this user cannot change it (the view falls back). */

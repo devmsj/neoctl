@@ -45,7 +45,9 @@ import { createOriginalDimensions, originalDimensionFacts } from './image-origin
 import { originalImageResource, generatedImageMetadata, alphaChannelLabel } from './image-result-metadata.mjs'
 import { SESSION_HOST, createSessionHost } from './session-host.mjs'
 import { createSessionState } from './session-state.mjs'
+import { createSessionOpening } from './session-opening.mjs'
 import { agentViewSnapshot } from './agent-view.mjs'
+import { activeAgentCount, agentCountLabel } from './agent-count.mjs'
 import { MAIN_AGENT_LABEL, mainAgentLabel } from './agent-names.mjs'
 import ButlerIsland from './components/ButlerIsland.vue'
 import { actionErrorMessage, formatSessionTime, requestError } from './app-actions.mjs'
@@ -316,18 +318,18 @@ const exactPhaseLabel = computed(() => {
 })
 
 const active = computed(() => !state.runControl.canResume && state.runControl.state !== 'resuming' && isActivePhase(state.status?.phase))
-const showTranscriptLoading = computed(() => active.value || state.busy || state.runControl.canResume || state.runControl.state === 'resuming' || state.sessionResumeLoading || state.compactSaving)
+const showTranscriptLoading = computed(() => active.value || state.busy || state.runControl.canResume || state.runControl.state === 'resuming' || state.compactSaving)
 const showFinishedClock = computed(() => !showTranscriptLoading.value && !state.busy && state.coreQueryTiming?.status === 'finished' && !!formatDuration(transcriptElapsedMs.value))
 const retrySeconds = computed(() => retrySecondsRemaining(state.status?.retryCooldownUntil, state.clockTick, { connected: state.connected, paused: state.runControl.canResume, busy: state.busy || active.value }))
 const transcriptLoadingLabel = computed(() => executionLabel({
-  loading: state.sessionResumeLoading, runState: state.runControl.state, phase: state.status?.phase,
+  runState: state.runControl.state, phase: state.status?.phase,
   compactSaving: state.compactSaving, busy: state.busy,
   image: !!liveImageCreateLine.value,
   imagePending: !!liveImageCreateLine.value && isImageCreatePendingReplacementLine(liveImageCreateLine.value),
   imageQueued: !!liveImageCreateLine.value && lineElapsedText(liveImageCreateLine.value) === '排队中',
   outputKind: state.status?.modelOutput?.kind,
 }))
-const transcriptSignal = computed(() => executionSignal(state.status, state.runControl.state, state.sessionResumeLoading,
+const transcriptSignal = computed(() => executionSignal(state.status, state.runControl.state,
   showMainObservation.value ? activityObserved.value : activityPinnedLine.value))
 const transcriptElapsedMs = computed(() => {
   if (state.sessionResumeLoading) return undefined
@@ -495,7 +497,8 @@ const agentViewKey = computed(() => `${state.session?.sessionId || ''}|${state.o
 const isButlerSession = computed(() => state.session?.mode === 'butler')
 const mainAgentName = computed(() => mainAgentLabel(state.session))
 provide(MAIN_AGENT_LABEL, mainAgentName)
-const agentSwitchLabel = computed(() => state.observing ? `正在观察子代理：${agentDisplayName(state.observing)}` : `正在观察${mainAgentName.value}`)
+const runningAgentCount = computed(() => activeAgentCount(observableAgents.value))
+const agentSwitchLabel = computed(() => (state.observing ? `正在观察子代理：${agentDisplayName(state.observing)}` : `正在观察${mainAgentName.value}`) + agentCountLabel(runningAgentCount.value))
 function agentDisplayName(task) { return task?.description || task?.agentType || '子代理' }
 // While the menu is open its rows keep the order they had when it opened (a task finishing moves it
 // from the running list to history), and syncs that change nothing it shows do not re-render it.
@@ -577,6 +580,16 @@ const { pinned: activityPinned, lastId: activityLastId, observed: activityObserv
 function toggleActivityPin(line, event){return resizeMessageFromInteraction(event, () => toggleActivityObservation(line))}
 // Brief mode: one process fold expands in place; switching modes keeps the reading position.
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+const opening = createSessionOpening(state.opening, { reducedMotion })
+/** Hot when the session's hub is loaded on the server; a misprediction just escalates to cold. */
+const openingKindOf = sessionId => host.isSessionHot(sessionId) ? 'hot' : 'cold'
+// While the loader shows, the transcript steps back: a kept session dims, the arriving one waits for the hand-over.
+const openingContent = computed(() => {
+  const { phase, keep, arrived, entering } = state.opening
+  if ((phase !== 'shown' && phase !== 'leaving') || entering) return ''
+  return keep && !arrived ? 'dimmed' : 'hidden'
+})
+const openingCovers = computed(() => state.sessionResumeLoading || openingContent.value !== '')
 const foldMotion = reactive(new Map())
 function foldRowMotion(line) { const motion = line && foldMotion.get(line.id); return motion ? { class: `fold-${motion.type}`, index: motion.index } : null }
 function foldOpen(item) { return expandedFolds.has(item.foldKey) || (activityPinned.value != null && item.lines.some(line => line.id === activityPinned.value)) }
@@ -819,7 +832,9 @@ onMounted(async () => {
     observeVirtualLayout()
   }
   updateVirtualScrollMargin()
-  await Promise.all([fetchState(), fetchRuntimeContext(), fetchSessionPlugins(), fetchSessionTools()])
+  // First load: restoring the page's session is cold; a panel opened on a session (or one of its agents) is predicted.
+  opening.start(props.observe ? 'hot' : props.sessionId ? openingKindOf(props.sessionId) : 'cold')
+  await Promise.all([fetchState().then(ok => ok ? opening.finish() : opening.cancel()), fetchRuntimeContext(), fetchSessionPlugins(), fetchSessionTools()])
   if (disposed) return
   connectEvents()
   clockTimer = setInterval(() => { state.clockTick = Date.now(); state.timingTick = performance.now() }, 1000)
@@ -832,7 +847,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   disposed = true
-  sessionOpenVersion++; sessionOpenController?.abort()
+  sessionOpenVersion++; sessionOpenController?.abort(); opening.cancel()
   disconnectDesktopFileDrops?.()
   sessionClient.dispose()
   closeAgentMenu(); clearTimeout(agentSwitchTimer); clearTimeout(agentEnterTimer); clearTimeout(composerFoldTimer)
@@ -1713,6 +1728,7 @@ async function resumeSession(sessionOrId, { quick = false } = {}) {
   state.pendingResumeSessionId = sessionId
   // Keep the current transcript visible while fetching a quick-switch target.
   state.sessionResumeLoading = !quick
+  opening.start(openingKindOf(sessionId), { keep: quick })
   try {
     const target = new URL(runtimeUrl('/api/state'), transport.origin())
     target.searchParams.set('sessionId', sessionId)
@@ -1731,10 +1747,12 @@ async function resumeSession(sessionOrId, { quick = false } = {}) {
     const opened = snapshot.session
     switchComposerDraft(key, { toFresh: !owner && !opened.updatedAt && !sessionTitleOf(opened) && !(snapshot.lines || []).some(line => line.kind === 'user') })
     applySync(snapshot)
+    opening.finish()
     host.showChat()
     connectEvents()
     if (!quick) notify(adminViewing.value ? `已打开 ${owner} 的会话` : '已打开会话')
   } catch (error) {
+    if (version === sessionOpenVersion) opening.cancel()
     if (version === sessionOpenVersion && error.name !== 'AbortError') notifyActionError(error, '打开会话失败，保留原会话')
   } finally {
     if (version === sessionOpenVersion) {
@@ -1757,13 +1775,16 @@ async function newSession() {
   const previousBinding = sessionClient.startNewScope()
   state.sessionResumeLoading = true
   state.pendingResumeSessionId = ''
+  opening.start('hot')
   const connected = await fetchState({ silent: true })
   if (connected) {
+    opening.finish()
     host.showChat()
     host.sessionsChanged()
     notify('已创建新会话')
     connectEvents()
   } else {
+    opening.cancel()
     const restored = await restoreRuntimeBinding(previousBinding)
     // A fresh session's draft came along into the new one: it simply belongs to that session again.
     if (restored && previousDraftKey !== null) {
@@ -1795,9 +1816,10 @@ async function openReplacementSession(sessionId) {
   sessionClient.rememberSession({ sessionId }, true)
   switchComposerDraft(composerDraftKey(sessionId))
   state.sessionResumeLoading = true
+  opening.start('hot')
   host.showChat()
   try { await fetchState({ silent: true }); host.sessionsChanged(); connectEvents() }
-  finally { state.sessionResumeLoading = false }
+  finally { state.sessionResumeLoading = false; opening.finish() }
 }
 
 // A panel closing hands its unsent drafts (live and stashed) to the view that stays, so they come back when that
@@ -4136,7 +4158,7 @@ provide(SESSION_VIEW, {
   toolResultStatus, transport,
   // Transcript
   activityEntranceIds, activityObserved, activityPaused, activityPinned, activityPinnedAnchor,
-  activityPinnedLine, activityTerminalTask, agentSwitchButton, agentSwitchLabel, agentToolExpanded,
+  activityPinnedLine, activityTerminalTask, agentSwitchButton, agentSwitchLabel, agentToolExpanded, runningAgentCount,
   agentToolPurposes, agentToolSummary, agentViewKey, commNoticePhase, commNoticePurpose, compactionObservation,
   effectiveSessionPluginCount, embeddedLineResources, expandedCommNotices, exposedResourcesBeforeLine,
   fetchRuntimeContext, foldOpen, foldRowMotion, formatBytes, historyStatus, historyView, imageCaption,
@@ -4145,7 +4167,7 @@ provide(SESSION_VIEW, {
   isTerminalToolLine, isToolGroup, lineElapsedText, lineFileAttachments, lineImagePreviews, lineResources,
   lineText, linkedLineResources, liveFoldKey, loadEarlierHistory, measureObservationRow,
   measureVirtualMessageElement, messageList, modeMotion, observationFeed, observationImages,
-  onRuntimeContextClick, onTranscriptHistoryScroll, openCompactionDetail, openProjectContext,
+  onRuntimeContextClick, onTranscriptHistoryScroll, openCompactionDetail, openingContent, openingCovers, openProjectContext,
   openRuntimeContextModal, openToolDetail, pinnedActivityLine, pluginResourceHeight, pluginResourceUrl,
   removeOmittedImageDetails, renderAgentCommMarkdown, renderImageCreateStage, renderLine, renderLineResources,
   renderMarkdownFragment, resourceActionTitle, retrySeconds, runtimePromptSections, setActivityPinnedAnchor,

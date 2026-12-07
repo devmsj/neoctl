@@ -17,8 +17,8 @@ onUnmounted(() => { clearInterval(timer) })
 </script>
 <template>
   <span class="execution-signal" :class="{ 'is-paused': paused }" :data-mode="mode" role="img" :aria-label="label" :data-tooltip="label">
-    <svg v-if="mode === 'waiting' || mode === 'loading'" class="signal-matrix" viewBox="0 0 28 28" aria-hidden="true" :style="{ '--age': `${mode === 'waiting' ? age : 0}%` }">
-      <circle v-for="i in 9" :key="i" :cx="7 + ((i - 1) % 3) * 7" :cy="7 + Math.floor((i - 1) / 3) * 7" r="1.4" :style="waitDotStyle(i - 1, mode === 'waiting' ? elapsed : 0)" />
+    <svg v-if="mode === 'waiting'" class="signal-matrix" viewBox="0 0 28 28" aria-hidden="true" :style="{ '--age': `${age}%` }">
+      <circle v-for="i in 9" :key="i" :cx="7 + ((i - 1) % 3) * 7" :cy="7 + Math.floor((i - 1) / 3) * 7" r="1.4" :style="waitDotStyle(i - 1, elapsed)" />
     </svg>
     <ChromeIcon v-else-if="mode === 'compacting'" class="signal-tool signal-compacting" name="compact" />
     <ToolActivityIcon v-else-if="mode === 'tools' && tool" :key="tool" class="signal-tool" :name="tool" phase="completed" />

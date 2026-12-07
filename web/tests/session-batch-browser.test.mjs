@@ -27,7 +27,7 @@ function sessionServer() {
       await route.fulfill({ json: { sessions: list.slice((current - 1) * size, current * size), total: list.length, totalCount: items.length, page: current, pageSize: size, totalPages, runningSessionIds: running } })
       return true
     }
-    if (url.pathname === '/api/sessions/running') { await route.fulfill({ json: { runningSessionIds: running } }); return true }
+    if (url.pathname === '/api/sessions/running') { await route.fulfill({ json: { runningSessionIds: running, liveSessionIds: [] } }); return true }
     if (url.pathname === '/api/sessions/delete-batch') {
       const body = route.request().postDataJSON()
       batches.push(body)

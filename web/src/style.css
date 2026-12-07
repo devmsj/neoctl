@@ -1087,6 +1087,14 @@ dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-s
   flex-direction: column;
   overflow: hidden;
 }
+/* The transcript and the session-opening loader over it. */
+.transcript-pane {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 .transcript {
   flex: 1;
   overflow: auto;

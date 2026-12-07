@@ -1,4 +1,6 @@
 // Initial state of one session view. The shell reads a default instance until the main view mounts.
+import { idleOpening } from './session-opening.mjs'
+
 export function createSessionState(lines = []) {
   return {
     connected: false,
@@ -68,6 +70,8 @@ export function createSessionState(lines = []) {
       error: '',
     },
     sessionResumeLoading: false,
+    /** The session-opening loader (session-opening.mjs). */
+    opening: idleOpening(),
     pendingResumeSessionId: '',
     catalog: { commands: [], modelIds: [], reasoning: [] },
     interactive: {},

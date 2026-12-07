@@ -157,17 +157,6 @@ body.split-resizing .split-panel { pointer-events: none; }
 }
 .split-ghost-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
-/* ---------- Opening a cold session: a thin line travels the top; the old content steps back ---------- */
-.split-load-line { position: absolute; left: 0; right: 0; top: 0; z-index: 5; height: 2px; overflow: hidden; opacity: 0; pointer-events: none; transition: opacity .2s ease; }
-.split-panel.is-loading .split-load-line { opacity: 1; }
-.split-load-line::before { content: ''; position: absolute; inset: 0; background: var(--appearance-accent-faint, var(--chrome-accent)); opacity: .3; }
-.split-load-line::after { content: ''; position: absolute; top: 0; bottom: 0; left: -28%; width: 28%; background: linear-gradient(90deg, transparent, var(--chrome-accent), transparent); animation: split-scan 1.15s cubic-bezier(.45, 0, .55, 1) infinite; }
-@keyframes split-scan { to { left: 100%; } }
-.split-panel .transcript { transition: opacity .3s ease, filter .3s ease; }
-.split-panel.is-loading .transcript { opacity: .4; filter: saturate(.5); }
-.split-panel.is-settling .transcript { animation: split-settle .3s ease-out; }
-@keyframes split-settle { from { opacity: .4; } }
-
 /* ---------- Untitled sessions (panel heads, maximized strip): the same stages as the session list ---------- */
 .session-label { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .session-label > span { display: inline-block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; vertical-align: top; }
@@ -185,7 +174,7 @@ body.split-resizing .split-panel { pointer-events: none; }
   .split-tabs { padding: 6px 8px 6px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .split-running i, .split-load-line::after, .session-label > span, .split-panel.is-settling .transcript { animation: none !important; }
-  .split-panel .transcript, .split-drop-area, .split-gutter::after { transition: none; }
+  .split-running i, .session-label > span { animation: none !important; }
+  .split-drop-area, .split-gutter::after { transition: none; }
   .session-label[data-state='naming'] > span { color: var(--chrome-faint); --neo-surface-image: none; }
 }

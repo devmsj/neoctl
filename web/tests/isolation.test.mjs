@@ -485,7 +485,8 @@ test('running status and queued image routes retain account authentication and o
  const route='/api/queue/images/image_11111111-1111-4111-a111-111111111111'
  assert.equal((await f.request('/api/sessions/running')).status,401)
  assert.equal((await f.request(route)).status,401)
- assert.deepEqual(await (await f.request('/api/sessions/running',alice)).json(),{runningSessionIds:[]})
+ assert.deepEqual(await (await f.request('/api/sessions/running',alice)).json(),{runningSessionIds:[],liveSessionIds:[a.session.sessionId]})
+ assert.deepEqual(await (await f.request('/api/sessions/running',bob)).json(),{runningSessionIds:[],liveSessionIds:[]})
  assert.equal((await f.request(route+'?sessionId='+a.session.sessionId,alice)).status,404)
  assert.equal((await f.request(route+'?sessionId='+a.session.sessionId,bob)).status,404)
 })

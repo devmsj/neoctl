@@ -1294,6 +1294,11 @@ export class WebRuntimeRouter {
     return [...new Set(entries.flatMap(entry => entry.status === "fulfilled" ? entry.value.runningSessionIds() : []))];
   }
 
+  /** Sessions whose hub is loaded now, so opening them is fast. Reading this never loads or restores a session. */
+  liveSessionIds(): string[] {
+    return [...this.owners].flatMap(([id, owner]) => owner.deref() ? [id] : []);
+  }
+
   async reloadModelConfig(): Promise<void> {
     const repls = await Promise.all([...this.repls.values()]);
     await Promise.all(repls.map(repl => repl.reloadModelConfig()));
@@ -4084,7 +4089,7 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     if (["/api/tool-call-detail", "/api/terminal-output", "/api/compaction-detail"].includes(url.pathname) && !allowToolDetailRequest(req.headers.origin, req.headers.host, req.headers["sec-fetch-site"] as string | undefined)) {
       return sendJson(res, { error: "详情访问被拒绝" }, 403);
     }
-    if (req.method === "GET" && url.pathname === "/api/sessions/running") return sendJson(res, { runningSessionIds: await router.runningSessionIds() });
+    if (req.method === "GET" && url.pathname === "/api/sessions/running") return sendJson(res, { runningSessionIds: await router.runningSessionIds(), liveSessionIds: router.liveSessionIds() });
     const scope = webRuntimeScopeFromUrl(url);
     if (req.method === "POST" && url.pathname === "/api/sessions/delete") {
       const body = await readJsonBody<{ sessionId?: string }>(req);
