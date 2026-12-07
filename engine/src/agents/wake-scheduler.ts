@@ -218,7 +218,9 @@ export class WakeScheduler {
         this.poke();
       }).catch(error => console.error("Wake delivery failed", error));
     }
-    this.delivery.sweep?.(id => this.table.records.some(r => r.sessionId === id && live(r)));
+    // A reserved slot is kept only while a batch is deliverable now; a future wake must not hold it until it is due.
+    this.delivery.sweep?.(id => !((this.table.counters[`session:${id}`]?.retryAt ?? 0) > now)
+      && this.table.records.some(r => r.sessionId === id && live(r) && Date.parse(r.dueAt) <= now));
     const future = this.table.records.filter(r => r.status === "scheduled" && !this.inflight.has(r.sessionId)).map(r => Date.parse(r.dueAt));
     for (const [key, c] of Object.entries(this.table.counters)) if (c.failureSince !== undefined && (c.failures ?? 0) >= 2) {
       const due = c.failureSince + this.attentionMs;
