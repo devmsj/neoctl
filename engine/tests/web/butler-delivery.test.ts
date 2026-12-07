@@ -79,6 +79,21 @@ test("recovered unfinished workers and unnotified failures wake without any brow
   await waitFor(() => h.router.activeScopes().length === 0, "no repeated wake"); assert.equal(h.requests.length, 1);
 });
 
+test("a wake turn that fails after acceptance is delivered again after the error backoff", async t => {
+  const old = process.env.AGENT_BUTLER_BACKOFF_BASE_MS; process.env.AGENT_BUTLER_BACKOFF_BASE_MS = "200";
+  t.after(() => { if (old === undefined) delete process.env.AGENT_BUTLER_BACKOFF_BASE_MS; else process.env.AGENT_BUTLER_BACKOFF_BASE_MS = old; });
+  let calls = 0; const h = await host(t, async () => { if (++calls === 1) throw new Error("network down"); });
+  await h.create("A"); const store = wakeHost(sessionRoots(h.root).butler).scheduler;
+  store.schedule("A", Date.now() + 50, "Renew the certificate."); h.router.enableAlarmDelivery(h.root);
+  await waitFor(() => store.events("A").some(e => e.status === "error"), "the accepted turn fails");
+  assert.equal(store.overview("A").upcoming.length, 1); assert.match(store.overview("A").upcoming[0]!.note, /^Retry after failed wake: /);
+  await waitFor(() => h.requests.length === 2, "the failed wake is delivered again");
+  const ctx = requestContext(h.requests[1]!.request);
+  for (const text of ["A previous wake turn failed at", "Renew the certificate."]) assert.ok(ctx.includes(text), ctx);
+  await waitFor(() => h.router.activeScopes().length === 0, "settled"); assert.equal(h.requests.length, 2);
+  assert.deepEqual(store.overview("A").upcoming, []); assert.deepEqual(store.overview("A").attention, []);
+});
+
 test("persisted user pause suppresses a cold alarm but an interrupted model request does not", async t => {
   const h = await host(t); const paused = await h.create("paused"), failed = await h.create("failed");
   paused.recordExecutionState({ status: "paused", reason: "user_pause" }); failed.recordExecutionState({ status: "interrupted", reason: "model_error", observedAt: "2026-03-01T00:00:00.000Z" });
