@@ -1,0 +1,17 @@
+[package]
+name = "neo-mac-preview"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Apple Silicon preview shell for neoctl-web"
+
+[build-dependencies]
+tauri-build = "2.6.3"
+
+[dependencies]
+tauri = "2.11.5"
+serde_json = "1"
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

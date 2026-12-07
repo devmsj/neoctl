@@ -1,0 +1,52 @@
+name: macOS ARM64 preview
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/desktop/macos-preview/shell/src-tauri/target
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+          architecture: arm64
+      - name: Check native host and install the locked Tauri CLI
+        run: |
+          test "$(uname -sm)" = 'Darwin arm64'
+          test "$(node -p 'process.arch')" = arm64
+          sw_vers
+          xcodebuild -version
+          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
+          echo RUSTUP_TOOLCHAIN=stable >> "$GITHUB_ENV"
+          npm ci --prefix desktop --ignore-scripts --no-audit --no-fund
+      - name: Prepare pinned native runtime and locked production dependencies
+        run: bash desktop/macos-preview/prepare-payload.sh
+      - name: Build isolated WebKit app (not the Windows desktop project)
+        working-directory: desktop/macos-preview/shell
+        run: |
+          npx --no-install --prefix "$GITHUB_WORKSPACE/desktop" tauri build --ci --no-sign --target aarch64-apple-darwin --bundles app -- --locked
+      - name: Seal app, build DMG and smoke-test the mounted artifact
+        run: bash desktop/macos-preview/package-and-test.sh
+      - name: Upload only verified preview files
+        uses: actions/upload-artifact@v4
+        with:
+          name: neo-mac-preview-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/neo-mac-preview-output/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
