@@ -150,7 +150,7 @@ export class WakeScheduler {
     if (duty !== undefined && !new DutyStore(path.join(this.root, sessionId)).list().some(d => d.id === duty)) throw new Error("No duty with that ID in this session.");
     const now = this.now();
     if (!Number.isFinite(due) || due <= now || due > 8.64e15) throw new Error("Schedule a time in the future.");
-    if (!note.trim() || note.length > 1000) throw new Error("Provide an English agenda of 1 to 1000 characters.");
+    if (!note.trim() || note.length > 1000) throw new Error("Provide an agenda of 1 to 1000 characters.");
     const r: WakeRecord = { id: randomUUID(), sessionId, createdAt: iso(now), dueAt: iso(due), note, status: "scheduled", ...(duty ? { kind: "alarm", taskKey: duty } as const : {}) };
     this.commit(sessionId, t => t.records.push(r)); this.poke(); return { ...r };
   }

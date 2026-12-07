@@ -44,7 +44,7 @@ const butlerOnlyTools = [
     after: { type: "number", exclusiveMinimum: 0, description: "Delay in seconds from now." },
     at: { type: "string", description: "Absolute ISO 8601 timestamp with a time zone." },
     duty: { ...dutyId, description: "Optional ID of an existing duty in this session. The alarm stores it as taskKey." },
-    note: { type: "string", maxLength: 1000, description: "Short English agenda to handle on waking." },
+    note: { type: "string", maxLength: 1000, description: "Short agenda to handle on waking." },
   }, ["note"], ({ after, at, note, duty }, s) => {
     if ((after === undefined) === (at === undefined)) throw new Error("Specify exactly one of after or at.");
     if (after !== undefined && (typeof after !== "number" || !Number.isFinite(after) || after <= 0)) throw new Error("after must be a positive number of seconds.");
