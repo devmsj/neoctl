@@ -82,13 +82,15 @@ test('sidebar paginates independently, preserves manager navigation and switches
     await page.locator('.quick-scroll').evaluate(el=>el.scrollTop=0)
     await page.locator('.quick-session').filter({hasText:/^Session s1$/}).click()
     await page.locator('.quick-session[aria-busy="true"]').waitFor()
-    // The selection moves to the row being opened at once; only a slow open turns it into the loading look.
+    // The selection moves to the row being opened at once; a slow open shows the opening loader over the kept, dimmed transcript.
     await page.waitForFunction(() => {
       const sel = document.querySelector('.quick-selection'), row = document.querySelector('.quick-session[aria-busy="true"]')
       return row && Math.abs(new DOMMatrix(getComputedStyle(sel).transform).m42 - row.offsetTop) < 1
     })
-    await page.locator('.quick-selection.is-loading').waitFor()
-    await page.locator('.split-panel.is-loading .split-load-line').waitFor()
+    await page.locator('.session-opening.is-visible.has-backdrop[data-kind="cold"]').waitFor()
+    await page.locator('.transcript.is-opening-dimmed').waitFor()
+    assert.equal(await page.locator('.session-opening [data-for="cold"]:not([aria-hidden])').textContent(), '会话预热中')
+    assert.equal(await page.locator('.message-loading').count(), 0)
     assert.equal(await page.locator('.quick-session[aria-busy="true"] .loading-ring').count(), 0)
     assert.ok(delay)
     assert.ok((await page.locator('.virtual-message-list').textContent()).includes('Content s12'))

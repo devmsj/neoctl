@@ -20,7 +20,7 @@
 }
 .butler-island > * { pointer-events: auto; }
 /* The conversation starts below the island; it scrolls underneath without moving it. */
-:root[data-theme] .chat-panel.has-butler-island > .transcript { padding-top: 54px !important; scroll-padding-top: 54px; }
+:root[data-theme] .chat-panel.has-butler-island .transcript { padding-top: 54px !important; scroll-padding-top: 54px; }
 
 :root[data-theme] .butler-island button {
   min-height: 0; transform: none !important; box-shadow: none !important; font-family: inherit; letter-spacing: normal; cursor: pointer;

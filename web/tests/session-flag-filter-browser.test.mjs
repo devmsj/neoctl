@@ -9,7 +9,7 @@ function sessionApi() {
   const api = { all, lists: [], flagWrites: [] }
   api.handle = async (route) => {
     const request = route.request(), url = new URL(request.url())
-    if (url.pathname === '/api/sessions/running') { await route.fulfill({ json: { runningSessionIds: [] } }); return true }
+    if (url.pathname === '/api/sessions/running') { await route.fulfill({ json: { runningSessionIds: [], liveSessionIds: [] } }); return true }
     if (url.pathname === '/api/sessions/flag') {
       const { sessionId, flag } = request.postDataJSON()
       api.flagWrites.push({ sessionId, flag })

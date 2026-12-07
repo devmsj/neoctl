@@ -16,17 +16,19 @@ import ObservationFeed from "./ObservationFeed.vue"
 import ToolObservation from "./ToolObservation.vue"
 import ElapsedClock from './ElapsedClock.vue'
 import ExecutionSignal from './ExecutionSignal.vue'
-import AgentTreeIcon from './AgentTreeIcon.vue'
+import SessionOpening from './SessionOpening.vue'
+import AgentCountBadge from './AgentCountBadge.vue'
 
 export default {
   name: 'SessionTranscript',
-  components: { ChromeIcon, LoadingRing, ToolTurnConnector, ProcessFoldRow, SystemNotice, ToolActivityRow, ToolActivityIcon, AgentCommCard, StreamingMarkdown, ObservationFeed, ToolObservation, ElapsedClock, ExecutionSignal, AgentTreeIcon },
+  components: { ChromeIcon, LoadingRing, ToolTurnConnector, ProcessFoldRow, SystemNotice, ToolActivityRow, ToolActivityIcon, AgentCommCard, StreamingMarkdown, ObservationFeed, ToolObservation, ElapsedClock, ExecutionSignal, SessionOpening, AgentCountBadge },
   setup() { return inject(SESSION_VIEW) },
 }
 </script>
 
 <template>
-<div ref="transcript" @scroll.passive="onTranscriptHistoryScroll" class="transcript" :class="{'rows-transcript':historyView==='rows','agent-view-switching':agentView.switching,'agent-view-entering':agentView.entering,'mode-leaving':modeMotion==='leave','mode-entering':modeMotion==='enter'}" tabindex="0" :aria-label="state.observing ? `子代理对话记录（只读）：${agentDisplayName(state.observing)}` : '对话记录'" :aria-busy="agentView.switching">
+<div class="transcript-pane">
+<div ref="transcript" @scroll.passive="onTranscriptHistoryScroll" class="transcript" :class="{'rows-transcript':historyView==='rows','agent-view-switching':agentView.switching,'agent-view-entering':agentView.entering,'mode-leaving':modeMotion==='leave','mode-entering':modeMotion==='enter','is-opening-dimmed':openingContent==='dimmed','is-opening-hidden':openingContent==='hidden','is-entering':state.opening.entering}" tabindex="0" :aria-label="state.observing ? `子代理对话记录（只读）：${agentDisplayName(state.observing)}` : '对话记录'" :aria-busy="agentView.switching">
   <section v-if="state.runtimeContext || state.runtimeContextLoading || state.runtimeContextError" class="runtime-context-bar">
     <div class="runtime-context-bar-title">
       <ChromeIcon name="context" /><strong data-demo-trigger role="button" tabindex="0" @click="onRuntimeContextClick" @keydown.enter.prevent="onRuntimeContextClick" @keydown.space.prevent="onRuntimeContextClick">运行上下文</strong>
@@ -49,14 +51,14 @@ export default {
   <div v-if="historyStatus.error" class="history-retry" role="status"><button type="button" @click="loadEarlierHistory">历史加载失败，点击重试</button></div>
   <div ref="messageList" class="virtual-message-list" :class="{'rows-history':historyView==='rows'}" :style="{ height: `${virtualMessageTotalHeight}px` }">
   <ToolTurnConnector v-if="historyView==='rows'" :connections="turnConnections" :host="messageList" />
-  <template v-for="virtualRow in virtualMessageRows" :key="virtualRow.key">
+  <template v-for="(virtualRow, rowIndex) in virtualMessageRows" :key="virtualRow.key">
     <div
       :ref="measureVirtualMessageElement"
       class="virtual-message-row"
       :class="foldRowMotion(visibleLines[virtualRow.index])?.class"
       :data-index="virtualRow.index"
       :data-line-id="visibleLines[virtualRow.index]?.id"
-      :style="{ transform: `translateY(${virtualRow.start - virtualScrollMargin}px)`, '--fold-index': foldRowMotion(visibleLines[virtualRow.index])?.index ?? 0 }"
+      :style="{ transform: `translateY(${virtualRow.start - virtualScrollMargin}px)`, '--fold-index': foldRowMotion(visibleLines[virtualRow.index])?.index ?? 0, '--enter-i': rowIndex }"
     >
     <template v-for="line in [visibleLines[virtualRow.index]]" :key="line.id">
 
@@ -314,7 +316,7 @@ export default {
   </Teleport>
   <ToolObservation v-if="compactionObservation" class="compaction-observation" variant="main" :line="compactionObservation" :render-markdown="renderMarkdownFragment" :owner-session-id="state.session?.sessionId" :paused="activityPaused" />
   <!-- One persistent status row: the run state on the left changes while streaming, the agent switch on the right stays mounted. -->
-  <div v-if="showTranscriptLoading || showFinishedClock || showAgentSwitch" class="message-loading" role="status" :aria-live="showTranscriptLoading ? 'polite' : undefined">
+  <div v-if="!openingCovers && (showTranscriptLoading || showFinishedClock || showAgentSwitch)" class="message-loading" role="status" :aria-live="showTranscriptLoading ? 'polite' : undefined">
     <div class="message-loading-body">
       <ElapsedClock v-if="!showTranscriptLoading && showFinishedClock" :elapsed-ms="transcriptElapsedMs" :completed="state.coreQueryTiming?.outcome === 'completed'" />
       <template v-if="showTranscriptLoading">
@@ -330,7 +332,7 @@ export default {
       <ExecutionSignal v-else :mode="transcriptSignal.mode" :tools="transcriptSignal.tools" :wait-started-at="state.status?.responseWaitStartedAt" :session-key="agentViewKey" :paused="!state.connected || transcriptSignal.mode === 'paused'" :label="transcriptLoadingLabel" />
       </template>
       <span v-if="showAgentSwitch && (showTranscriptLoading || showFinishedClock)" class="execution-signal-divider" aria-hidden="true"></span>
-      <button v-if="showAgentSwitch" ref="agentSwitchButton" type="button" :class="['agent-switch-button', { observing: !!state.observing, open: agentView.menuOpen }]" aria-haspopup="menu" :aria-expanded="agentView.menuOpen" :aria-label="agentSwitchLabel" :data-tooltip="agentSwitchLabel" @click.stop="toggleAgentMenu"><AgentTreeIcon :active="state.observing ? 'sub' : 'main'" /></button>
+      <button v-if="showAgentSwitch" ref="agentSwitchButton" type="button" :class="['agent-switch-button', { observing: !!state.observing, open: agentView.menuOpen }]" aria-haspopup="menu" :aria-expanded="agentView.menuOpen" :aria-label="agentSwitchLabel" :data-tooltip="agentSwitchLabel" @click.stop="toggleAgentMenu"><AgentCountBadge :active="state.observing ? 'sub' : 'main'" :count="runningAgentCount" /></button>
     </div>
     <!-- 彩色旋转方块暂时停用，保留模板和样式以便恢复。
     <span class="message-loading-emblem" aria-hidden="true">
@@ -338,5 +340,7 @@ export default {
     </span>
     -->
   </div>
+</div>
+<SessionOpening v-if="state.opening.phase !== 'idle'" :phase="state.opening.phase" :kind="state.opening.kind" :backdrop="state.opening.keep" :shifting="state.opening.escalated" />
 </div>
 </template>

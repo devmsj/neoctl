@@ -117,18 +117,10 @@ watch(() => [currentKey.value, props.current?.title || ''], ([nextKey, title], [
 })
 
 // One selection indicator for the whole list: it moves between rows instead of being redrawn per row, so an
-// interrupted move turns smoothly. Opening a session selects its row at once; a session that is still not
-// open after SLOW_OPEN_MS (a cold, long transcript) shows the quieter loading look until it is.
-const SLOW_OPEN_MS = 260
+// interrupted move turns smoothly. Opening a session selects its row at once; the opening loader over the
+// transcript tells how it goes.
 const selections = ref(labels.map(() => ({ visible: false, top: 0, height: 0, instant: true })))
-const slowOpen = ref(false)
-let slowTimer
 const selectedKey = computed(() => props.pendingKey || currentKey.value)
-watch(() => props.pendingKey, pending => {
-  clearTimeout(slowTimer)
-  slowOpen.value = false
-  if (pending) slowTimer = setTimeout(() => { slowOpen.value = true }, SLOW_OPEN_MS)
-})
 function placeSelection(i) {
   const selected = selectedKey.value
   const el = i ? butlerViewport.value : viewport.value
@@ -239,7 +231,7 @@ onMounted(() => {
   resizeObserver.observe(viewport.value); resizeObserver.observe(butlerViewport.value)
   void sessions.more()
 })
-onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer); clearTimeout(slowTimer); clearTimeout(revealTimer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); document.removeEventListener('click', closeSearch); document.removeEventListener('pointerdown', filterOutside, true); window.removeEventListener('resize', closeFilterQuietly); window.removeEventListener('blur', closeFilterQuietly); for (const list of lists) list.dispose(); for (const watcher of observer || []) watcher.disconnect(); resizeObserver?.disconnect() })
+onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer); clearTimeout(revealTimer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); document.removeEventListener('click', closeSearch); document.removeEventListener('pointerdown', filterOutside, true); window.removeEventListener('resize', closeFilterQuietly); window.removeEventListener('blur', closeFilterQuietly); for (const list of lists) list.dispose(); for (const watcher of observer || []) watcher.disconnect(); resizeObserver?.disconnect() })
 </script>
 
 <template>
@@ -288,7 +280,7 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
             <button v-else-if="lists[i].error" class="quick-retry" type="button" @click="lists[i].more()">{{ lists[i].error }}</button>
             <span v-else-if="lists[i].finished && items.length > 10">已显示全部</span>
           </div>
-          <span v-if="!i || items.length" class="quick-selection" :class="{ 'is-loading': slowOpen && pendingKey, 'is-instant': selections[i].instant, 'is-hidden': !selections[i].visible }" :style="{ transform: `translateY(${selections[i].top}px)`, height: `${selections[i].height}px` }" aria-hidden="true"></span>
+          <span v-if="!i || items.length" class="quick-selection" :class="{ 'is-instant': selections[i].instant, 'is-hidden': !selections[i].visible }" :style="{ transform: `translateY(${selections[i].top}px)`, height: `${selections[i].height}px` }" aria-hidden="true"></span>
         </div>
       </div>
     </div>
@@ -392,13 +384,10 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
 .quick-sessions .butler-scroll .quick-session:hover{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--chrome-text) 5%,transparent) 0 1px,transparent 1px 5px)!important}
 .quick-selection.is-hidden{opacity:0}
 .quick-selection.is-instant{transition:none}
-.quick-selection.is-loading{background:color-mix(in srgb,var(--chrome-accent-soft) 38%,transparent)}
-.quick-selection.is-loading::after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--appearance-accent-faint,var(--chrome-accent)) 24%,transparent),transparent);transform:translateX(-100%);animation:quick-sweep 1.5s ease-in-out infinite}
-@keyframes quick-sweep{to{transform:translateX(100%)}}
 .quick-session[aria-busy='true'] .quick-title{color:var(--chrome-muted,var(--muted))}
 
 .quick-sessions .quick-loading{width:12px!important;height:12px!important;flex:0 0 12px;color:var(--pink)!important}.quick-running{display:flex;align-items:center;justify-content:center;gap:3px;width:12px;height:12px;flex:0 0 12px}.quick-running i{width:1px;height:6px;background:var(--chrome-accent);animation:quick-pulse 1.5s ease-in-out infinite}.quick-running i+i{animation-delay:.4s}
 .quick-load{min-height:34px;display:flex;align-items:center;justify-content:center;font-size:calc(10px * var(--appearance-ui-scale, 1));color:var(--chrome-muted,var(--muted))}.quick-load .loading-ring{width:15px;height:15px}.quick-sessions .quick-retry{border:0!important;background:none!important;font-size:calc(11px * var(--appearance-ui-scale, 1));color:var(--pink)!important;padding:6px!important}.quick-empty{display:flex;align-items:baseline;gap:10px;padding:18px 10px;font-size:calc(12px * var(--appearance-ui-scale, 1))}.quick-sessions .quick-empty-action{min-height:0;padding:0!important;border:0!important;background:none!important;box-shadow:none!important;color:var(--chrome-accent)!important;font:inherit;cursor:pointer}.quick-sessions .quick-empty-action:hover{text-decoration:underline;text-underline-offset:3px}
 @keyframes quick-pulse{50%{opacity:.25;transform:scaleY(.5)}}
-@media(prefers-reduced-motion:reduce){.quick-running i,.quick-selection::after,.quick-title>span,.quick-title>span::after{animation:none!important}.quick-session,.quick-selection{transition:none}.quick-title[data-state='naming']>span{color:var(--chrome-faint,var(--muted));--neo-surface-image:none}}
+@media(prefers-reduced-motion:reduce){.quick-running i,.quick-title>span,.quick-title>span::after{animation:none!important}.quick-session,.quick-selection{transition:none}.quick-title[data-state='naming']>span{color:var(--chrome-faint,var(--muted));--neo-surface-image:none}}
 </style>

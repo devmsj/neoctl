@@ -60,7 +60,7 @@ test('sidebar keeps running marks across switches and removes them when backgrou
  let running=['obs-session','other']
  const ui=await createObservabilityBrowser(observabilitySnapshot(),async route=>{
   const url=new URL(route.request().url())
-  if(url.pathname==='/api/sessions/running'){await route.fulfill({json:{runningSessionIds:running}});return true}
+  if(url.pathname==='/api/sessions/running'){await route.fulfill({json:{runningSessionIds:running,liveSessionIds:[]}});return true}
   if(url.pathname==='/api/sessions'){await route.fulfill({json:{sessions:[{sessionId:'obs-session',title:'First'},{sessionId:'other',title:'Other'}],total:2,totalPages:1,page:1}});return true}
   if(url.pathname==='/api/state'){const id=url.searchParams.get('sessionId')||'obs-session';await route.fulfill({json:observabilitySnapshot({session:{sessionId:id,title:id==='other'?'Other':'First'}})});return true}
   return false

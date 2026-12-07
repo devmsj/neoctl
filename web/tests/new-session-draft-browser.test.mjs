@@ -10,7 +10,7 @@ function sessionApi() {
   api.hold = () => { let release; api.gate = new Promise(r => { release = r }); return () => release() }
   api.handle = async (route) => {
     const request = route.request(), url = new URL(request.url())
-    if (url.pathname === '/api/sessions/running') { await route.fulfill({ json: { runningSessionIds: [] } }); return true }
+    if (url.pathname === '/api/sessions/running') { await route.fulfill({ json: { runningSessionIds: [], liveSessionIds: [] } }); return true }
     if (url.pathname === '/api/sessions') {
       const sessions = api.listed.map((sessionId, index) => ({ sessionId, title: titles[sessionId], updatedAt: new Date(Date.now() - (index + 1) * 60_000).toISOString() }))
       await route.fulfill({ json: { sessions, total: sessions.length, totalPages: 1, page: 1 } })

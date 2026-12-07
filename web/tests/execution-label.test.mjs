@@ -5,7 +5,7 @@ import { executionLabel } from '../src/execution-label.mjs'
 test('timer labels are short and have no dot separators or ellipses', () => {
   const cases = [
     [{ runState: 'paused' }, '已暂停'], [{ runState: 'interrupted' }, '已中断'],
-    [{ runState: 'resuming' }, '恢复中'], [{ loading: true }, '加载会话'],
+    [{ runState: 'resuming' }, '恢复中'],
     [{ phase: 'compacting' }, '压缩中'], [{ phase: 'running_tools' }, '执行工具'],
     [{ phase: 'calling_model' }, '调用模型'], [{ phase: 'calling_model', outputKind: 'text' }, '生成回复'],
     [{ phase: 'calling_model', outputKind: 'tool_call' }, '准备工具'],

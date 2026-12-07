@@ -422,6 +422,8 @@ const updateSessionTitleMarquee = async () => {
   titleShouldMarquee.value = Boolean(viewport && text && text.scrollWidth > viewport.clientWidth + 2)
 }
 const liveRunningIds = ref([])
+/** Sessions whose hub the server has loaded, from the same poll. */
+const liveSessionIds = ref([])
 const quickRunningIds = computed((previous) => {
   const next = [...new Set([
     ...liveRunningIds.value, ...sessionState.runningSessionIds,
@@ -439,10 +441,14 @@ async function refreshRunningSessions() {
   try {
     const response = await appFetch(runtimeUrl('/api/sessions/running'), { signal: runningStatusController.signal })
     const body = await response.json()
-    if (response.ok && version === runningStatusVersion && Array.isArray(body.runningSessionIds)) liveRunningIds.value = body.runningSessionIds
+    if (!response.ok || version !== runningStatusVersion) return
+    if (Array.isArray(body.runningSessionIds)) liveRunningIds.value = body.runningSessionIds
+    if (Array.isArray(body.liveSessionIds)) liveSessionIds.value = body.liveSessionIds
   } catch {}
 }
-watch(() => authState.adminOwnerUsername, () => { liveRunningIds.value = []; void refreshRunningSessions() })
+// Opening a session whose hub is loaded (or running) is fast: the opening loader is predicted hot.
+const isSessionHot = sessionId => liveSessionIds.value.includes(sessionId) || quickRunningIds.value.includes(sessionId)
+watch(() => authState.adminOwnerUsername, () => { liveRunningIds.value = []; liveSessionIds.value = []; void refreshRunningSessions() })
 watch(() => [sessionState.busy, sessionState.session?.sessionId], () => { void refreshRunningSessions() })
 const sessionTotalPages = computed(() => Math.max(1, Math.ceil(sessionTotal.value / SESSION_PAGE_SIZE)))
 const sessionPageNumbers = computed(() => {
@@ -1262,6 +1268,7 @@ provide(SESSION_HOST, createSessionHost({
   showChat: () => { state.activePanel = 'chat' },
   sessionsChanged: () => { quickListRevision.value++ },
   isDeleting: () => sessionDeleting.value,
+  isSessionHot,
   openModelSettings: () => {
     if (!canConfigureModel.value) return false
     void openLogin(undefined, false, 'model')

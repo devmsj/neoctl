@@ -1,7 +1,6 @@
 // The observation selector owns activity selection. Never independently cycle
 // historical tools here: that can show a different icon than the visible preview.
-export function executionSignal(status = {}, runState = '', loading = false, observed) {
-  if (loading) return { mode: 'loading', tools: [] }
+export function executionSignal(status = {}, runState = '', observed) {
   if (['paused', 'interrupted', 'resuming'].includes(runState)) return { mode: 'paused', tools: [] }
   if (status.phase === 'compacting') return { mode: 'compacting', tools: [] }
   if (status.phase === 'calling_model' && !status.modelOutput) return { mode: 'waiting', tools: [] }
