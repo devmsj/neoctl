@@ -247,16 +247,24 @@ function actionErrorMessage(value, fallback) {
 
 const sessionsPage = () => state.view === 'sessions';
 const openSessionsOnLoad = state.view === 'sessions';
-const es = new EventSource('/events');
-es.addEventListener('open', () => {
+// A session switch/new rebinds this page's runtime; the stream is reopened so it follows the same hub as the POSTs.
+const eventHandlers = {};
+let es;
+function connectEvents() {
+  if (es) es.close();
+  es = new EventSource('/events');
+  for (const name of Object.keys(eventHandlers)) es.addEventListener(name, eventHandlers[name]);
+}
+function followSwitchedSession(result) { if (result && result.ok && result.sessionId) connectEvents(); }
+eventHandlers.open = () => {
   connection.hidden = true;
   connection.textContent = '';
-});
-es.addEventListener('error', () => {
+};
+eventHandlers.error = () => {
   connection.hidden = false;
   connection.textContent = 'reconnecting…';
-});
-es.addEventListener('sync', (event) => {
+};
+eventHandlers.sync = (event) => {
   const payload = JSON.parse(event.data);
   state.lines = payload.lines || [];
   state.status = payload.status || state.status;
@@ -271,8 +279,8 @@ es.addEventListener('sync', (event) => {
   if (payload.interactive) state.interactive = payload.interactive;
   updateInputPlaceholder();
   scheduleRender();
-});
-es.addEventListener('delta', (event) => {
+};
+eventHandlers.delta = (event) => {
   const payload = JSON.parse(event.data);
   for (const operation of payload.operations || []) {
     if (operation.type === 'line.append') {
@@ -290,7 +298,8 @@ es.addEventListener('delta', (event) => {
   }
   if (payload.status) state.status = payload.status;
   scheduleRender();
-});
+};
+connectEvents();
 
 function scheduleRender() {
   if (renderPending) return;
@@ -607,10 +616,12 @@ function showChatView() {
 }
 async function enterSession(sessionId) {
   const result = await postJson('/api/sessions/resume', { sessionId });
+  followSwitchedSession(result);
   if (result.ok) showChatView();
 }
 async function createAndEnterSession() {
   const result = await postJson('/api/sessions/new', {});
+  followSwitchedSession(result);
   if (result.ok) showChatView();
 }
 async function openSessionsPanelAfterDelete(sessionId) {
@@ -735,6 +746,7 @@ async function submit() {
     autosize();
     renderCompletions();
     const result = await postJson('/api/sessions/new', {});
+    followSwitchedSession(result);
     return;
   }
   const attachments = attachmentsForText(text);
@@ -750,6 +762,7 @@ async function submit() {
   renderCompletions();
   const res = await fetch('/api/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, attachments }) });
   const body = await res.json();
+  followSwitchedSession(body); // e.g. '/NEW' is routed to a new session by the server
   if (!body.ok && body.error) notify(actionErrorMessage(body, '发送失败'));
 }
 transcript.addEventListener('scroll', updateScrollBottomAffordance, { passive: true });

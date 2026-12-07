@@ -479,6 +479,8 @@ export interface WebRuntimeScope {
 
 export interface WebRuntimeRouterOptions {
   idleMs?: number;
+  /** Most cached session hubs before idle ones are evicted, least recently used first (NEO_RUNTIME_MAX_SESSIONS, 64). */
+  maxSessions?: number;
   createRuntime?: (options?: CreateWebRuntimeOptions) => Promise<WebRuntime>;
   createRepl?: (runtime: WebRuntime) => WebRepl;
 }
@@ -995,6 +997,7 @@ export class WebRuntimeRouter {
   }
   async subscribeButlerEvents(res: ServerResponse, sessionId: string) {
     if (!await this.butlerOverview(sessionId)) return sendJson(res, { error: "Butler session not found." }, 404);
+    if (res.destroyed || res.writableEnded) return;
     res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
     const changed = () => { if (!res.destroyed && !res.writableEnded && !res.write("event: butler.changed\ndata: {}\n\n")) res.end(); };
     const off = this.wakeRoot && wakeHost(this.wakeRoot).scheduler.subscribe(changed, sessionId);
@@ -1009,25 +1012,51 @@ export class WebRuntimeRouter {
   private readonly bootstrapKeys = new Map<string, string>();
   private readonly idleTimers = new Map<string, NodeJS.Timeout>();
   private readonly idleMs: number;
+  private readonly maxSessions: number;
+  private readonly lastUsed = new Map<string, number>();
+  private useTick = 0;
   readonly managesSessionHubs = true;
+  private isIdle(repl: WebRepl) {
+    return !(repl.hasViewers?.() || repl.runningSessionIds?.().length || repl.backgroundTaskCount || repl.hasPendingWake?.() || repl.isProcessing?.());
+  }
+  private retire(key: string, repl: WebRepl) {
+    this.repls.delete(key); this.lastUsed.delete(key);
+    clearTimeout(this.idleTimers.get(key)); this.idleTimers.delete(key);
+    const id = this.sessionIdOf(repl);
+    if (id) {
+      this.owners.delete(id); const checkpoint = repl.wakeCheckpoint?.();
+      if (checkpoint?.suppressed || checkpoint?.wakes) this.wakeCheckpoints.set(id, checkpoint);
+    }
+    if (id && this.bootstrapKeys.get(id) === key) { this.bootstrapKeys.delete(id); this.bindings.set(key, id); }
+  }
   private retireLater(key: string, entry: Promise<WebRepl>) {
     clearTimeout(this.idleTimers.get(key));
+    this.lastUsed.set(key, ++this.useTick);
     const timer = setTimeout(async () => {
       this.idleTimers.delete(key);
       const repl = await entry.catch(() => undefined);
       if (!repl || this.repls.get(key) !== entry) return;
-      if (repl.hasViewers?.() || repl.runningSessionIds?.().length || repl.backgroundTaskCount || repl.hasPendingWake?.() || repl.isProcessing?.()) {
-        this.retireLater(key, entry); return;
-      }
-      this.repls.delete(key);
-      const id = this.sessionIdOf(repl);
-      if (id) {
-        this.owners.delete(id); const checkpoint = repl.wakeCheckpoint?.();
-        if (checkpoint?.suppressed || checkpoint?.wakes) this.wakeCheckpoints.set(id, checkpoint);
-      }
-      if (id && this.bootstrapKeys.get(id) === key) { this.bootstrapKeys.delete(id); this.bindings.set(key, id); }
+      if (!this.isIdle(repl)) { this.retireLater(key, entry); return; }
+      this.retire(key, repl);
     }, this.idleMs);
     timer.unref(); this.idleTimers.set(key, timer);
+    void this.enforceSessionLimit(key);
+  }
+  /** LRU cap on cached session hubs: only idle hubs (no viewers, runs, workers or pending wakes) are evicted. */
+  private async enforceSessionLimit(keep: string) {
+    for (const key of this.lastUsed.keys()) if (!this.repls.has(key)) this.lastUsed.delete(key);
+    const keys = [...this.repls.keys()].filter(key => key.startsWith("session:"));
+    let overflow = keys.length - this.maxSessions;
+    if (overflow <= 0) return;
+    keys.sort((left, right) => (this.lastUsed.get(left) ?? 0) - (this.lastUsed.get(right) ?? 0));
+    for (const key of keys) {
+      if (overflow <= 0) return;
+      const entry = this.repls.get(key);
+      if (key === keep || !entry) continue;
+      const repl = await entry.catch(() => undefined);
+      if (!repl || this.repls.get(key) !== entry || !this.isIdle(repl)) continue;
+      this.retire(key, repl); overflow--;
+    }
   }
   private sessionIdOf(repl: WebRepl) { return repl.currentSessionId?.() ?? (repl as unknown as { runtime?: WebRuntime }).runtime?.engine.snapshot().session?.sessionId; }
   private promote(id: string) {
@@ -1227,6 +1256,8 @@ export class WebRuntimeRouter {
 
   constructor(options: WebRuntimeRouterOptions = {}) {
     this.idleMs = options.idleMs ?? (Math.max(60_000, Number(process.env.NEO_RUNTIME_IDLE_MS) || 900_000));
+    const maxSessions = options.maxSessions ?? Number(process.env.NEO_RUNTIME_MAX_SESSIONS);
+    this.maxSessions = Number.isFinite(maxSessions) && maxSessions > 0 ? Math.max(1, maxSessions) : 64;
     this.createRuntime = options.createRuntime ?? createWebRuntime;
     this.createRepl = options.createRepl ?? ((runtime) => new WebRepl(runtime));
   }
@@ -4064,6 +4095,7 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
       return sendJson(res, await router.deleteSessions(scope, body && typeof body === "object" ? body : {}));
     }
     if (req.method === "POST" && url.pathname === "/api/sessions/rename") {
+      if (optionalSearchParam(url, "observe")) return sendJson(res, { error: "Observer views are read-only." }, 409);
       const body = await readJsonBody<{ sessionId?: string; title?: unknown }>(req);
       return sendJson(res, await router.renameSession(scope, String(body.sessionId ?? ""), body.title ?? null));
     }
@@ -4243,11 +4275,13 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     }
     if (req.method === "POST" && url.pathname === "/api/submit") {
       const body = await readJsonBody<{ text?: string; attachments?: WebAttachmentPayload[] }>(req);
-      if (repl.replCommandsEnabled && String(body.text ?? "").trim() === "/new") return sendJson(res, await router.selectSession(scope));
+      // `/new` opens a separate hub: swapping this hub's engine would break its `session:<id>` routing key.
+      if (repl.replCommandsEnabled && parseReplCommand(String(body.text ?? "")).type === "new") return sendJson(res, await router.selectSession(scope));
       return sendJson(res, await repl.submit(String(body.text ?? ""), sanitizeWebAttachments(body.attachments)));
     }
     if (req.method === "POST" && url.pathname === "/api/submit-now") {
       const body = await readJsonBody<{ text?: string; attachments?: WebAttachmentPayload[] }>(req);
+      if (repl.replCommandsEnabled && parseReplCommand(String(body.text ?? "")).type === "new") return sendJson(res, await router.selectSession(scope));
       return sendJson(res, await repl.submitImmediately(String(body.text ?? ""), sanitizeWebAttachments(body.attachments)));
     }
     if (req.method === "POST" && url.pathname === "/api/run/pause") return sendJson(res, repl.pauseRun());

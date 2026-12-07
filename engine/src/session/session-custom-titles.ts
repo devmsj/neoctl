@@ -25,7 +25,8 @@ export function sessionCustomTitleTooLong(title: string): boolean {
 
 export async function readSessionCustomTitles(root: string): Promise<Record<string, string>> {
   await writes.get(path.resolve(root))?.catch(() => undefined);
-  return readTitlesFile(root);
+  // Display only: an unreadable file shows automatic titles; writes refuse to replace it (see writeSessionCustomTitle).
+  return readTitlesFile(root).catch(() => Object.create(null) as Record<string, string>);
 }
 
 export async function readSessionCustomTitle(root: string, sessionId: string): Promise<string | undefined> {
@@ -46,9 +47,13 @@ export async function writeSessionCustomTitle(root: string, sessionId: string, t
     const titles = await readTitlesFile(key);
     if (title) titles[sessionId] = title;
     else delete titles[sessionId];
-    // Deleted sessions leave stale entries behind; drop them whenever the file is rewritten.
-    const present = await Promise.all(Object.keys(titles).map(async other =>
-      [other, other === sessionId || Boolean((await fsp.stat(path.join(key, other)).catch(() => undefined))?.isDirectory())] as const));
+    // Deleted sessions leave stale entries behind; drop them whenever the file is rewritten. Only a missing folder
+    // counts as deleted: any other stat failure keeps the entry.
+    const present = await Promise.all(Object.keys(titles).map(async other => {
+      if (other === sessionId) return [other, true] as const;
+      const stat = await fsp.stat(path.join(key, other)).catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? undefined : error);
+      return [other, stat === undefined ? false : stat instanceof Error ? true : stat.isDirectory()] as const;
+    }));
     for (const [other, exists] of present) if (!exists) delete titles[other];
     await writeTitlesFile(key, titles);
   });
@@ -56,20 +61,26 @@ export async function writeSessionCustomTitle(root: string, sessionId: string, t
   try { await write; } finally { if (writes.get(key) === write) writes.delete(key); }
 }
 
+/** A missing file is empty; an unreadable or corrupt one throws, so a rename never overwrites other titles. */
 async function readTitlesFile(root: string): Promise<Record<string, string>> {
-  try {
-    const parsed = JSON.parse(await fsp.readFile(path.join(root, TITLES_FILE), "utf8")) as { titles?: unknown };
-    const titles: Record<string, string> = Object.create(null);
-    if (parsed?.titles && typeof parsed.titles === "object" && !Array.isArray(parsed.titles)) {
-      for (const [id, value] of Object.entries(parsed.titles)) {
-        const title = normalizeSessionCustomTitle(value);
-        if (title) titles[id] = title;
-      }
-    }
-    return titles;
-  } catch {
-    return Object.create(null);
+  const file = path.join(root, TITLES_FILE);
+  let text: string;
+  try { text = await fsp.readFile(file, "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return Object.create(null);
+    throw error;
   }
+  let parsed: { titles?: unknown } | undefined;
+  try { parsed = JSON.parse(text) as { titles?: unknown }; } catch { parsed = undefined; }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`session titles file is corrupt: ${file}`);
+  const titles: Record<string, string> = Object.create(null);
+  if (parsed.titles && typeof parsed.titles === "object" && !Array.isArray(parsed.titles)) {
+    for (const [id, value] of Object.entries(parsed.titles)) {
+      const title = normalizeSessionCustomTitle(value);
+      if (title) titles[id] = title;
+    }
+  }
+  return titles;
 }
 
 async function writeTitlesFile(root: string, titles: Record<string, string>): Promise<void> {

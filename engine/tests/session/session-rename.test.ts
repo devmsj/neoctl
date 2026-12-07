@@ -101,6 +101,24 @@ test("concurrent renames of different sessions all persist; deleted sessions are
   assert.deepEqual(saved, { version: 1, titles: { a: "custom a2", b: "custom b", c: "custom c" } });
 }));
 
+test("a rename never wipes other titles: a corrupt file is kept and only missing folders are pruned", (t) => fixture(async (rootDir) => {
+  for (const id of ["a", "b"]) await titled(rootDir, id, `auto ${id}`);
+  const file = path.join(rootDir, ".neo-session-titles.json");
+  await fsp.writeFile(file, "{ \"version\": 1, \"titles\": { \"b\": \"kept", "utf8");
+  await assert.rejects(SessionStore.rename({ rootDir, sessionId: "a", title: "new a" }), /corrupt/);
+  assert.equal(await fsp.readFile(file, "utf8"), "{ \"version\": 1, \"titles\": { \"b\": \"kept", "a corrupt titles file is not overwritten");
+  assert.equal((await listed(rootDir, "b"))?.title, "auto b", "listing still works with automatic titles");
+  await fsp.writeFile(file, JSON.stringify({ version: 1, titles: { b: "custom b" } }), "utf8");
+  const stat = fsp.stat;
+  t.mock.method(fsp, "stat", async (target: string, ...rest: unknown[]) => {
+    if (path.basename(String(target)) === "b") throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    return (stat as (...args: unknown[]) => Promise<unknown>)(target, ...rest);
+  });
+  await SessionStore.rename({ rootDir, sessionId: "a", title: "custom a" });
+  t.mock.restoreAll();
+  assert.deepEqual(JSON.parse(await fsp.readFile(file, "utf8")).titles, { a: "custom a", b: "custom b" }, "a stat failure is not a deletion");
+}));
+
 test("a list requested after a rename sees it even while an older scan is in flight", () => fixture(async (rootDir) => {
   await titled(rootDir, "s5", "Auto");
   const pending = SessionStore.list({ rootDir, agentId: "main" });

@@ -61,7 +61,9 @@ export class RouterWakeDelivery<R extends AlarmRuntime> implements WakeDelivery 
           const runtime = this.closed ? undefined : await this.router.resolve(id);
           if (this.closed) { release(); return; }
           this.ready.set(id, { runtime, release });
-        } catch { this.ready.set(id, { release, error: "Runtime loading failed; waiting to retry." }); }
+        } catch {
+          if (this.closed) release(); else this.ready.set(id, { release, error: "Runtime loading failed; waiting to retry." });
+        }
         finally { this.preparing.delete(id); if (!this.closed) this.poke(); }
       })();
     }
