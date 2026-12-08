@@ -38,7 +38,7 @@ export const replCommandDefinitions: ReplCommandDefinition[] = [
   { name: "/export", usage: "/export <absolute-md-path>", description: "Export the current session transcript as detailed Markdown", arguments: "required" },
   { name: "/env", usage: "/env", description: "Open the neoctl configuration directory", arguments: "none" },
   { name: "/login", usage: "/login", description: "Configure and save a model provider to the env file", arguments: "none" },
-  { name: "/model", usage: "/model [model-id] [effort|default|off]", description: "Show or switch model and supported reasoning effort", arguments: "optional" },
+  { name: "/model", usage: "/model [model-id] [effort|default|off]", description: "Show or switch this session's model and reasoning effort (default model: /login)", arguments: "optional" },
   { name: "/new", usage: "/new", description: "Start a new session; running current session continues in background", arguments: "none" },
   { name: "/log", usage: "/log <dir>", description: "Write model communication logs to an absolute directory", arguments: "required" },
   { name: "/log off", usage: "/log off", description: "Disable model communication logs", arguments: "none" },
@@ -75,6 +75,22 @@ export function parseReplCommand(line: string): ReplCommand {
   if (name === "/secret") return parseSecretCommand(argument);
   if (name === "/state") return { type: "state" };
   return { type: "input", text: line };
+}
+
+/**
+ * How a submitted line is dispatched. `/model` is a session setting (like the Web model selector): handled at once,
+ * never queued behind a run, never counted as user input and never taking the foreground.
+ */
+export function replSubmitRoute(command: ReplCommand, busy: boolean): "settings" | "queue" | "run" {
+  if (command.type === "model") return "settings";
+  return busy && command.type !== "new" && command.type !== "sessions" ? "queue" : "run";
+}
+
+/** The queued (not yet effective) session model and where it applies; undefined when nothing is pending. */
+export function pendingModelText(engine: { getModelSettings(): { model?: string }; getPendingSessionSettings(): { model?: string; reasoning?: unknown }; getSettingsCheckpoint(): string | undefined }, checkpoint = engine.getSettingsCheckpoint()): string | undefined {
+  const pending = engine.getPendingSessionSettings();
+  if (!Object.hasOwn(pending, "model") && !Object.hasOwn(pending, "reasoning")) return undefined;
+  return `  Pending: ${pending.model ?? engine.getModelSettings().model ?? "<provider default>"}, applies at ${checkpoint ?? "next_model_call"}`;
 }
 
 export function isValidReplCommandLine(line: string): boolean {

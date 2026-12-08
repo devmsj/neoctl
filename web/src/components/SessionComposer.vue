@@ -71,7 +71,7 @@ export default {
   <div class="composer-footer">
     <div id="composer-session-metrics" class="composer-metrics" aria-label="运行状态指标">
       <div class="composer-usage" role="group" aria-label="模型与用量">
-      <button type="button" class="metric-chip model-chip context-window-trigger model-trigger" :data-tooltip="modelName" :aria-label="state.observing ? `子代理模型 ${modelName}` : '选择模型'" :tabindex="state.observing ? -1 : undefined" @click="!state.observing && openModelModal()"><strong>{{ modelName }}</strong></button>
+      <button type="button" class="metric-chip model-chip context-window-trigger model-trigger" :class="{ 'is-pending': modelPending }" :data-tooltip="modelHint" :aria-label="state.observing ? `子代理模型 ${modelName}` : modelPending ? `选择模型，${modelHint}` : '选择模型'" :tabindex="state.observing ? -1 : undefined" @click="!state.observing && openModelModal()"><strong>{{ modelName }}</strong><span v-if="modelPending" class="model-pending" aria-hidden="true">待生效</span></button>
       <button
         type="button" :class="['metric-chip', 'context-ring', 'context-window-trigger', composerContextLevel && `is-${composerContextLevel}`]"
         :data-tooltip="composerContextHint" :aria-label="state.observing ? composerContextHint : `${composerContextHint}，调整上下文窗口`"

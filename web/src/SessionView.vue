@@ -349,6 +349,12 @@ const selectedModelSettings = computed(() => {
   }
 })
 const modelName = computed(() => formatModelDisplay(selectedModelSettings.value.model))
+// A queued switch shows the selected model; the hint names the model still in effect and when the switch applies.
+const SETTINGS_CHECKPOINT_TEXT = { next_model_call: '下一次模型调用时', stop_settled: '停止完成后', compaction_settled: '压缩完成后' }
+const modelPending = computed(() => Object.hasOwn(state.pendingSessionSettings, 'model') && state.pendingSessionSettings.model !== (state.modelSettings || {}).model)
+const modelHint = computed(() => modelPending.value
+  ? `${modelName.value}（${SETTINGS_CHECKPOINT_TEXT[state.settingsCheckpoint] || '下一次模型调用时'}生效，当前仍为 ${formatModelDisplay((state.modelSettings || {}).model)}）`
+  : modelName.value)
 const selectedFastMode = computed(() => state.fastModeMutating ? state.fastModeDraft : (state.pendingSessionSettings.fastMode ?? state.fastMode))
 const modelOptions = computed(() => [...new Set([
   ...(state.catalog.modelIds || []),
@@ -1268,6 +1274,7 @@ function applySync(payload) {
   const acceptFastMode = payload.fastModeRevision === undefined || payload.fastModeRevision >= fastModeServerRevision
   const previousPendingFastMode = state.pendingSessionSettings.fastMode
   state.pendingSessionSettings = { ...(payload.pendingSessionSettings || {}) }
+  state.settingsCheckpoint = payload.settingsCheckpoint
   if (!acceptFastMode) {
     if (previousPendingFastMode === undefined) delete state.pendingSessionSettings.fastMode
     else state.pendingSessionSettings.fastMode = previousPendingFastMode
@@ -1519,7 +1526,8 @@ function resetSessionSettingsUi() {
 }
 
 function notifySetting(label, result) {
-  notify(`${label}${result.deferred === true ? '将在下一轮生效' : '已生效'}`)
+  const when = SETTINGS_CHECKPOINT_TEXT[result.settingsCheckpoint]
+  notify(`${label}${result.deferred !== true ? '已生效' : when ? `将在${when}生效` : '将在下一轮生效'}`)
 }
 
 function focusSettingsDialog(selector) {
@@ -4186,7 +4194,7 @@ provide(SESSION_VIEW, {
   composerOutputTokens, composerRunVisible, composerRunning, compressSession, controls, fileAttachmentLabel,
   fileAttachmentMeta, fileAttachments, fileInput, handleComposerAction, handleComposerCompositionEnd,
   handleComposerFocusIn, handleComposerFocusOut, handleComposerSurfacePress, handleFileInputChange,
-  handleKeydown, handlePaste, imageAttachments, input, modelName, openAgentBeside, openContextWindowModal,
+  handleKeydown, handlePaste, imageAttachments, input, modelHint, modelName, modelPending, openAgentBeside, openContextWindowModal,
   openModelModal, openWorkspaceScope, queuedDisplayText, queuedFiles, queuedImages, removeAttachment,
   retractQueuedInput, selectedFastMode, sendQueuedNow, submit, toggleFastMode, triggerFilePicker,
   // Dialogs

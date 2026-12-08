@@ -23,6 +23,7 @@ export function createSessionState(lines = []) {
     fastModeMutating: false,
     fastModeDraft: false,
     pendingSessionSettings: {},
+    settingsCheckpoint: undefined,
     compactSaving: false,
     modelModalOpen: false,
     modelDraft: '',

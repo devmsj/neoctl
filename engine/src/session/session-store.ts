@@ -14,11 +14,19 @@ import type { CompactionReason, CompactionReport } from "../context/compaction.j
 import type { AppPromptValue } from "../app/app-prompt.js";
 import { validateSessionPromptState, type SessionPromptState } from "../core/session-settings-prompt.js";
 import type { Message } from "../types/messages.js";
+import type { ReasoningConfig } from "../model/model-gateway.js";
 import { jsonClone } from "../core/json-clone.js";
 import { getNeoctlHome } from "../paths.js";
 import { FileToolResultMemory, type ContentReplacementRecord, type ToolResultMemory } from "./tool-result-memory.js";
 
 export type SessionMode = "butler";
+/**
+ * The session's model selection; reasoning null = off, undefined = provider default. `pending`: accepted but not
+ * yet effective when recorded (a later record supersedes it).
+ */
+export interface SessionModelSelection { model: string; reasoning?: ReasoningConfig | null; pending?: boolean }
+/** Provider-private replay epoch: `key` hashes the effective model and connection identity (never a secret). */
+export interface ProviderEpoch { id: string; key: string }
 export type SessionTitleKind = "initial" | "refinement";
 
 export type SessionTranscriptEntry =
@@ -32,6 +40,8 @@ export type SessionTranscriptEntry =
   | { type: "session-prompt"; sessionId: string; agentId: string; createdAt: string; prompt: SessionPromptState }
   | { type: "model-selection-cleared"; sessionId: string; agentId: string; cleared: boolean }
   | { type: "fast-mode"; sessionId: string; agentId: string; createdAt: string; enabled: boolean }
+  | { type: "session-model"; sessionId: string; agentId: string; createdAt: string; model: SessionModelSelection }
+  | { type: "provider-epoch"; sessionId: string; agentId: string; createdAt: string; epoch: ProviderEpoch }
   | { type: "context-window"; sessionId: string; agentId: string; createdAt: string; tokens: number }
   | {
       type: "compact";
@@ -180,6 +190,8 @@ export class SessionStore {
   private sessionPrompt?: SessionPromptState;
   private fastMode = false;
   private modelSelectionCleared = false;
+  private sessionModel?: SessionModelSelection;
+  private providerEpoch?: ProviderEpoch;
   private contextWindowTokens?: number;
   private lastCompaction?: CompactionReport;
   private windowNumber: number;
@@ -223,6 +235,8 @@ export class SessionStore {
     this.sessionPrompt = loaded.sessionPrompt;
     this.fastMode = loaded.fastMode;
     this.modelSelectionCleared = loaded.modelSelectionCleared ?? false;
+    this.sessionModel = loaded.sessionModel;
+    this.providerEpoch = loaded.providerEpoch;
     this.contextWindowTokens = loaded.contextWindowTokens;
     this.lastCompaction = loaded.lastCompaction ? cloneCompactionReport(loaded.lastCompaction) : undefined;
     this.windowNumber = loaded.windowNumber;
@@ -667,6 +681,27 @@ export class SessionStore {
     this.modelSelectionCleared = cleared;
   }
 
+  getSessionModel(): SessionModelSelection | undefined {
+    return this.sessionModel && jsonClone(this.sessionModel);
+  }
+
+  recordSessionModel(selection: SessionModelSelection): void {
+    if (JSON.stringify(selection) === JSON.stringify(this.sessionModel)) return;
+    const model = jsonClone(selection);
+    this.appendEntry({ type: "session-model", sessionId: this.sessionId, agentId: this.agentId, createdAt: new Date().toISOString(), model });
+    this.sessionModel = model;
+  }
+
+  getProviderEpoch(): ProviderEpoch | undefined {
+    return this.providerEpoch && { ...this.providerEpoch };
+  }
+
+  recordProviderEpoch(epoch: ProviderEpoch): void {
+    if (epoch.id === this.providerEpoch?.id && epoch.key === this.providerEpoch.key) return;
+    this.providerEpoch = { ...epoch };
+    this.appendEntry({ type: "provider-epoch", sessionId: this.sessionId, agentId: this.agentId, createdAt: new Date().toISOString(), epoch: { ...epoch } });
+  }
+
   getFastMode(): boolean {
     return this.fastMode;
   }
@@ -772,7 +807,7 @@ export class SessionStore {
       lastCompactOffset: this.lastCompactOffset, execution: this.execution,
       title: this.title, titleKind: this.titleKind, hasInitialTitle: this.hasInitialTitle, hasTitleRefinement: this.hasTitleRefinement,
       appPrompt: this.appPrompt, sessionPrompt: this.sessionPrompt, fastMode: this.fastMode,
-      modelSelectionCleared: this.modelSelectionCleared, contextWindowTokens: this.contextWindowTokens,
+      modelSelectionCleared: this.modelSelectionCleared, sessionModel: this.sessionModel, providerEpoch: this.providerEpoch, contextWindowTokens: this.contextWindowTokens,
       lastCompaction: this.lastCompaction, windowNumber: this.windowNumber, firstWindowId: this.firstWindowId,
       previousWindowId: this.previousWindowId, windowId: this.windowId,
     });
@@ -879,6 +914,8 @@ interface LoadedTranscript {
   sessionPrompt?: SessionPromptState;
   fastMode: boolean;
   modelSelectionCleared?: boolean;
+  sessionModel?: SessionModelSelection;
+  providerEpoch?: ProviderEpoch;
   contextWindowTokens?: number;
   lastCompaction?: CompactionReport;
   windowNumber: number;
@@ -1012,6 +1049,8 @@ async function loadTranscript(transcriptPath: string, agentId?: string, options:
     }
     if (entry.type === "fast-mode") loaded.fastMode = entry.enabled === true;
     if (entry.type === "model-selection-cleared") loaded.modelSelectionCleared = entry.cleared === true;
+    if (entry.type === "session-model" && typeof entry.model?.model === "string" && entry.model.model.trim()) loaded.sessionModel = { ...entry.model };
+    if (entry.type === "provider-epoch" && typeof entry.epoch?.id === "string" && typeof entry.epoch.key === "string") loaded.providerEpoch = { id: entry.epoch.id, key: entry.epoch.key };
     if (entry.type === "context-window" && Number.isInteger(entry.tokens) && entry.tokens > 0) loaded.contextWindowTokens = entry.tokens;
   }
   // Normalize an otherwise valid unterminated final record before future append.

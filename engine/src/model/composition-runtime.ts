@@ -1,7 +1,8 @@
 import { createSearchTool } from "../tools/builtins/search-tool.js";
 import { createOpenAISearchProvider, createExaSearchProvider } from "../tools/builtins/search-providers.js";
 import { createOpenAIImageGenerationTool } from "../tools/builtins/image-generation-tool.js";
-import { compositionModelConfig, connectionModelConfig, connectionProtocols, optionalInteger, resolveComposition, routeModel, type ApiConnection, type Composition } from "./settings-store.js";
+import { compositionModelConfig, connectionModelConfig, connectionProtocols, optionalInteger, resolveComposition, routeModel, type ApiConnection, type ApiProtocol, type Composition } from "./settings-store.js";
+import { modelProtocols, type ModelMetadata } from "./context-window.js";
 import { createModelGatewayFromConfig } from "./provider-factory.js";
 import type { ModelGateway } from "./model-gateway.js";
 import type { ModelProviderConfig } from "./config.js";
@@ -38,6 +39,31 @@ export function createCompositionGateway(c: Composition, connections: ApiConnect
     countInputTokens: async request => select(request.model).countInputTokens?.(request),
   };
   return { gateway, config, heldConnections: () => [current, ...fixed] };
+}
+
+/**
+ * Whether a session may use `model` as its main model (selector, `/model`, restoring a resumed session):
+ * a priority list must route it; otherwise the single main connection's protocol must fit the model.
+ */
+export function sessionModelRouteError(model: string, applied: { composition: Composition; connections: ApiConnection[] } | undefined, provider: ApiProtocol | undefined, metadata: ModelMetadata | undefined): string | undefined {
+  if (applied?.composition.order) return routeModel(model, applied.composition, applied.connections) ? undefined : "没有已启用的 API 提供此模型";
+  return metadata && provider && !modelProtocols(metadata).includes(provider) ? "模型不支持当前主连接接口。如需在会话中切换 OpenAI 与 Claude，请在模型页配置并应用提供这两种接口的连接。" : undefined;
+}
+
+/**
+ * Identity of the connection serving `model` in a bound configuration: id, endpoint and protocol, never a
+ * credential. A priority list routes per model; a fixed composition serves every model on its main connection.
+ */
+export function sessionModelIdentity(model: string, applied: { composition: Composition; connections: ApiConnection[] } | undefined, env?: { provider: string; baseUrl?: string }): string | undefined {
+  if (applied?.composition.order) {
+    const route = routeModel(model, applied.composition, applied.connections);
+    return route && `${route.connection.id}|${route.connection.baseUrl}|${route.protocol}`;
+  }
+  if (applied) {
+    const config = compositionModelConfig(applied.composition, applied.connections);
+    return config && `${applied.composition.main.api}|${config.baseUrl ?? ""}|${config.provider}`;
+  }
+  return env && `${env.provider}|${env.baseUrl ?? ""}`;
 }
 
 export function compositionProviders(c: Composition, connections: ApiConnection[]) {

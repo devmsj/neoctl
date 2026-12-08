@@ -2,7 +2,7 @@ import { inheritedModelReasoning } from "../model/reasoning-switch.js";
 import { registerSettingsConsumer, settingsGatewayConnections } from "../model/settings-sync.js";
 import { loadModelCatalog, type ModelCatalog } from "../model/context-window.js";
 import { dirname, resolve } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { executionRecoveryHint, isResumableExecution, type ExecutionState } from "./execution-state.js";
 import { PARENT_WAKE_REQUEST_NOTE } from "../agents/parent-wake.js";
@@ -34,7 +34,7 @@ import { SessionImageStore } from "./session-images.js";
 import { applyImageRetention, query } from "./query.js";
 import { finalizeAgentTool } from "./run-agent.js";
 import type { TerminalReason } from "./state.js";
-import { SessionStore, resolveSessionRoot, locateSessionRoot, sessionRoots, type SessionDisplayEntry, type SessionStoreSnapshot, type SessionSummary, type SessionTitleKind } from "../session/session-store.js";
+import { SessionStore, resolveSessionRoot, locateSessionRoot, sessionRoots, type SessionDisplayEntry, type SessionStoreSnapshot, type SessionSummary, type SessionTitleKind, type SessionModelSelection, type ProviderEpoch } from "../session/session-store.js";
 import { readSessionFlags, setSessionFlag, type SessionFlag } from "../session/session-flags.js";
 import { cleanSessionTitle } from "../session/session-title.js";
 import type { SessionPromptExportSnapshot } from "../session/session-export.js";
@@ -65,6 +65,10 @@ export interface QueryEngineOptions {
   additionalPromptSections?: readonly PromptSection[];
   /** Synchronous refresh at a safe model-turn boundary or idle preview. */
   beforeQuery?: (engine: QueryEngine) => void;
+  /** Whether the host's current model configuration serves `model` (a resumed session's model falls back to the default otherwise). */
+  canServeModel?: (engine: QueryEngine, model: string) => boolean;
+  /** Identity (no secrets) of the connection serving `model`; a change starts a new provider epoch. */
+  modelIdentity?: (engine: QueryEngine, model: string) => string | undefined;
   refreshTools?: (engine: QueryEngine) => void;
   acquireTurnResources?: (engine: QueryEngine) => import("./query.js").TurnResources;
   compactor?: Compactor;
@@ -162,6 +166,9 @@ export class QueryEngine {
   private imageStore?: SessionImageStore;
   private currentModel?: string;
   private currentReasoning?: ReasoningConfig | null;
+  /** The host-configured model (provider binding, startup); session switches never change it. */
+  private defaultModel?: string;
+  private defaultReasoning?: ReasoningConfig | null;
   private currentFastMode = false;
   private fastModeRevision = Date.now();
   private activeFastModeRevision = this.fastModeRevision;
@@ -193,8 +200,8 @@ export class QueryEngine {
   constructor(private readonly options: QueryEngineOptions) {
     if (options.beforeQuery) registerSettingsConsumer(this);
     this.agentId = options.agentId ?? "main";
-    this.currentModel = options.model;
-    this.currentReasoning = cloneReasoningConfig(options.reasoning);
+    this.currentModel = this.defaultModel = options.model;
+    this.currentReasoning = this.defaultReasoning = cloneReasoningConfig(options.reasoning);
     this.currentContextWindowTokens = normalizePositiveInteger(options.contextWindowTokensOverride);
     this.currentModelGateway = options.modelGateway;
     this.appPromptStore = options.appPromptStore ?? new InMemoryAppPromptStore();
@@ -268,10 +275,13 @@ export class QueryEngine {
   }
 
   forkForSession(sessionId?: string, resume = true, mode?: "butler"): QueryEngine {
+    // Another session starts from the configured default; a resumed one restores its own selection (openSession).
+    const bound = this.boundIdentity;
     const fork = new QueryEngine({
       ...this.options,
-      model: this.currentModel,
-      reasoning: cloneReasoningConfig(this.currentReasoning),
+      model: this.defaultModel,
+      reasoning: cloneReasoningConfig(this.defaultReasoning),
+      modelIdentity: bound ? (_engine, model) => bound(model) : this.options.modelIdentity,
       modelGateway: this.currentModelGateway,
       appPromptStore: this.appPromptStore,
       session: this.options.session
@@ -531,6 +541,15 @@ export class QueryEngine {
         } : undefined,
         abortSignal: options.abortSignal,
         stopAfterTurn: options.stopAfterTurn,
+        providerEpoch: () => this.currentProviderEpoch(),
+        // A model switch also applies at the request's commit boundary; other settings (prompt, compact, ...)
+        // keep waiting for the next turn boundary.
+        hasPendingSettings: () => Object.hasOwn(this.pendingSessionSettings, "model") || Object.hasOwn(this.pendingSessionSettings, "reasoning"),
+        takePendingSettings: () => {
+          const pending = this.pendingSessionSettings, { model, reasoning, ...rest } = pending;
+          this.pendingSessionSettings = rest;
+          return this.applySessionSettings({ ...(Object.hasOwn(pending, "model") ? { model } : {}), ...(Object.hasOwn(pending, "reasoning") ? { reasoning } : {}) }, []);
+        },
         beforeTurn: async (messages, started, delta, retry) => {
           const gateway = this.currentModelGateway;
           if (!this.simulation) {
@@ -640,8 +659,14 @@ export class QueryEngine {
     }
     if (patch.compact) normalized.compact = true;
     if (Object.hasOwn(normalized, "fastMode")) this.fastModeRevision++;
-    if (this.running) {
+    // Checkpoints (see docs/model-settings.md): a running query applies queued
+    // settings at its next model-turn boundary, or when it settles (completed,
+    // stopped, paused: flushSessionSettings at terminal/finally). An idle
+    // compaction applies them after it commits or aborts. Never inside a stream,
+    // a tool batch or a compaction write.
+    if (this.running || (this.compactRemovalController && !normalized.compact)) {
       this.pendingSessionSettings = { ...this.pendingSessionSettings, ...normalized };
+      if (Object.hasOwn(normalized, "model") || Object.hasOwn(normalized, "reasoning")) this.recordRequestedSessionModel();
       return { deferred: true };
     }
     const mutation = this.settingsMutation.then(async () => {
@@ -662,7 +687,12 @@ export class QueryEngine {
         if (normalized.compact) this.setExecutionState(signal?.aborted
           ? { status: "paused", reason: "user_pause" } : { status: "interrupted", reason: "compaction_failed" });
         throw error;
-      } finally { if (this.compactRemovalController === removalController) this.compactRemovalController = undefined; }
+      } finally {
+        if (this.compactRemovalController === removalController) this.compactRemovalController = undefined;
+        // Checkpoint: settings accepted while the compaction was writing.
+        // A query waiting on this barrier consumes them at its first turn instead.
+        if (removalController && !this.running) await this.flushSessionSettings();
+      }
     });
     // A rejected mutation must not poison subsequent settings or user input.
     this.settingsMutation = mutation.catch(() => undefined);
@@ -709,6 +739,13 @@ export class QueryEngine {
     return this.sessionStore ? `${this.sessionStore.sessionDir}:${this.agentId}` : this.ephemeralSessionKey;
   }
 
+  /** Where queued settings will apply: the next model call of a running query, its stop settling, or an idle compaction finishing. */
+  getSettingsCheckpoint(): "next_model_call" | "stop_settled" | "compaction_settled" | undefined {
+    if (!Object.keys(this.pendingSessionSettings).some(key => key !== "compact")) return undefined;
+    if (this.running) return this.executionState?.status === "paused" || this.executionState?.status === "stopped" ? "stop_settled" : "next_model_call";
+    return this.compactRemovalController ? "compaction_settled" : undefined;
+  }
+
   getPendingSessionSettings(): PendingSessionSettings {
     const patch = { ...this.pendingSessionSettings };
     if (Object.hasOwn(patch, "reasoning")) patch.reasoning = cloneReasoningConfig(patch.reasoning);
@@ -720,7 +757,14 @@ export class QueryEngine {
     const patch = { ...this.pendingSessionSettings, ...(this.executionState?.resumeCompaction ? { compact: true } : {}) };
     if (!Object.keys(patch).length) return undefined;
     this.pendingSessionSettings = {};
-    return this.applySessionSettings(patch, messages, started, compactor, delta, onRetry);
+    const update = await this.applySessionSettings(patch, messages, started, compactor, delta, onRetry);
+    // Checkpoint: settings accepted while that compaction was writing apply once it
+    // has committed, still before this turn's context is built. Compaction is not restarted.
+    const { compact, ...late } = this.pendingSessionSettings;
+    if (!patch.compact || !Object.keys(late).length) return update;
+    this.pendingSessionSettings = compact ? { compact } : {};
+    const after = await this.applySessionSettings(late, messages);
+    return { ...update, settings: { ...update?.settings, ...after?.settings } };
   }
 
   private async applySessionSettings(patch: PendingSessionSettings, messages: readonly Message[], started?: CompactionStarted, activeCompactor?: Compactor, delta?: (text: string) => void, onRetry?: ContextBudgetOptions["onRetry"]): Promise<BeforeTurnUpdate | undefined> {
@@ -742,6 +786,9 @@ export class QueryEngine {
       this.currentReasoning = cloneReasoningConfig(patch.reasoning);
       changed.reasoning = cloneReasoningConfig(patch.reasoning);
     }
+    // Also when the request turned out to be the model already in effect: it settles a pending record.
+    if (Object.hasOwn(patch, "model") || Object.hasOwn(patch, "reasoning")) this.recordSessionModel();
+    if (Object.hasOwn(changed, "model")) this.syncProviderEpoch();
     if (Object.hasOwn(patch, "fastMode")) this.activeFastModeRevision = this.fastModeRevision;
     if (Object.hasOwn(patch, "fastMode") && patch.fastMode !== this.currentFastMode) {
       this.currentFastMode = patch.fastMode === true;
@@ -778,14 +825,97 @@ export class QueryEngine {
     this.restoreModelConfiguration();
     const nextModel = model?.trim() || undefined;
     if (!updateReasoning && nextModel !== this.currentModel) this.currentReasoning = inheritedModelReasoning(this.currentReasoning, nextModel);
-    this.currentModel = nextModel;
+    this.currentModel = this.defaultModel = nextModel;
     if (updateReasoning) this.currentReasoning = reasoning === null ? null : cloneReasoningConfig(reasoning);
+    this.defaultReasoning = cloneReasoningConfig(this.currentReasoning);
+    this.syncProviderEpoch();
   }
 
-  setModelProvider(settings: { modelGateway: ModelGateway; model?: string; reasoning?: ReasoningConfig | null }): void {
+  /**
+   * Binds a provider configuration. `keepSessionModel` (first binding of a resumed session) keeps the
+   * session's persisted effective model when the new configuration still serves it; otherwise the
+   * configuration's model becomes the session's model.
+   */
+  setModelProvider(settings: { modelGateway: ModelGateway; model?: string; reasoning?: ReasoningConfig | null; keepSessionModel?: (model: string) => boolean; identity?: (model: string) => string | undefined }): void {
+    // Gateway and the identity of its connections are bound together (never re-read from disk later).
     this.currentModelGateway = settings.modelGateway;
-    this.currentModel = this.modelSelectionCleared ? undefined : settings.model?.trim() || undefined;
-    this.currentReasoning = settings.reasoning === null ? null : cloneReasoningConfig(settings.reasoning);
+    this.boundIdentity = settings.identity;
+    this.defaultModel = settings.model?.trim() || undefined;
+    this.defaultReasoning = cloneReasoningConfig(settings.reasoning);
+    const kept = this.modelSelectionCleared ? undefined : this.sessionSelection;
+    if (kept && settings.keepSessionModel?.(kept.model)) {
+      this.currentModel = kept.model;
+      this.currentReasoning = cloneReasoningConfig(kept.reasoning);
+    } else {
+      this.currentModel = this.modelSelectionCleared ? undefined : settings.model?.trim() || undefined;
+      this.currentReasoning = settings.reasoning === null ? null : cloneReasoningConfig(settings.reasoning);
+      if (kept) this.recordSessionModel();
+    }
+    this.syncProviderEpoch();
+  }
+
+  /** The session's selection, also without a transcript (a provider binding keeps it, see setModelProvider). */
+  private sessionSelection?: SessionModelSelection;
+
+  private recordSessionModel(): void {
+    if (!this.currentModel) return;
+    this.sessionSelection = { model: this.currentModel, reasoning: cloneReasoningConfig(this.currentReasoning) };
+    this.sessionStore?.recordSessionModel(this.sessionSelection);
+  }
+
+  /**
+   * Provider-private replay (signed/redacted thinking) is valid only within one effective model + connection
+   * epoch. A new epoch starts when the effective model or the identity of the connection serving it changes;
+   * a rebind to an equivalent connection or a settings request that leaves the model unchanged does not.
+   * Persisted (identity hashed, never a key) so a resumed session keeps or ends its epoch correctly.
+   */
+  private providerEpoch: ProviderEpoch = { id: randomUUID(), key: "" };
+  private providerEpochRecorded = false;
+
+  /** Identity of the bound gateway's connections; the constructor option describes the initial gateway. */
+  private boundIdentity?: (model: string) => string | undefined;
+
+  private modelIdentity(model: string): string | undefined {
+    return this.boundIdentity ? this.boundIdentity(model) : this.options.modelIdentity?.(this, model);
+  }
+
+  private syncProviderEpoch(): void {
+    const key = createHash("sha256").update(`${this.currentModel ?? ""}\u0000${this.currentModel ? this.modelIdentity(this.currentModel) ?? "" : ""}`).digest("hex");
+    if (key === this.providerEpoch.key) return;
+    const first = !this.providerEpoch.key;
+    this.providerEpoch = { id: first ? this.providerEpoch.id : randomUUID(), key };
+    this.providerEpochRecorded = false;
+    if (!first) this.recordProviderEpoch();
+  }
+
+  private recordProviderEpoch(): void {
+    if (this.providerEpochRecorded || !this.sessionStore) return;
+    this.sessionStore.recordProviderEpoch(this.providerEpoch);
+    this.providerEpochRecorded = true;
+  }
+
+  /** Same epoch for idle counting, without recording a not yet used epoch. */
+  private idleProviderEpoch(): string {
+    this.syncProviderEpoch();
+    return this.providerEpoch.id;
+  }
+
+  /** The epoch a request is sent in; recorded with the session's first request in it. */
+  private currentProviderEpoch(): string {
+    this.syncProviderEpoch();
+    this.recordProviderEpoch();
+    return this.providerEpoch.id;
+  }
+
+  /** An accepted, not yet effective switch survives a restart: the resumed session starts with it. */
+  private recordRequestedSessionModel(): void {
+    const pending = this.pendingSessionSettings;
+    const model = Object.hasOwn(pending, "model") ? pending.model : this.currentModel;
+    if (!model) return;
+    const reasoning = Object.hasOwn(pending, "reasoning") ? pending.reasoning
+      : model === this.currentModel ? this.currentReasoning : inheritedModelReasoning(this.currentReasoning, model);
+    this.sessionSelection = { model, reasoning: cloneReasoningConfig(reasoning), pending: true };
+    this.sessionStore?.recordSessionModel(this.sessionSelection);
   }
 
   getHeldConnectionIds(): string[] { return this.modelSelectionCleared ? [] : settingsGatewayConnections(this.currentModelGateway); }
@@ -913,7 +1043,10 @@ export class QueryEngine {
       signal.throwIfAborted();
       this.applyCompactionResult(result);
       return result;
-    } finally { if (this.compactRemovalController === controller) this.compactRemovalController = undefined; }
+    } finally {
+      if (this.compactRemovalController === controller) this.compactRemovalController = undefined;
+      if (!this.running) await this.flushSessionSettings();
+    }
   }
 
   snapshot(): { agentId: string; messages: number; model?: string; reasoning?: ReasoningConfig | null; fastMode: boolean; fastModeRevision: number; contextWindowTokensOverride?: number; lastTerminalReason?: TerminalReason; session?: SessionStoreSnapshot } {
@@ -1059,7 +1192,7 @@ export class QueryEngine {
       }),
     }), this.currentModelGateway, {
       model: this.currentModel, messages: messagesForMetrics, systemPrompt, tools, stream: true,
-      reasoning: this.currentReasoning, maxOutputTokens: this.options.maxOutputTokensOverride,
+      reasoning: this.currentReasoning, maxOutputTokens: this.options.maxOutputTokensOverride, providerEpoch: this.idleProviderEpoch(),
     });
   }
 
@@ -1163,6 +1296,21 @@ export class QueryEngine {
     });
     this.modelSelectionCleared = this.modelSelectionCleared || this.sessionStore.getModelSelectionCleared();
     if (this.modelSelectionCleared) { this.currentModel = undefined; this.sessionStore.recordModelSelectionCleared(true); }
+    // A resumed session continues with its last selection (applied, or accepted but not yet settled when the
+    // process ended: no stream is in flight now), unless the current configuration cannot serve it.
+    // Any other session starts from the configured default.
+    const selected = options.resume && !this.modelSelectionCleared ? this.sessionStore.getSessionModel() : undefined;
+    this.sessionSelection = selected && this.options.canServeModel?.(this, selected.model) !== false ? selected : undefined;
+    if (!this.modelSelectionCleared) {
+      this.currentModel = this.sessionSelection ? this.sessionSelection.model : this.defaultModel;
+      this.currentReasoning = cloneReasoningConfig(this.sessionSelection ? this.sessionSelection.reasoning : this.defaultReasoning);
+      if (this.sessionSelection?.pending) this.recordSessionModel();
+    }
+    // Continue the session's provider epoch when it is resumed with the same model and connection.
+    const epoch = options.resume ? this.sessionStore.getProviderEpoch() : undefined;
+    this.providerEpoch = epoch ?? { id: randomUUID(), key: "" };
+    this.providerEpochRecorded = Boolean(epoch);
+    this.syncProviderEpoch();
     this.imageStore = await SessionImageStore.open(this.sessionStore.sessionDir, this.agentId);
     const execution = this.sessionStore.getExecutionState();
     this.executionState = execution?.status === "running"

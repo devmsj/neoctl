@@ -2,7 +2,7 @@
 import { resolveModelReasoningUpdate, requiresAnthropicThinking } from "../model/reasoning-switch.js";
 import { trackSettingsGateway } from "../model/settings-sync.js";
 import { ModelSettingsStore } from "../model/settings-store.js";
-import { registerCompositionTools, createCompositionGateway } from "../model/composition-runtime.js";
+import { registerCompositionTools, createCompositionGateway, sessionModelIdentity, sessionModelRouteError } from "../model/composition-runtime.js";
 import fs from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -39,7 +39,7 @@ import { AgentActivityStore, type AgentActivity } from "../agents/agent-activity
 import { ParentWakeController } from "../agents/parent-wake.js";
 import { createSubagentTools, type SubagentResumeHandler } from "../tasks/subagent-tools.js";
 import { TaskStore } from "../tasks/task-store.js";
-import { cliHelpText, isModelReasoningArgument, isValidReplCommandLine, parseCliReplCommandArgs, parseReplCommand, helpText, replCommandDefinitions, type ModelReasoningArgument, type ReplCommandArgumentSpec } from "./commands.js";
+import { cliHelpText, isModelReasoningArgument, isValidReplCommandLine, parseCliReplCommandArgs, parseReplCommand, pendingModelText, replSubmitRoute, helpText, replCommandDefinitions, type ModelReasoningArgument, type ReplCommandArgumentSpec } from "./commands.js";
 import { markdownRenderKey, MarkdownText } from "./markdown-renderer.js";
 import type { CompactionResult } from "../context/compaction.js";
 import { DefaultContextManager, type ContextBuildInput, type ContextManager, type RuntimeContext } from "../context/context-manager.js";
@@ -434,6 +434,9 @@ async function createRuntime(options: { queryOrigin?: string } = {}): Promise<Re
     reasoning: modelConfig?.defaultReasoning,
     modelGateway,
     tools,
+    canServeModel: (_engine, model) => !replSessionModelError(model),
+    // Identity of the gateway bound at construction; later bindings pass their own (setModelProvider).
+    modelIdentity: (_engine, model) => sessionModelIdentity(model, appliedSettings, modelConfig),
     beforeQuery: (engine) => {
       const applied = settingsStore.read()?.applied;
       if (!applied) return;
@@ -441,7 +444,10 @@ async function createRuntime(options: { queryOrigin?: string } = {}): Promise<Re
       if (settingsRevisions.get(engine) === revision) return;
       const routed = createCompositionGateway(applied.composition, applied.connections), config = routed.config;
       const gateway = trackSettingsGateway(new LoggingModelGateway(routed.gateway, communicationLogger), revision, routed.heldConnections);
-      engine.setModelProvider({ modelGateway: gateway, model: config?.model, reasoning: config?.defaultReasoning });
+      // First binding of an engine (opened/resumed session): its persisted session model survives if still served.
+      const keepSessionModel = settingsRevisions.has(engine) ? undefined
+        : (model: string) => !sessionModelRouteError(model, applied.composition.order ? applied : undefined, config?.provider, findModelMetadata(model));
+      engine.setModelProvider({ modelGateway: gateway, model: config?.model, reasoning: config?.defaultReasoning, keepSessionModel, identity: model => sessionModelIdentity(model, applied) });
       registerCompositionTools(tools, applied.composition, applied.connections);
       runtime.modelGateway = gateway; runtime.agentRuntime.modelGateway = gateway; runtime.defaultReasoning = config?.defaultReasoning;
       settingsRevisions.set(engine, revision);
@@ -1150,10 +1156,14 @@ function InkRepl({ runtime, initialCommandLine }: { runtime: ReplRuntime; initia
   const submitLine = async (text: string, submitAttachments = attachmentsForText(text, attachmentsRef.current)) => {
     const trimmed = text.trim();
     if (!trimmed) return;
-    parentWakeRef.current?.noteUserInput();
     const command = parseReplCommand(text);
-    const detachedForCommand = busyRef.current && (command.type === "new" || command.type === "sessions");
-    if (busyRef.current && !detachedForCommand) {
+    const route = replSubmitRoute(command, busyRef.current);
+    if (route === "queue" && queuedInputRef.current !== undefined) {
+      append({ kind: "error", text: "A message is already queued (Esc restores it for editing). While running, only /model can be used now." });
+      return;
+    }
+    if (route !== "settings") parentWakeRef.current?.noteUserInput();
+    if (route === "queue") {
       setQueuedPromptState(text, submitAttachments);
       history.current = [text, ...history.current.filter((entry) => entry !== text)].slice(0, 100);
       setHistorySelection(undefined);
@@ -1354,21 +1364,11 @@ function InkRepl({ runtime, initialCommandLine }: { runtime: ReplRuntime; initia
       return;
     }
     if (command.type === "model") {
-      setBusyState(true);
-      setStatus((current) => ({ ...current, phase: "running", detail: "saving model settings", activityTick: current.activityTick + 1 }));
-      try {
-        const line = await handleModelCommand(command, runtime);
+      // A settings action: never takes or releases the foreground run.
+      append(await handleModelCommand(command, runtime));
+      if (!busyRef.current) {
         const metrics = await runtime.engine.contextMetrics();
-        setStatus((current) => ({
-          ...current,
-          phase: "ready",
-          detail: undefined,
-          metrics,
-          activityTick: current.activityTick + 1,
-        }));
-        append(line);
-      } finally {
-        setBusyState(false);
+        setStatus((current) => ({ ...current, metrics, activityTick: current.activityTick + 1 }));
       }
       return;
     }
@@ -1564,7 +1564,8 @@ function InkRepl({ runtime, initialCommandLine }: { runtime: ReplRuntime; initia
       app.exit();
       return;
     }
-    if (busyRef.current && queuedInputRef.current !== undefined) {
+    // The queued prompt is kept while running; meanwhile only a slash command (e.g. /model) can be typed.
+    if (busyRef.current && queuedInputRef.current !== undefined && !(inputRef.current || value).startsWith("/")) {
       if (key.escape) restoreQueuedPromptToEditor();
       return;
     }
@@ -3048,87 +3049,34 @@ function formatSkillDetails(skill: SkillDescriptor): string {
   return lines.join("\n");
 }
 
+/** `/model` switches this session only, through the same deferred session-settings path as the Web selector. */
 async function handleModelCommand(
   command: Extract<ReturnType<typeof parseReplCommand>, { type: "model" }>,
   runtime: ReplRuntime,
 ): Promise<Omit<UiLine, "id">> {
-  const current = runtime.engine.getModelSettings();
-  const nextModel = command.model ?? current.model;
-  const validationError = validateModelReasoningArgument(nextModel, command.reasoning);
-  if (validationError) return { kind: "error", text: validationError };
-
-  const reasoningUpdate = resolveModelReasoningUpdate(command.reasoning, current.reasoning, nextModel, command.model !== undefined);
-  const changed = command.model !== undefined || command.reasoning !== undefined;
-  if (changed) {
-    runtime.engine.setModel(nextModel, reasoningUpdate.reasoning, reasoningUpdate.update);
-    try {
-      const { providerChanged } = await persistModelCommandSettings(runtime, command, reasoningUpdate);
-      if (providerChanged) {
-        const config = readModelProviderConfig(process.env);
-        if (config) {
-          const innerGateway = createModelGatewayFromConfig(config);
-          runtime.modelGateway.setInner(innerGateway);
-          runtime.agentRuntime.modelGateway = runtime.modelGateway;
-          runtime.engine.setModelProvider({
-            modelGateway: runtime.modelGateway,
-            model: config.model,
-            reasoning: config.defaultReasoning,
-          });
-          syncImageGenerationTool(runtime, config.provider);
-          runtime.defaultReasoning = config?.defaultReasoning;
-        }
-      }
-    } catch (error) {
-      return { kind: "error", text: `Model settings changed for this session, but saving to ${runtime.envPath} failed: ${error instanceof Error ? error.message : String(error)}` };
-    }
+  const engine = runtime.engine;
+  const current = { ...engine.getModelSettings(), ...engine.getPendingSessionSettings() };
+  if (command.model !== undefined || command.reasoning !== undefined) {
+    const nextModel = command.model ?? current.model;
+    const validationError = validateModelReasoningArgument(nextModel, command.reasoning) ?? (nextModel ? replSessionModelError(nextModel) : "No model selected");
+    if (validationError) return { kind: "error", text: validationError };
+    const update = resolveModelReasoningUpdate(command.reasoning, current.reasoning, nextModel, nextModel !== current.model);
+    await engine.updateSessionSettings({ model: nextModel, ...(update.update ? { reasoning: update.reasoning } : {}) });
   }
-
-  const settings = formatModelSettings(runtime.engine.getModelSettings(), runtime.defaultReasoning);
-  return systemLine(changed ? `${settings}\nSaved to ${runtime.envPath}` : settings);
+  const pending = pendingModelText(engine);
+  // Pending switch first: it stays visible in the collapsed summary.
+  return systemLine([...(pending ? [pending.trim()] : []), formatModelSettings(engine.getModelSettings(), runtime.defaultReasoning),
+    "Session only. Change the default model with /login or the model settings page."].join("\n"));
 }
 
-
-async function persistModelCommandSettings(
-  runtime: ReplRuntime,
-  command: Extract<ReturnType<typeof parseReplCommand>, { type: "model" }>,
-  reasoningUpdate: { reasoning: ReasoningConfig | null | undefined; update: boolean },
-): Promise<{ providerChanged: boolean }> {
-  const currentProvider = currentModelProvider();
-  let targetProvider = currentProvider;
-  const updates: Record<string, string | undefined> = {};
-  if (command.model !== undefined) {
-    const metadata = findModelMetadata(command.model);
-    if (metadata) {
-      const modelProvider = parseLoginProvider(metadata.provider);
-      if (modelProvider) {
-        targetProvider = modelProvider;
-        if (targetProvider !== currentProvider) updates.MODEL_PROVIDER = targetProvider;
-      }
-    }
-    updates[modelEnvKeyForProvider(targetProvider)] = command.model.trim() || undefined;
-  }
-  if (command.reasoning !== undefined || reasoningUpdate.update) {
-    updates.MODEL_REASONING_EFFORT = envValueForReasoning(reasoningUpdate.reasoning);
-    updates.MODEL_REASONING_SUMMARY = undefined;
-  }
-  if (Object.keys(updates).length === 0) return { providerChanged: false };
-  await writeEnvUpdates(runtime.envPath, updates);
-  applyEnvUpdatesToProcess(updates);
-  runtime.defaultReasoning = reasoningUpdate.update ? reasoningUpdate.reasoning : runtime.defaultReasoning;
-  return { providerChanged: targetProvider !== currentProvider };
+/** Same rule as the Web selector: the applied configuration (or the env provider) must serve the model. */
+function replSessionModelError(model: string): string | undefined {
+  const applied = new ModelSettingsStore().read()?.applied;
+  return sessionModelRouteError(model, applied, applied ? undefined : currentModelProvider(), findModelMetadata(model));
 }
 
 function currentModelProvider(): LoginProviderName {
   return parseLoginProvider(process.env.MODEL_PROVIDER) ?? "openai";
-}
-
-function modelEnvKeyForProvider(provider: LoginProviderName): "OPENAI_MODEL" | "ANTHROPIC_MODEL" {
-  return provider === "anthropic" ? "ANTHROPIC_MODEL" : "OPENAI_MODEL";
-}
-
-function envValueForReasoning(reasoning: ReasoningConfig | null | undefined): string | undefined {
-  if (reasoning === null) return "off";
-  return reasoning?.effort;
 }
 
 async function writeEnvUpdates(envPath: string, updates: Record<string, string | undefined>, removeKeys: string[] = []): Promise<void> {
@@ -3838,6 +3786,7 @@ async function submitLoginForm(
       modelGateway: runtime.modelGateway,
       model: config.model,
       reasoning: config.defaultReasoning,
+      identity: model => sessionModelIdentity(model, undefined, config),
     });
     syncImageGenerationTool(runtime, config.provider);
     runtime.defaultReasoning = config?.defaultReasoning;

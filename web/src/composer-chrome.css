@@ -33,6 +33,7 @@
 :root[data-theme] .composer .composer-usage .numeric { flex: 0 0 auto; }
 :root[data-theme] .composer .composer-usage .model-chip { flex: 0 1 auto; margin-right: 4px; }
 :root[data-theme] .composer .composer-usage .model-chip strong { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:root[data-theme] .composer .model-chip .model-pending { flex: none; margin-left: 4px; color: var(--chrome-accent); font: calc(11px * var(--appearance-ui-scale, 1))/18px var(--mono); white-space: nowrap; }
 :root[data-theme] .composer .composer-usage .metric-chip { position: relative; white-space: nowrap; }
 :root[data-theme] .composer .composer-usage .metric-chip::before { content: none; }
 :root[data-theme] .composer .composer-usage strong { text-align: left; }

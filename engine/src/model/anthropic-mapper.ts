@@ -45,12 +45,23 @@ export function buildAnthropicRequest(request: ModelRequest, options: AnthropicM
   const split = splitSystemPromptPrefix(request.instructions ?? request.systemPrompt ?? "");
   const system: Block[] = [split.stablePrefix, split.dynamicSuffix].filter(Boolean).map(text => ({ type: "text", text }));
   const turns: Turn[] = [];
-  let runtimeContent: Block[] = [];
+  // Runtime-recorded content not yet placed. Facts (time, context updates) are
+  // system content after a complete user/tool-result turn. An event (wake,
+  // recovery, continuation) with no real input before it becomes a labelled,
+  // wire-only input turn: Claude has no other legal place for it, and it is
+  // never presented as something the user said.
+  let runtimeContent: Array<{ block: Block; event: boolean }> = [];
   const flushRuntime = () => {
     if (!runtimeContent.length) return;
-    const last = turns.at(-1);
-    if (last?.role === "system") last.content.push(...runtimeContent);
-    else turns.push({ role: "system", content: runtimeContent });
+    let items = runtimeContent;
+    if (!turns.length || turns.at(-1)!.role === "assistant") {
+      const events = runtimeContent.filter(item => item.event).map(item => String(item.block.text));
+      turns.push({ role: "user", content: [{ type: "text", text: runtimeEventText(events) }] });
+      items = runtimeContent.filter(item => !item.event);
+    }
+    const last = turns.at(-1)!;
+    if (last.role === "system") last.content.push(...items.map(item => item.block));
+    else if (items.length) turns.push({ role: "system", content: items.map(item => item.block) });
     runtimeContent = [];
   };
   const uses = new Set<string>(), results = new Set<string>();
@@ -64,12 +75,13 @@ export function buildAnthropicRequest(request: ModelRequest, options: AnthropicM
     if (message.role === "system") {
       const content = message.blocks.flatMap(b => b.type === "text" && b.text.trim() ? [{ type: "text", text: b.text }] : []);
       if (!content.length) continue;
-      if (!turns.length || message.metadata?.compactBoundary) { system.push(...content); continue; }
-      // An aborted request may leave runtime facts with no assistant turn.
+      const event = !!message.metadata?.runtimeRequestContext;
+      if ((!turns.length && !runtimeContent.length && !event) || message.metadata?.compactBoundary) { system.push(...content); continue; }
+      // An aborted request may leave runtime content with no assistant turn.
       // Carry that unsatisfied tail past later user input, never across an
       // assistant response (and never rewrite a completed cached prefix).
-      if (message.metadata?.runtimeTime || message.metadata?.runtimeContextUpdate || message.metadata?.runtimeRequestContext) {
-        runtimeContent.push(...content);
+      if (event || message.metadata?.runtimeTime || message.metadata?.runtimeContextUpdate) {
+        runtimeContent.push(...content.map(block => ({ block, event })));
         continue;
       }
       flushRuntime();
@@ -82,9 +94,12 @@ export function buildAnthropicRequest(request: ModelRequest, options: AnthropicM
     let content: Block[] = [];
     // Preserve the provider's signed/opaque blocks through neo's local thinking
     // filtering and session persistence. Never replay another provider/model's
-    // signatures or resurrect content changed by compaction.
+    // signatures, blocks from another model/connection epoch (e.g. before switching
+    // away and back) or content changed by compaction. A stamped artifact replays only
+    // in a request of the same epoch (any other outbound request sends its visible
+    // content); unstamped ones (callers without epochs, e.g. subagents) in requests without one.
     const replay = message.metadata?.anthropicReplay;
-    if (role === "assistant" && record(replay) && replay.model === model && replay.fingerprint === visibleFingerprint(message.blocks) && Array.isArray(replay.content)) {
+    if (role === "assistant" && record(replay) && replay.epoch === request.providerEpoch && replay.model === model && replay.fingerprint === visibleFingerprint(message.blocks) && Array.isArray(replay.content)) {
       content = (replay.content as Block[]).filter(b => b.type !== "tool_use" || paired.has(String(b.id))).map(b => ({ ...b }));
     } else {
       for (const b of message.blocks) {
@@ -115,7 +130,7 @@ export function buildAnthropicRequest(request: ModelRequest, options: AnthropicM
   const lastTurn = turns.at(-1);
   if (runtimeContent.length && lastMessage?.metadata?.streamedPartial && lastTurn?.role === "assistant" && lastTurn.content.every(block => block.type === "text")) {
     turns.pop();
-    runtimeContent.unshift({ type: "text", text: `Interrupted assistant output (quoted):\n${lastTurn.content.map(block => block.text).join("\n")}` });
+    runtimeContent.unshift({ block: { type: "text", text: `Interrupted assistant output (quoted):\n${lastTurn.content.map(block => block.text).join("\n")}` }, event: false });
   }
   flushRuntime();
   // Mid-conversation system turns are sent to every backend (no model-name
@@ -181,6 +196,16 @@ export function buildAnthropicRequest(request: ModelRequest, options: AnthropicM
   // Deliberately no OpenAI-only fields, previous_response_id, or arbitrary
   // providerOptions spreading. Claude history is sent explicitly each time.
   return body;
+}
+
+/** Provenance label for a runtime event sent in Claude's input position. */
+function runtimeEventText(events: readonly string[]): string {
+  return [
+    "<runtime-event>",
+    "Recorded by the runtime, not written by the user. This request has no new user message.",
+    ...events,
+    "</runtime-event>",
+  ].join("\n");
 }
 
 function configureThinking(body: Block, request: ModelRequest, options: AnthropicMapperOptions, model: string, maxTokens: number): void {

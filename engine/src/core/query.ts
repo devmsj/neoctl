@@ -66,6 +66,12 @@ export interface QueryOptions {
    * Compaction is calculated from these authoritative query messages, not engine history.
    */
   beforeTurn?: (messages: readonly Message[], onCompactionStart?: CompactionStarted, onCompactionDelta?: (text: string) => void, onRetry?: ContextBudgetOptions["onRetry"]) => BeforeTurnUpdate | undefined | Promise<BeforeTurnUpdate | undefined>;
+  /** Provider-private replay epoch for the next request (see QueryEngine); new artifacts are stamped with it. */
+  providerEpoch?: () => string;
+  /** Synchronous check at a request's commit boundary: session settings were accepted after the turn boundary. */
+  hasPendingSettings?: () => boolean;
+  /** Applies those settings (never a compaction) and returns what changed. */
+  takePendingSettings?: () => Promise<BeforeTurnUpdate | undefined>;
   /** Synchronous inbox handoff immediately before a model request. */
   takePendingMessages?: () => Message[];
   agentId: string;
@@ -244,27 +250,7 @@ async function* queryLoop(
     if (maxTurns !== undefined && state.turnCount >= maxTurns) return "max_turns";
 
     const update = yield* withCompactionProgress((started, delta, retry) => options.beforeTurn?.(state.messages, started, delta, retry), options.abortSignal);
-    if (update?.modelGateway && update.modelGateway !== dependencies.modelGateway) {
-      dependencies.contextTokenCalibration?.reset();
-      dependencies.modelGateway = update.modelGateway;
-      state.previousResponseId = undefined;
-      state.modelInputMessages = undefined;
-    }
-    const settings = update?.settings;
-    if (settings) {
-      if (Object.hasOwn(settings, "model")) {
-        if (settings.model !== (state.currentModel ?? options.model)) {
-          dependencies.contextTokenCalibration?.reset();
-          state.previousResponseId = undefined;
-          state.modelInputMessages = undefined;
-        }
-        state.currentModel = settings.model;
-        options.model = settings.model;
-      }
-      if (Object.hasOwn(settings, "reasoning")) options.reasoning = settings.reasoning;
-      if (Object.hasOwn(settings, "fastMode")) options.fastMode = settings.fastMode === true;
-      if (Object.hasOwn(settings, "contextWindowTokens")) options.contextWindowTokensOverride = settings.contextWindowTokens;
-    }
+    applySettingsUpdate(update, state, options, dependencies);
     if (update?.compaction && !update.compaction.changed) await dependencies.applyCompaction?.(update.compaction);
     if (update?.compaction?.changed) {
       dependencies.contextTokenCalibration?.reset();
@@ -278,66 +264,88 @@ async function* queryLoop(
     try {
       const turnTools = turnResources?.tools ?? dependencies.tools.clone();
       state = beginTurn(state);
-      toolContext = {
-        ...toolContext,
-        tools: turnTools,
-        queryTracking: state.queryTracking,
-        messages: state.messages,
-        options: {
-          ...toolContext.options,
-          mainLoopModel: state.currentModel ?? options.model,
-          modelGateway: dependencies.modelGateway,
-          reasoning: options.reasoning,
-          serviceTier: options.serviceTier,
-          fastMode: options.fastMode,
-          contextWindowTokensOverride: options.contextWindowTokensOverride,
-          maxOutputTokensOverride: state.maxOutputTokensOverride ?? options.maxOutputTokensOverride,
-        },
-      };
       yield { type: "state", phase: state.phase, detail: `turn ${state.turnCount + 1} started (${state.transition.reason})` };
-
-      const toolDefinitions = turnTools.definitions(toolContext);
       const turnContextManager = turnResources?.promptSections
         ? new AdditionalPromptContextManager(contextManager, turnResources.promptSections) : contextManager;
-      const context = await turnContextManager.build({
-        agentId: options.agentId,
-        messages: state.messages,
-        cwd: options.workspaceCwd,
-        enabledTools: toolDefinitions.map((tool) => tool.name),
-        toolUseContext: toolContext,
-      });
-      const systemPrompt = context.systemPrompt;
       const requestContextForTurn = options.requestContext;
-      const prepared = yield* withCompactionProgress((started, delta, retry) => prepareMessagesForQuery(state, context, dependencies, compactor, {
-        model: state.currentModel ?? options.model,
-        contextWindowTokensOverride: options.contextWindowTokensOverride,
-        systemPrompt,
-        toolDefinitions,
-        toolUseContext: toolContext,
-        requestContext: requestContextForTurn,
-        reasoning: options.reasoning,
-        maxOutputTokens: state.maxOutputTokensOverride ?? options.maxOutputTokensOverride,
-        toolChoice: options.toolChoice,
-      }, started, options.abortSignal, delta, retry), options.abortSignal);
-      options.abortSignal?.throwIfAborted();
-      if (prepared.compaction?.changed) {
-        state = { ...state, messages: prepared.compactedMessages };
-        await dependencies.applyCompaction?.(prepared.compaction);
-        if (prepared.compaction.report) yield { type: "context.compacted", compaction: prepared.compaction.report };
-        yield { type: "state", phase: "compacting", detail: formatCompactionDetail(prepared.compaction) };
-        if (!dependencies.applyCompaction) {
-          for (const message of prepared.compactedMessages.filter((message) => message.metadata?.compactBoundary === true)) {
-            yield { type: "message", message };
+      // Preparation (tools, context, budget/count, projection; a compaction commits as its own new checkpoint) is
+      // side-effect free and is redone whenever a model switch was accepted meanwhile, exactly as if the turn had
+      // started with that model. The request's one-time inputs (inbox, notifications + ACK, runtime records,
+      // request context) are committed once; a redo carries them verbatim past the history it may compact. The last
+      // synchronous check precedes the provider request, so the last accepted selection is what is sent.
+      let request: { messages: Message[]; systemPrompt: string; toolDefinitions: ReturnType<ToolRegistry["definitions"]> };
+      let committedBatch: Message[] = [];
+      for (;;) {
+        toolContext = {
+          ...toolContext,
+          tools: turnTools,
+          queryTracking: state.queryTracking,
+          messages: state.messages,
+          options: {
+            ...toolContext.options,
+            mainLoopModel: state.currentModel ?? options.model,
+            modelGateway: dependencies.modelGateway,
+            reasoning: options.reasoning,
+            serviceTier: options.serviceTier,
+            fastMode: options.fastMode,
+            contextWindowTokensOverride: options.contextWindowTokensOverride,
+            maxOutputTokensOverride: state.maxOutputTokensOverride ?? options.maxOutputTokensOverride,
+          },
+        };
+        const toolDefinitions = turnTools.definitions(toolContext);
+        const context = await turnContextManager.build({
+          agentId: options.agentId,
+          messages: state.messages,
+          cwd: options.workspaceCwd,
+          enabledTools: toolDefinitions.map((tool) => tool.name),
+          toolUseContext: toolContext,
+        });
+        const systemPrompt = context.systemPrompt;
+        const prepared = yield* withCompactionProgress((started, delta, retry) => prepareMessagesForQuery(state, committedBatch, context, dependencies, compactor, {
+          model: state.currentModel ?? options.model,
+          contextWindowTokensOverride: options.contextWindowTokensOverride,
+          systemPrompt,
+          toolDefinitions,
+          toolUseContext: toolContext,
+          requestContext: options.requestContext,
+          reasoning: options.reasoning,
+          maxOutputTokens: state.maxOutputTokensOverride ?? options.maxOutputTokensOverride,
+          toolChoice: options.toolChoice,
+          providerEpoch: options.providerEpoch?.(),
+        }, started, options.abortSignal, delta, retry), options.abortSignal);
+        options.abortSignal?.throwIfAborted();
+        if (prepared.compaction?.changed) {
+          state = { ...state, messages: prepared.compactedMessages };
+          await dependencies.applyCompaction?.(prepared.compaction);
+          if (prepared.compaction.report) yield { type: "context.compacted", compaction: prepared.compaction.report };
+          yield { type: "state", phase: "compacting", detail: formatCompactionDetail(prepared.compaction) };
+          if (!dependencies.applyCompaction) {
+            for (const message of prepared.compactedMessages.filter((message) => message.metadata?.compactBoundary === true)) {
+              yield { type: "message", message };
+            }
           }
         }
+        yield { type: "state", phase: "preparing", detail: "messages prepared for model" };
+        yield { type: "context.metrics", metrics: prepared.metrics };
+        if (options.hasPendingSettings?.()) { applySettingsUpdate(await options.takePendingSettings?.(), state, options, dependencies); continue; }
+        let committed: { base: Message[]; added: Message[] };
+        try {
+          committed = yield* commitRequestInputs(state, prepared.messagesForQuery, dependencies, options, !committedBatch.length);
+        } catch (error) {
+          // A failed delivery (e.g. an ACK) fails the request like a model error; nothing is sent.
+          yield { type: "error", error: error instanceof Error ? error : new Error(String(error)) };
+          return terminalForModelError(error);
+        }
+        committedBatch = [...committedBatch, ...committed.added];
+        const model = state.currentModel ?? options.model;
+        yield { type: "state", phase: "calling_model", detail: model ? `model stream opened (${model})` : "model stream opened" };
+        if (options.abortSignal?.aborted) return "aborted_streaming";
+        if (options.hasPendingSettings?.()) { applySettingsUpdate(await options.takePendingSettings?.(), state, options, dependencies); continue; }
+        request = { messages: [...committed.base, ...committed.added], systemPrompt, toolDefinitions };
+        break;
       }
-
       toolContext = { ...toolContext, messages: state.messages };
-      const modelOutput = yield* callModelForTurn(state, context, prepared.messagesForQuery, dependencies, options, toolContext, {
-        systemPrompt,
-        toolDefinitions,
-        metrics: prepared.metrics,
-      }, timing);
+      const modelOutput = yield* callModelForTurn(state, request.messages, dependencies, options, toolContext, request, timing);
       if (requestContextForTurn) options.requestContext = undefined;
       if (modelOutput.reactiveCompact) {
         state = modelOutput.reactiveCompact;
@@ -382,6 +390,30 @@ async function* queryLoop(
   }
 }
 
+/** Applies accepted session settings; a real model or gateway change drops provider-private state. */
+function applySettingsUpdate(update: BeforeTurnUpdate | undefined, state: QueryState, options: QueryOptions, dependencies: QueryDependencies): void {
+  if (update?.modelGateway && update.modelGateway !== dependencies.modelGateway) {
+    dependencies.contextTokenCalibration?.reset();
+    dependencies.modelGateway = update.modelGateway;
+    state.previousResponseId = undefined;
+    state.modelInputMessages = undefined;
+  }
+  const settings = update?.settings;
+  if (!settings) return;
+  if (Object.hasOwn(settings, "model")) {
+    if (settings.model !== (state.currentModel ?? options.model)) {
+      dependencies.contextTokenCalibration?.reset();
+      state.previousResponseId = undefined;
+      state.modelInputMessages = undefined;
+    }
+    state.currentModel = settings.model;
+    options.model = settings.model;
+  }
+  if (Object.hasOwn(settings, "reasoning")) options.reasoning = settings.reasoning;
+  if (Object.hasOwn(settings, "fastMode")) options.fastMode = settings.fastMode === true;
+  if (Object.hasOwn(settings, "contextWindowTokens")) options.contextWindowTokensOverride = settings.contextWindowTokens;
+}
+
 function beginTurn(state: QueryState): QueryState {
   return {
     ...state,
@@ -403,18 +435,25 @@ function hasSuccessfulAgentReport(messages: readonly Message[], reportToolName =
   );
 }
 
+/**
+ * `committed`: this request's inputs already committed (recorded, ACKed) before a switch made the preparation
+ * redo. They count toward the budget but are never compacted; they follow the history in their original order
+ * and IDs (also inside a new checkpoint), and the target model's dynamic context is computed after them.
+ */
 async function prepareMessagesForQuery(
   state: QueryState,
+  committed: readonly Message[],
   context: RuntimeContext,
   dependencies: QueryDependencies,
   compactor: Compactor,
-  telemetry: { model?: string; contextWindowTokensOverride?: number; systemPrompt: string; toolDefinitions: ReturnType<ToolRegistry["definitions"]>; toolUseContext?: ToolUseContext; requestContext?: Record<string, unknown>; reasoning?: ModelRequest["reasoning"]; maxOutputTokens?: number; toolChoice?: ModelRequest["toolChoice"] },
+  telemetry: { model?: string; contextWindowTokensOverride?: number; systemPrompt: string; toolDefinitions: ReturnType<ToolRegistry["definitions"]>; toolUseContext?: ToolUseContext; requestContext?: Record<string, unknown>; reasoning?: ModelRequest["reasoning"]; maxOutputTokens?: number; toolChoice?: ModelRequest["toolChoice"]; providerEpoch?: string },
   onCompactionStart?: CompactionStarted,
   abortSignal?: AbortSignal,
   onCompactionDelta?: (text: string) => void,
   onRetry?: ContextBudgetOptions["onRetry"],
 ): Promise<PreparedMessages> {
-  const baseMessages = state.modelInputMessages ?? getMessagesAfterCompactBoundary(state.messages);
+  const committedIds = new Set(committed.map(message => message.id));
+  const baseMessages = (state.modelInputMessages ?? getMessagesAfterCompactBoundary(state.messages)).filter(message => !committedIds.has(message.id));
   const budgetResult = telemetry.toolUseContext?.toolResultMemory
     ? await telemetry.toolUseContext.toolResultMemory.applyBudget(baseMessages, {
         maxSerializedLength: dependencies.maxToolResultSerializedLength,
@@ -433,14 +472,14 @@ async function prepareMessagesForQuery(
   // Independent counts start together (static, messages, diagnostics, local estimate) instead of in sequence.
   const staticTokensReady = computeStaticTokensAsync(telemetry.systemPrompt, telemetry.toolDefinitions);
   const pairedBudgetedWithRuntimeContext = applyRequestContext(
-    applyRuntimeContextForPromptCache(pairedBudgeted, context.userContext, context.systemContext),
+    applyRuntimeContextForPromptCache([...pairedBudgeted, ...committed], context.userContext, context.systemContext),
     telemetry.requestContext,
   );
 
   const countRequest: ModelRequest = {
     model: telemetry.model, messages: withoutThinkingBlocks(adaptMessagesForModelCapabilities(applyImageRetention(pairedBudgetedWithRuntimeContext), telemetry.model)), systemPrompt: telemetry.systemPrompt,
     tools: telemetry.toolDefinitions, stream: true, reasoning: telemetry.reasoning, maxOutputTokens: telemetry.maxOutputTokens,
-    toolChoice: telemetry.toolChoice, cancellation: abortSignal,
+    toolChoice: telemetry.toolChoice, cancellation: abortSignal, providerEpoch: telemetry.providerEpoch,
   };
   const metricsBeforeCompact = await dependencies.contextTokenCalibration!.correct(buildContextMetricsConcurrent({
     model: telemetry.model,
@@ -459,7 +498,7 @@ async function prepareMessagesForQuery(
     }),
   }), dependencies.modelGateway, countRequest);
   const staticTokens = await staticTokensReady;
-  const compaction = withCompactionReport(await compactor.compact(pairedBudgeted, {
+  const compacted = withCompactionReport(await compactor.compact(pairedBudgeted, {
     ...dependencies.contextBudget,
     onCompactionStart,
     onCompactionDelta,
@@ -469,6 +508,7 @@ async function prepareMessagesForQuery(
     estimatedInputTokens: metricsBeforeCompact.estimatedInputTokens,
     contextWindowTokens: metricsBeforeCompact.contextWindowTokens,
   }), pairedBudgeted.length);
+  const compaction = committed.length ? { ...compacted, messages: [...compacted.messages, ...committed] } : compacted;
   if (compaction.changed) dependencies.contextTokenCalibration?.reset();
   const compactedMessages = ensureToolResultPairing(compaction.messages);
   const retentionAppliedMessages = applyImageRetention(compactedMessages);
@@ -511,14 +551,56 @@ function applyRequestContext(messages: readonly Message[], requestContext: Recor
     : [...messages];
 }
 
-async function* callModelForTurn(
+/**
+ * The request's one-time inputs, committed once per request: inbox messages, subagent notifications (ACKed),
+ * new runtime context records, the request context and the runtime time. Persisted before sending: later
+ * requests replay these exact values in the same positions, including across tool rounds, pause and reload.
+ */
+async function* commitRequestInputs(
   state: QueryState,
-  context: RuntimeContext,
   messagesForQuery: Message[],
   dependencies: QueryDependencies,
   options: QueryOptions,
+  includeTime: boolean,
+): AsyncGenerator<AgentEvent, { base: Message[]; added: Message[] }, void> {
+  const historyIds = new Set((state.modelInputMessages ?? state.messages).map(message => message.id));
+  const contextUpdates = messagesForQuery.filter(message => !historyIds.has(message.id)
+    && (message.metadata?.runtimeContextUpdate || message.metadata?.runtimeRequestContext));
+  const updateIds = new Set(contextUpdates.map(message => message.id));
+  const pending = options.takePendingMessages?.() ?? [];
+  if (pending.length) {
+    state.messages = [...state.messages, ...pending];
+    if (state.modelInputMessages) state.modelInputMessages = [...state.modelInputMessages, ...pending];
+  }
+  // Subagent notifications (completions and new reports/failures) that arrived since the last request,
+  // including while the main agent was idle. They ride on the next request of a run; waking an idle session is
+  // the host's job (ParentWakeController starts a wake run, whose first request delivers them here).
+  const notifications = collectTaskNotifications(dependencies.taskNotificationSource, dependencies.session?.sessionDir);
+  const runtimeMessages = [...contextUpdates, ...notifications, ...(includeTime ? [createRuntimeTimeMessage(dependencies.runtimeNow?.())] : [])];
+  for (const message of runtimeMessages) {
+    state.messages = [...state.messages, message];
+    if (state.modelInputMessages) state.modelInputMessages = [...state.modelInputMessages, message];
+    yield { type: "message", message };
+    acknowledgeDelivery(message, dependencies.taskNotificationSource);
+  }
+  if (options.requestContext) {
+    // One-shot: a later runtime request context (e.g. a continuation) is not the caller's.
+    const consumed = options.onRequestContextConsumed;
+    options.onRequestContextConsumed = undefined;
+    options.requestContext = undefined;
+    consumed?.();
+  }
+  return { base: messagesForQuery.filter(message => !updateIds.has(message.id)), added: [...pending, ...runtimeMessages] };
+}
+
+/** Sends the prepared request; the model and epoch are read synchronously before the provider is called. */
+async function* callModelForTurn(
+  state: QueryState,
+  messages: Message[],
+  dependencies: QueryDependencies,
+  options: QueryOptions,
   toolContext: ToolUseContext,
-  telemetry: { systemPrompt: string; toolDefinitions: ReturnType<ToolRegistry["definitions"]>; metrics: ContextMetrics },
+  telemetry: { systemPrompt: string; toolDefinitions: ReturnType<ToolRegistry["definitions"]> },
   timing: QueryTimingState,
 ): AsyncGenerator<AgentEvent, { terminal?: TerminalReason; output?: ModelTurnOutput; reactiveCompact?: QueryState }, void> {
   const assistantMessages: Message[] = [];
@@ -529,51 +611,19 @@ async function* callModelForTurn(
   let previousResponseId = state.previousResponseId;
   let incompleteReason: string | undefined;
   let incompleteDetail: string | undefined;
-  let activeModel = state.currentModel ?? options.model;
-  const historyIds = new Set((state.modelInputMessages ?? state.messages).map(message => message.id));
-  const contextUpdates = messagesForQuery.filter(message => !historyIds.has(message.id)
-    && (message.metadata?.runtimeContextUpdate || message.metadata?.runtimeRequestContext));
-  const updateIds = new Set(contextUpdates.map(message => message.id));
-  const modelMessages = withoutThinkingBlocks(adaptMessagesForModelCapabilities(messagesForQuery.filter(message => !updateIds.has(message.id)), activeModel));
-
-  yield { type: "state", phase: "preparing", detail: "messages prepared for model" };
-  yield { type: "context.metrics", metrics: telemetry.metrics };
-  yield { type: "state", phase: "calling_model", detail: activeModel ? `model stream opened (${activeModel})` : "model stream opened" };
-
+  const activeModel = state.currentModel ?? options.model;
   let liveSpeed: ModelSpeedLiveHandle | undefined;
   try {
     if (options.abortSignal?.aborted) return { terminal: "aborted_streaming" };
-    const pending = options.takePendingMessages?.() ?? [];
-    if (pending.length) {
-      modelMessages.push(...pending);
-      state.messages = [...state.messages, ...pending];
-      if (state.modelInputMessages) state.modelInputMessages = [...state.modelInputMessages, ...pending];
-    }
-    // Subagent notifications (completions and new reports/failures) that arrived since the last request,
-    // including while the main agent was idle. They ride on the next request of a run; waking an idle session is
-    // the host's job (ParentWakeController starts a wake run, whose first request delivers them here).
-    const notifications = collectTaskNotifications(dependencies.taskNotificationSource, dependencies.session?.sessionDir);
-    // Persist before sending: later requests must replay these exact values in
-    // the same positions, including across tool rounds, pause and session reload.
-    const runtimeMessages = [...contextUpdates, ...notifications, createRuntimeTimeMessage(dependencies.runtimeNow?.())];
-    for (const message of runtimeMessages) {
-      modelMessages.push(message);
-      state.messages = [...state.messages, message];
-      if (state.modelInputMessages) state.modelInputMessages = [...state.modelInputMessages, message];
-      yield { type: "message", message };
-      acknowledgeDelivery(message, dependencies.taskNotificationSource);
-    }
-    if (options.requestContext) {
-      options.onRequestContextConsumed?.();
-      options.requestContext = undefined;
-    }
+    const requestMessages = withoutThinkingBlocks(adaptMessagesForModelCapabilities(messages, activeModel));
+    const providerEpoch = options.providerEpoch?.();
     const fastModeRevision = options.getFastModeRevision?.() ?? 0;
     const speed = new ModelSpeedMeter(activeModel);
     const speedSessionDir = dependencies.session?.sessionDir;
     liveSpeed = activeModel && speedSessionDir ? globalModelSpeedStore.begin(activeModel, speedSessionDir) : undefined;
     for await (const event of withThinkingLifecycle(abortableStream(streamWithFastModeFallback(dependencies.modelGateway, {
       model: activeModel,
-      messages: modelMessages,
+      messages: requestMessages,
       systemPrompt: telemetry.systemPrompt,
       tools: telemetry.toolDefinitions,
       toolChoice: options.toolChoice,
@@ -581,6 +631,7 @@ async function* callModelForTurn(
       maxOutputTokens: state.maxOutputTokensOverride ?? options.maxOutputTokensOverride,
       reasoning: options.reasoning,
       previousResponseId: state.previousResponseId,
+      providerEpoch,
       queryOrigin: options.queryOrigin,
       serviceTier: options.serviceTier,
       fastMode: options.fastMode,
@@ -636,7 +687,10 @@ async function* callModelForTurn(
         inputStreams.delete(toolUse.id);
         yield {type:'tool_call.ready',toolUse};
       }
-      const handled = yield* handleModelEvent(event, assistantMessages, toolUses, outputFilter, thinkingParts, dependencies.imageStore);
+      const replay = event.type === "assistant_message" ? event.message.metadata?.anthropicReplay : undefined;
+      const stamped = replay && providerEpoch && event.type === "assistant_message"
+        ? { ...event, message: { ...event.message, metadata: { ...event.message.metadata, anthropicReplay: { ...replay as object, epoch: providerEpoch } } } } : event;
+      const handled = yield* handleModelEvent(stamped, assistantMessages, toolUses, outputFilter, thinkingParts, dependencies.imageStore);
       previousResponseId = handled.previousResponseId ?? previousResponseId;
       incompleteReason = handled.incompleteReason ?? incompleteReason;
       incompleteDetail = handled.incompleteDetail ?? incompleteDetail;
@@ -981,6 +1035,8 @@ async function* interruptedToolResults(
   }
 }
 
+const MAX_OUTPUT_TOKENS_CONTINUATION = "The previous response reached the output token limit. Continue from the exact point where it stopped; do not repeat completed output.";
+
 function maybeRecoverWithoutTools(
   state: QueryState,
   incompleteReason: string | undefined,
@@ -996,10 +1052,14 @@ function maybeRecoverWithoutTools(
   if (incompleteReason === "max_output_tokens" && state.maxOutputTokensRecoveryCount === 0) {
     // Resend the full history: compatible gateways may silently ignore
     // previous_response_id/store, which would leave the model with no context.
+    // The continuation is a runtime request (persisted with the next request,
+    // like any request context), not a user utterance; it survives a model
+    // switch at the next turn boundary.
+    options.requestContext = { ...options.requestContext, continuation: MAX_OUTPUT_TOKENS_CONTINUATION };
     return {
       ...state,
       messages: [...state.messages, ...assistantMessages],
-      modelInputMessages: [...state.messages, ...assistantMessages, createTextMessage("user", "Continue from the exact point where the previous response stopped.")],
+      modelInputMessages: undefined,
       previousResponseId: undefined,
       maxOutputTokensOverride: Math.max(options.maxOutputTokensOverride ?? 0, 64000),
       maxOutputTokensRecoveryCount: state.maxOutputTokensRecoveryCount + 1,
