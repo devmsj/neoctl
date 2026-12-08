@@ -5,7 +5,7 @@ import { observeModelSettings } from "../model/settings-sync.js";
 import { modelProtocols } from "../model/context-window.js";
 import { isReasoningEffort } from "../model/model-gateway.js";
 import { ModelSettingsStore, routeModel, type SettingsState } from "../model/settings-store.js";
-import { registerCompositionTools, createCompositionGateway } from "../model/composition-runtime.js";
+import { registerCompositionTools, createCompositionGateway, sessionModelIdentity, sessionModelRouteError } from "../model/composition-runtime.js";
 import { handleModelSettingsRequest } from "./model-settings-api.js";
 import { filterSessions, paginateSessions, parseSessionBefore, sessionPageOptions, type SessionPageOptions } from "../session/session-pagination.js";
 import { isSessionFlag, type SessionFlag } from "../session/session-flags.js";
@@ -70,7 +70,7 @@ import { DutyStore } from "../agents/duty-store.js";
 import { BUTLER_ONLY } from "../tools/builtins/butler-tools.js";
 import { closeWakeHost, wakeHost, BUSY_REASON, type SystemWake, type WakeRecipient } from "../agents/wake-scheduler.js";
 import { ParentWakeController } from "../agents/parent-wake.js";
-import { isModelReasoningArgument, parseReplCommand, helpText, replCommandDefinitions, type ModelReasoningArgument } from "../repl/commands.js";
+import { isModelReasoningArgument, parseReplCommand, pendingModelText, helpText, replCommandDefinitions, type ModelReasoningArgument } from "../repl/commands.js";
 import { writeSessionMarkdownExport } from "../session/session-export.js";
 import type { CompactionReason, CompactionReport, CompactionResult } from "../context/compaction.js";
 import { DefaultContextManager } from "../context/context-manager.js";
@@ -683,6 +683,9 @@ export async function createWebRuntime(options: CreateWebRuntimeOptions = {}): P
     tools,
     contextManagerFactory: (cwd) => new DefaultContextManager({ cwd }),
     acquireTurnResources: (engine) => acquireWebPluginTurn(runtime, true, engine),
+    canServeModel: (engine, model) => !sessionModelError(engine, model),
+    // Identity of the gateway bound at construction; later bindings pass their own (setModelProvider).
+    modelIdentity: (_engine, model) => sessionModelIdentity(model, appliedSettings, modelConfig),
     beforeQuery: (engine) => {
       const applied = settingsStore.read()?.applied;
       const captureTools = () => {
@@ -696,9 +699,12 @@ export async function createWebRuntime(options: CreateWebRuntimeOptions = {}): P
       if (settingsRevisions.get(engine) === revision) return;
       const routed = createCompositionGateway(applied.composition, applied.connections), config = routed.config;
       const gateway = trackSettingsGateway(new LoggingModelGateway(routed.gateway, communicationLogger), revision, routed.heldConnections);
-      engine.setModelProvider({ modelGateway: gateway, model: config?.model, reasoning: config?.defaultReasoning });
+      // First binding of an engine (opened/resumed session): its persisted session model survives if still served.
+      const keepSessionModel = settingsRevisions.has(engine) ? undefined
+        : (model: string) => !sessionModelError(engine, model, applied.composition.order ? applied : undefined, config?.provider);
       if (config) effectiveModelProviders.set(engine, config.provider);
       effectiveModelRoutes.set(engine, applied);
+      engine.setModelProvider({ modelGateway: gateway, model: config?.model, reasoning: config?.defaultReasoning, keepSessionModel, identity: model => sessionModelIdentity(model, applied) });
       registerCompositionTools(tools, applied.composition, applied.connections);
       for (const name of ["web_search", "image_create"]) { const tool = tools.get(name); if (tool) catalogTool(tool, { source: "builtin" }); }
       runtime.modelGateway = gateway; runtime.agentRuntime.modelGateway = gateway; runtime.defaultReasoning = config?.defaultReasoning;
@@ -1825,6 +1831,7 @@ export class WebRepl {
       queuedInput: undefined,
       queuedAttachments: [],
       pendingSessionSettings: {},
+      settingsCheckpoint: undefined,
       modelSettings: { model, reasoning: execution.reasoning ?? undefined, imageInput: findModelMetadata(model || "")?.imageInput },
       fastMode: execution.fastMode === true,
       observing: { taskId: observer.taskId, agentId: observer.agentId, agentType: task?.agentType, description: task?.description, status: task?.status },
@@ -1902,6 +1909,11 @@ export class WebRepl {
     return attachment?.kind === "image" ? imagePayloadForBlock({ type: "image", ...attachment }) : undefined;
   }
 
+  private settingsCheckpoint() {
+    const checkpoint = this.runtime.engine.getSettingsCheckpoint?.();
+    return checkpoint && this.stoppingRun ? "stop_settled" : checkpoint;
+  }
+
   snapshot(includeCatalog = false) {
     const backgroundTasks = this.backgroundTasks();
     this.runtime.engine.refreshModelConfigurationIfIdle?.();
@@ -1935,6 +1947,8 @@ export class WebRepl {
       ...(engineSnapshot.session?.mode === "butler" ? { supportsButlerEvents: true } : {}),
       modelSettings: { model: engineSnapshot.model, reasoning: engineSnapshot.reasoning, imageInput: findModelMetadata(engineSnapshot.model || "")?.imageInput },
       pendingSessionSettings,
+      // Where queued settings (e.g. a model switch) take effect; modelSettings stays the effective one until then.
+      settingsCheckpoint: this.settingsCheckpoint(),
       fastMode: this.runtime.engine.isFastMode(),
       fastModeRevision: engineSnapshot.fastModeRevision,
       appPrompt: this.runtime.engine.getAppPrompt(),
@@ -2166,8 +2180,23 @@ export class WebRepl {
     this.publishRuntimeContext();
   }
 
+  /**
+   * `/model` is a session-settings action in every host, including hosts whose slash input is otherwise literal:
+   * never chat, queued, continuation, submit-now or wake input, and it never touches the foreground run.
+   * Any casing; malformed arguments or attachments are reported, never sent.
+   */
+  private async modelSettingsAction(text: string, attachments: readonly WebAttachmentPayload[]): Promise<{ ok: true } | WebActionFailure | undefined> {
+    if (!/^\s*\/model(?:\s|$)/iu.test(text)) return undefined;
+    const command = parseReplCommand(text.trim().replace(/^\/model/iu, "/model"));
+    if (command.type !== "model" || attachments.length) return actionFailure("MODEL_COMMAND_INVALID", "用法：/model [模型 ID] [推理强度|default|off]，不能带附件；未发送任何内容。");
+    this.append(await this.modelCommand(command));
+    return { ok: true };
+  }
+
   async submit(text: string, attachments: WebAttachmentPayload[] = []): Promise<{ ok: true } | { ok: false; error: string }> {
     if (this.deletingSession) return actionFailure("SESSION_DELETING", "会话正在删除");
+    const settings = await this.modelSettingsAction(text, attachments);
+    if (settings) return settings;
     if (this.runControl().canResume && (!this.replCommandsEnabled || !text.trimStart().startsWith("/") || !text.trim())) return this.continueRun(text, attachments);
     if (this.pendingContinuation) return { ok: false, error: "续接请求已接收，请勿重复发送" };
     if (this.isDemo()) return this.recordDemoInput(text, attachments);
@@ -2192,6 +2221,8 @@ export class WebRepl {
 
   async submitImmediately(text: string, attachments: WebAttachmentPayload[] = []): Promise<{ ok: true; interrupted: boolean } | { ok: false; error: string }> {
     if (this.deletingSession) return actionFailure("SESSION_DELETING", "会话正在删除");
+    const settings = await this.modelSettingsAction(text, attachments);
+    if (settings) return settings.ok ? { ok: true, interrupted: false } : settings;
     if (this.runControl().canResume) { const result = this.continueRun(text, attachments); return result.ok ? { ok: true, interrupted: false } : result; }
     if (this.isDemo()) { const result = await this.recordDemoInput(text, attachments); return result.ok ? { ok: true, interrupted: false } : result; }
     if (this.immediateSend) return { ok: false, error: "正在发送，请勿重复提交" };
@@ -2670,7 +2701,7 @@ export class WebRepl {
     }
   }
 
-  async setSessionModel(model: unknown, reasoning: unknown): Promise<WebActionResult<{ modelSettings: { model: string; reasoning?: ReasoningConfig | null }; deferred: boolean }>> {
+  async setSessionModel(model: unknown, reasoning: unknown): Promise<WebActionResult<{ modelSettings: { model: string; reasoning?: ReasoningConfig | null }; deferred: boolean; settingsCheckpoint?: string }>> {
     if (this.deletingSession) return actionFailure("SESSION_DELETING", "会话正在删除");
     if (typeof model !== "string" || !model.trim() || model.length > 256 || /[\s\x00-\x1f]/u.test(model.trim())) {
       return actionFailure("MODEL_INVALID", "invalid model");
@@ -2680,13 +2711,8 @@ export class WebRepl {
     }
     const engine = this.runtime.engine;
     const nextModel = model.trim();
-    const routes = appliedRoutes(engine);
-    if (routes) { if (!routeModel(nextModel, routes.composition, routes.connections)) return actionFailure("MODEL_INVALID", "没有已启用的 API 提供此模型"); }
-    else {
-      const provider = effectiveModelProviders.get(engine) ?? readModelProviderConfig()?.provider;
-      const metadata = (engine.getActiveModelCatalog?.() ?? loadModelCatalog()).models.find(m => m.modelIds.includes(nextModel));
-      if (metadata && provider && !modelProtocols(metadata).includes(provider)) return actionFailure("MODEL_INVALID", "模型不支持当前主连接接口");
-    }
+    const routeError = sessionModelError(engine, nextModel);
+    if (routeError) return actionFailure("MODEL_INVALID", routeError);
     const current = { ...engine.getModelSettings(), ...engine.getPendingSessionSettings() };
     const argument = reasoning as ModelReasoningArgument | undefined;
     const validationError = validateModelReasoningArgument(nextModel, argument);
@@ -2698,10 +2724,21 @@ export class WebRepl {
       const { deferred } = await engine.updateSessionSettings({ model: nextModel, ...(update.update ? { reasoning: update.reasoning } : {}) });
       if (!deferred) await this.refreshSessionSettingMetrics(engine);
       if (this.runtime.engine === engine) this.broadcastSync();
-      return { ok: true, deferred, modelSettings: { model: nextModel, reasoning: update.reasoning } };
+      const settingsCheckpoint = this.settingsCheckpoint();
+      return { ok: true, deferred, ...(settingsCheckpoint ? { settingsCheckpoint } : {}), modelSettings: { model: nextModel, reasoning: update.reasoning } };
     } catch (error) {
       return actionFailure("MODEL_UPDATE_FAILED", error instanceof Error ? error.message : String(error));
     }
+  }
+
+  /** `/model` switches this session exactly like the model selector. The persistent default is changed separately (/login, model settings page). */
+  private async modelCommand(command: Extract<ReturnType<typeof parseReplCommand>, { type: "model" }>): Promise<Omit<UiLine, "id">> {
+    const engine = this.runtime.engine;
+    if (command.model !== undefined || command.reasoning !== undefined) {
+      const result = await this.setSessionModel(command.model ?? { ...engine.getModelSettings(), ...engine.getPendingSessionSettings() }.model, command.reasoning);
+      if (!result.ok) return { kind: "error", text: result.error };
+    }
+    return systemLine(formatSessionModelSettings(engine, this.runtime.defaultReasoning, this.settingsCheckpoint()));
   }
 
   sessionPrompt() {
@@ -2805,9 +2842,10 @@ export class WebRepl {
     const innerGateway = createModelGatewayFromConfig(config);
     this.runtime.modelGateway.setInner(innerGateway);
     this.runtime.agentRuntime.modelGateway = this.runtime.modelGateway;
-    this.runtime.engine.setModelProvider({ modelGateway: this.runtime.modelGateway, model: config.model, reasoning: config.defaultReasoning });
+    const identity = (model: string) => sessionModelIdentity(model, undefined, config);
+    this.runtime.engine.setModelProvider({ modelGateway: this.runtime.modelGateway, model: config.model, reasoning: config.defaultReasoning, identity });
     for (const run of this.backgroundSessionRuns.values()) {
-      run.engine.setModelProvider({ modelGateway: this.runtime.modelGateway, model: config.model, reasoning: config.defaultReasoning });
+      run.engine.setModelProvider({ modelGateway: this.runtime.modelGateway, model: config.model, reasoning: config.defaultReasoning, identity });
     }
     syncImageGenerationTool(this.runtime, config.provider);
     this.runtime.defaultReasoning = config?.defaultReasoning;
@@ -3660,25 +3698,16 @@ export class WebRepl {
       await handleLogCommand(command, this.runtime, (line) => this.append(line));
       return;
     }
-    if (command.type === "model") {
-      this.setBusy(true);
-      this.setStatus({ ...this.status, phase: "running", detail: "saving model settings", activityTick: this.status.activityTick + 1 });
-      try {
-        this.append(await handleModelCommand(command, this.runtime));
-        const metrics = await this.runtime.engine.contextMetrics();
-        this.setStatus({ ...this.status, phase: "ready", detail: undefined, metrics, activityTick: this.status.activityTick + 1 });
-        this.publishRuntimeContext();
-      } finally {
-        this.setBusy(false);
-      }
-      return;
-    }
     if (command.type === "compact" || command.type === "pure") {
       await this.runCompaction(command.type);
       return;
     }
     if (command.type === "login") {
       this.broadcastSync();
+      return;
+    }
+    if (command.type === "model") {
+      this.append(await this.modelCommand(command));
       return;
     }
     if (command.type === "skill") {
@@ -4430,6 +4459,9 @@ function appliedRoutes(engine: QueryEngine) {
   const applied = effectiveModelRoutes.get(engine) ?? new ModelSettingsStore().read()?.applied;
   return applied?.composition.order ? applied : undefined;
 }
+function sessionModelError(engine: QueryEngine, model: string, applied = appliedRoutes(engine), provider = effectiveModelProviders.get(engine) ?? readModelProviderConfig()?.provider): string | undefined {
+  return sessionModelRouteError(model, applied, provider, (engine.getActiveModelCatalog?.() ?? loadModelCatalog()).models.find(m => m.modelIds.includes(model)));
+}
 function webCatalog(runtime: WebRuntime) {
   const catalog = runtime.engine.getActiveModelCatalog?.() ?? loadModelCatalog();
   const provider = effectiveModelProviders.get(runtime.engine) ?? readModelProviderConfig()?.provider;
@@ -4757,63 +4789,11 @@ async function handleLogCommand(command: Extract<ReturnType<typeof parseReplComm
   append(systemLine(`model communication logs: ${path.resolve(command.path)}`));
 }
 
-async function handleModelCommand(command: Extract<ReturnType<typeof parseReplCommand>, { type: "model" }>, runtime: WebRuntime): Promise<Omit<UiLine, "id">> {
-  const current = runtime.engine.getModelSettings();
-  const nextModel = command.model ?? current.model;
-  const validationError = validateModelReasoningArgument(nextModel, command.reasoning);
-  if (validationError) return { kind: "error", text: validationError };
-  const reasoningUpdate = resolveModelReasoningUpdate(command.reasoning, current.reasoning, nextModel, command.model !== undefined);
-  const changed = command.model !== undefined || command.reasoning !== undefined;
-  if (changed) {
-    runtime.engine.setModel(nextModel, reasoningUpdate.reasoning, reasoningUpdate.update);
-    try {
-      const { providerChanged } = await persistModelCommandSettings(runtime, command, reasoningUpdate);
-      if (providerChanged) {
-        const config = readModelProviderConfig(process.env);
-        if (config) {
-          const innerGateway = createModelGatewayFromConfig(config);
-          runtime.modelGateway.setInner(innerGateway);
-          runtime.agentRuntime.modelGateway = runtime.modelGateway;
-          runtime.engine.setModelProvider({ modelGateway: runtime.modelGateway, model: config.model, reasoning: config.defaultReasoning });
-          syncImageGenerationTool(runtime, config.provider);
-          runtime.defaultReasoning = config?.defaultReasoning;
-        }
-      }
-    } catch (error) {
-      return { kind: "error", text: `Model settings changed for this session, but saving to ${runtime.envPath} failed: ${error instanceof Error ? error.message : String(error)}` };
-    }
-  }
-  const settings = formatModelSettings(runtime.engine.getModelSettings(), runtime.defaultReasoning);
-  return systemLine(changed ? `${settings}\nSaved to ${runtime.envPath}` : settings);
+function formatSessionModelSettings(engine: QueryEngine, defaultReasoning: ReasoningConfig | null | undefined, checkpoint: string | undefined): string {
+  const pending = pendingModelText(engine, checkpoint);
+  return [...(pending ? [pending.trim()] : []), formatModelSettings(engine.getModelSettings(), defaultReasoning),
+    "Session only. Change the default model with /login or the model settings page."].join("\n");
 }
-
-
-async function persistModelCommandSettings(runtime: WebRuntime, command: Extract<ReturnType<typeof parseReplCommand>, { type: "model" }>, reasoningUpdate: { reasoning: ReasoningConfig | null | undefined; update: boolean }): Promise<{ providerChanged: boolean }> {
-  const currentProvider = currentModelProvider();
-  let targetProvider = currentProvider;
-  const updates: Record<string, string | undefined> = {};
-  if (command.model !== undefined) {
-    const metadata = findModelMetadata(command.model);
-    if (metadata) {
-      const modelProvider = parseLoginProvider(metadata.provider);
-      if (modelProvider) {
-        targetProvider = modelProvider;
-        if (targetProvider !== currentProvider) updates.MODEL_PROVIDER = targetProvider;
-      }
-    }
-    updates[modelEnvKeyForProvider(targetProvider)] = command.model.trim() || undefined;
-  }
-  if (command.reasoning !== undefined || reasoningUpdate.update) {
-    updates.MODEL_REASONING_EFFORT = envValueForReasoning(reasoningUpdate.reasoning);
-    updates.MODEL_REASONING_SUMMARY = undefined;
-  }
-  if (Object.keys(updates).length === 0) return { providerChanged: false };
-  await writeEnvUpdates(runtime.envPath, updates);
-  applyEnvUpdatesToProcess(updates);
-  runtime.defaultReasoning = reasoningUpdate.update ? reasoningUpdate.reasoning : runtime.defaultReasoning;
-  return { providerChanged: targetProvider !== currentProvider };
-}
-
 function currentModelProvider(): ModelProviderName {
   return parseLoginProvider(process.env.MODEL_PROVIDER) ?? "openai";
 }
@@ -4937,15 +4917,6 @@ function parseEnvFileSafe(envPath: string): Record<string, string> {
 function stripEnvQuotes(value: string): string {
   if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) return value.slice(1, -1);
   return value;
-}
-
-function modelEnvKeyForProvider(provider: ModelProviderName): "OPENAI_MODEL" | "ANTHROPIC_MODEL" {
-  return provider === "anthropic" ? "ANTHROPIC_MODEL" : "OPENAI_MODEL";
-}
-
-function envValueForReasoning(reasoning: ReasoningConfig | null | undefined): string | undefined {
-  if (reasoning === null) return "off";
-  return reasoning?.effort;
 }
 
 async function writeEnvUpdates(envPath: string, updates: Record<string, string | undefined>, removeKeys: string[] = []): Promise<void> {

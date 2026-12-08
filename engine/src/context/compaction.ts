@@ -1144,9 +1144,9 @@ function normalizeMessageForModelSummary(message: Message): Message {
     }
     return { ...block };
   });
-  return changed
-    ? { ...message, blocks, metadata: { ...message.metadata, compactInputNormalized: true } }
-    : { ...message, blocks };
+  // A summary request never replays provider-private artifacts: its route may differ from the one that signed them.
+  const { anthropicReplay: _private, ...metadata } = message.metadata ?? {};
+  return { ...message, blocks, metadata: changed ? { ...metadata, compactInputNormalized: true } : metadata };
 }
 
 function summarizeToolResultForModelSummary(output: string): string {

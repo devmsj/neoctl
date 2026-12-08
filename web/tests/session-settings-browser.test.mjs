@@ -74,7 +74,8 @@ for (const busy of [false, true]) {
       const result = { ok: true, deferred: busy }
       if (url.pathname === '/api/session-model') {
         result.modelSettings = { model: body.model, reasoning: body.reasoning === 'off' ? null : body.reasoning === 'default' ? undefined : { effort: body.reasoning } }
-        if (busy) Object.assign(current.pendingSessionSettings, result.modelSettings)
+        // A switch accepted while a stop settles applies at that checkpoint, not "next turn".
+        if (busy) { result.settingsCheckpoint = current.settingsCheckpoint = 'stop_settled'; Object.assign(current.pendingSessionSettings, result.modelSettings) }
         else current.modelSettings = result.modelSettings
       } else if (url.pathname === '/api/fast-mode') {
         result.fastMode = body.enabled
@@ -107,9 +108,23 @@ for (const busy of [false, true]) {
       await dialog.getByRole('radio', { name: 'gpt-test', exact: true }).check()
       await dialog.locator('.effort-labels').getByRole('button', { name: 'high', exact: true }).click()
       await confirm(page, dialog)
-      await toast(page, `模型${suffix}`)
+      await toast(page, busy ? '模型将在停止完成后生效' : '模型已生效')
       await sync(page, current)
       assert.match(await page.locator('.model-trigger:visible').textContent(), /gpt-test/)
+      const chip = page.locator('.model-trigger:visible')
+      const modelTooltip = () => chip.getAttribute('data-tooltip')
+      if (busy) {
+        // A pending switch is marked in the chip and names when it applies and the model still in effect.
+        assert.equal((await chip.locator('.model-pending').textContent()).trim(), '待生效')
+        assert.match(await modelTooltip(), /gpt-test.*停止完成后生效，当前仍为 /)
+        assert.match(await chip.getAttribute('aria-label'), /^选择模型，gpt-test.*停止完成后生效，当前仍为 /)
+        delete current.settingsCheckpoint
+        await sync(page, current)
+        assert.match(await modelTooltip(), /下一次模型调用时生效/)
+      } else {
+        assert.doesNotMatch(await modelTooltip(), /生效/)
+        assert.equal(await chip.locator('.model-pending').count(), 0)
+      }
       dialog = await openModel(page)
       assert.equal(await dialog.getByRole('radio', { name: 'gpt-test', exact: true }).isChecked(), true)
       assert.equal(await dialog.getByRole('slider', { name: '推理强度' }).getAttribute('aria-valuetext'), 'high')
@@ -164,6 +179,7 @@ for (const busy of [false, true]) {
         current.pendingSessionSettings = {}
         await sync(page, current)
         assert.match(await page.locator('.model-trigger:visible').textContent(), /gpt-test/)
+        assert.doesNotMatch(await modelTooltip(), /生效/, 'effective model: no pending hint')
         assert.equal(await page.locator('.fast-mode-button:visible').getAttribute('aria-pressed'), 'true')
         assert.equal(await compact.isEnabled(), true)
       }

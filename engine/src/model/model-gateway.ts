@@ -41,6 +41,8 @@ export interface ModelRequest {
   textFormat?: TextFormat;
   metadata?: Record<string, string>;
   previousResponseId?: string;
+  /** Provider-private replay epoch of this request; history artifacts replay only within the same epoch. */
+  providerEpoch?: string;
   stream: boolean;
   timeoutMs?: number;
   queryOrigin?: string;

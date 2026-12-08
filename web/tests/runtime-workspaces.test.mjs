@@ -151,6 +151,44 @@ test('workspace slash input is literal for idle, queued, immediate and continuat
  repl.runControl=()=>({canResume:true});let continuation;repl.continueRun=(text)=>{continuation=text;return{ok:true}};await repl.submit('/help');assert.equal(continuation,'/help')
 })
 
+test('workspace /model is a session-settings action: never chat, queued, submit-now, continuation or wake input', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'neo-web-model-'));
+  const previousConfig = process.env.NEO_MODEL_CONFIG_DIR;
+  process.env.NEO_MODEL_CONFIG_DIR = root;
+  t.after(() => { if (previousConfig === undefined) delete process.env.NEO_MODEL_CONFIG_DIR; else process.env.NEO_MODEL_CONFIG_DIR = previousConfig; return rm(root, { recursive: true, force: true }); });
+  const tools = new ToolRegistry(), taskStore = new TaskStore();
+  const engine = new QueryEngine({ model: 'gpt-5.6-sol', modelGateway: { async *stream() { throw new Error('must not call model'); } }, tools, cwd: root, session: { rootDir: path.join(root, 'sessions'), resume: false } });
+  await engine.initialize();
+  taskStore.bindSession(engine.snapshot().session.sessionDir);
+  const runtime = { engine, tools, taskStore, execProcessManager: new ExecProcessManager(), usage: new SessionUsageTracker(), initialMetrics: await engine.contextMetrics(), envPath: path.join(root, '.env') };
+  const repl = createWorkspaceRuntimeManager({ projectRoot: root, registryFile: path.join(root, 'registry.json') }).createRepl(runtime);
+  assert.equal(repl.replCommandsEnabled, false, 'other slash input stays literal');
+  const sent = [], effects = [];
+  engine.sendUserText = async function* (text) { sent.push(text); };
+  repl.stopForegroundRun = async () => { effects.push('interrupt'); return false; };
+  repl.continueRun = () => { effects.push('continue'); return { ok: true }; };
+  repl.noteWakeInput = () => effects.push('wake input');
+  await repl.submit('/model gpt-5.6-luna');
+  assert.equal(engine.getModelSettings().model, 'gpt-5.6-luna');
+  repl.busy = true; repl.runControl = () => ({ canResume: false });
+  await repl.submit('/model gpt-5.6-sol');
+  assert.equal(repl.queuedInput, undefined);
+  assert.equal((await repl.submitImmediately('/model gpt-5.6-luna')).interrupted, false);
+  assert.equal((await repl.submitImmediately('/MODEL gpt-5.6-sol')).interrupted, false);
+  assert.equal(engine.getModelSettings().model, 'gpt-5.6-sol', 'any casing is the settings command');
+  for (const [text, attachments] of [['/model gpt-5.6-luna high extra', []], ['/model gpt-5.6-luna', [{ kind: 'file', absolutePath: path.join(root, 'a.txt'), name: 'a.txt' }]]]) {
+    assert.match((await repl.submitImmediately(text, attachments)).error, /\/model/);
+    assert.match((await repl.submit(text, attachments)).error, /\/model/);
+  }
+  assert.equal(engine.getModelSettings().model, 'gpt-5.6-sol', 'a malformed /model changes nothing');
+  repl.runControl = () => ({ canResume: true });
+  await repl.submit('/model gpt-5.6-sol');
+  assert.equal(engine.getModelSettings().model, 'gpt-5.6-sol');
+  assert.deepEqual(sent, []);
+  assert.deepEqual(effects, []);
+  assert.equal(repl.snapshot().lines.filter(line => line.kind === 'user').length, 0);
+});
+
 test('deferred workspace sync does not replay line deltas already in its snapshot', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'neo-web-sync-delta-'));
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -122,7 +122,9 @@ test("max-output recovery keeps escalation and resends full history (no previous
     const sent = JSON.stringify(requests[1].messages);
     assert.match(sent, /RECOVER_INPUT/);
     assert.match(sent, /PARTIAL_ANSWER/);
-    if (!switchModel) assert.match(sent, /Continue from the exact point/);
+    // The continuation intent is a persisted runtime request; a model switch must not drop it.
+    assert.match(sent, /Continue from the exact point/);
+    assert.ok(f.engine.getHistoryMessages().some(m => m.metadata?.runtimeRequestContext && /Continue from the exact point/.test(JSON.stringify(m.blocks))));
   }
 });
 
