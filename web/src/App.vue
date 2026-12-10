@@ -1503,7 +1503,7 @@ provide(SESSION_HOST, createSessionHost({
                   <h2>提示词</h2>
                 </div>
               </div>
-              <PromptConfigEditor :endpoint="appUrl('/api/prompt-config')" @saved="onPromptConfigSaved" />
+              <PromptConfigEditor :endpoint="appUrl('/api/prompt-config')" :confirm="requestConfirmation" @saved="onPromptConfigSaved" />
             </template>
             <template v-else-if="state.settingsPage === 'feedback'">
               <div class="page-head settings-page-head">

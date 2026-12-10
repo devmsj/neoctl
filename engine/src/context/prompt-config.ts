@@ -14,6 +14,8 @@ export interface PromptConfigSnapshot {
   revision: string;
   version: string;
   path: string;
+  /** The content differs from this version's bundled default (a reset would change it). */
+  override: boolean;
 }
 
 export interface PromptConfigStoreOptions {
@@ -74,6 +76,15 @@ export class PromptConfigStore {
 
   async save(content: unknown, revision: unknown): Promise<PromptConfigSnapshot> {
     validateSystemPromptContent(content);
+    return this.replace(content, revision);
+  }
+
+  /** Restore this version's bundled default. Same revision check as save: a concurrent edit is never discarded. */
+  async reset(revision: unknown): Promise<PromptConfigSnapshot> {
+    return this.replace(readBundledSystemPrompt(), revision);
+  }
+
+  private async replace(content: string, revision: unknown): Promise<PromptConfigSnapshot> {
     if (typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision)) {
       throw new PromptConfigError("PROMPT_CONFIG_INVALID", "A valid prompt revision is required.", 400);
     }
@@ -92,7 +103,7 @@ export class PromptConfigStore {
   }
 
   private snapshot(content: string): PromptConfigSnapshot {
-    return { content, revision: createHash("sha256").update(content, "utf8").digest("hex"), version: this.version, path: this.filePath };
+    return { content, revision: createHash("sha256").update(content, "utf8").digest("hex"), version: this.version, path: this.filePath, override: content !== readBundledSystemPrompt() };
   }
 
   private async readExisting(): Promise<PromptConfigSnapshot> {

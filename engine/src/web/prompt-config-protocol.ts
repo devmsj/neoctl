@@ -18,11 +18,14 @@ export async function handlePromptConfigRequest(req: IncomingMessage, res: Serve
       return;
     }
     const body = await readPromptBody(req);
-    if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some((key) => key !== "content" && key !== "revision")) {
-      throw new PromptConfigError("PROMPT_CONFIG_INVALID", "Expected only content and revision fields.", 400);
+    // Either {content, revision} to save, or {reset: true, revision} to restore the bundled default.
+    const fields = body && typeof body === "object" && !Array.isArray(body) ? Object.keys(body) : undefined;
+    const { content, revision, reset } = (body ?? {}) as Record<string, unknown>;
+    const resetRequest = reset === true && fields !== undefined && fields.every((key) => key === "reset" || key === "revision");
+    if (!fields || (!resetRequest && fields.some((key) => key !== "content" && key !== "revision"))) {
+      throw new PromptConfigError("PROMPT_CONFIG_INVALID", "Expected content and revision, or reset and revision.", 400);
     }
-    const { content, revision } = body as Record<string, unknown>;
-    send(200, { ok: true, ...await store.save(content, revision) });
+    send(200, { ok: true, ...await (resetRequest ? store.reset(revision) : store.save(content, revision)) });
   } catch (error) {
     if (error instanceof PromptConfigError) send(error.status, { errorCode: error.errorCode, error: error.message });
     else send(500, { errorCode: "PROMPT_CONFIG_STORAGE_ERROR", error: "Unable to read or save the system prompt configuration." });

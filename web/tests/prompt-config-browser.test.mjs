@@ -4,7 +4,8 @@ import { test } from 'node:test'
 import { createObservabilityBrowser, observabilitySnapshot } from './observability-browser-fixture.mjs'
 
 async function mount() {
-  let global = { content: '## Agent Scaffold\nVersion default prompt', revision: 'global-1' }
+  const bundled = '## Agent Scaffold\nVersion default prompt'
+  let global = { content: bundled, revision: 'global-1', override: false }
   let currentSession = 'prompt-session-a'
   const sessions = new Map()
   const writes = []
@@ -26,18 +27,21 @@ async function mount() {
       writes.push({ path: url.pathname, owner, body })
       if (failSave) { await route.fulfill({ status: 409, json: { ok: false, errorCode: 'PROMPT_CONFIG_CONFLICT', error: 'conflict' } }); return true }
       assert.equal(body.revision, value.revision)
-      value = { content: body.reset ? '' : body.content, revision: `${value.revision}-next`, ...(isSession ? { override: !body.reset, mode: body.reset ? 'inherit' : body.mode, effectiveContent: global.content + (body.reset ? '' : '\n' + body.content) } : {}) }
+      // Like the server: a session reset inherits again; a global reset restores the bundled default.
+      value = isSession
+        ? { content: body.reset ? '' : body.content, revision: `${value.revision}-next`, override: !body.reset, mode: body.reset ? 'inherit' : body.mode, effectiveContent: global.content + (body.reset ? '' : '\n' + body.content) }
+        : { content: body.reset ? bundled : body.content, revision: `${value.revision}-next`, override: body.reset ? false : body.content !== bundled }
       if (isSession) sessions.set(owner, value)
       else global = value
     }
     await json({ ok: true, ...value }); return true
   })
-  return { ...fixture, writes, getGlobal: () => global, seedSession: value => sessions.set(currentSession, value), setFail: value => { failSave = value }, setSession: value => { currentSession = value } }
+  return { ...fixture, writes, bundled, getGlobal: () => global, seedSession: value => sessions.set(currentSession, value), setFail: value => { failSave = value }, setSession: value => { currentSession = value } }
 }
 
 async function openGlobal(page) {
   await openGlobalSettings(page)
-  await page.getByRole('button', { name: '提示词配置', exact: true }).click()
+  await page.getByRole('button', { name: '提示词', exact: true }).click()
   const editor = page.locator('.settings-page .prompt-config-editor')
   await editor.getByRole('textbox', { name: '系统提示词' }).waitFor()
   await page.waitForFunction(() => !document.querySelector('.settings-page .prompt-config-textarea')?.disabled)
@@ -64,10 +68,33 @@ test('model settings opens a clean secondary prompt form and reloads saved conte
     assert.equal(f.getGlobal().content, '## Agent Scaffold\n新的版本提示词')
     await f.page.getByRole('button', { name: '返回全局配置' }).click()
     assert.equal(await f.page.locator('.prompt-config-editor').count(), 0)
-    await f.page.getByRole('button', { name: '提示词配置', exact: true }).click()
+    await f.page.getByRole('button', { name: '提示词', exact: true }).click()
     await f.page.waitForFunction(() => document.querySelector('.prompt-config-textarea')?.value.includes('新的版本提示词'))
     assert.equal(f.writes.length, 1)
     assert.equal(f.writes[0].path, '/api/prompt-config')
+    assert.deepEqual(f.errors, [])
+  } finally { await f.close() }
+})
+
+test('the global prompt can be restored to the built-in default after confirming', async () => {
+  const f = await mount()
+  try {
+    const editor = await openGlobal(f.page)
+    const reset = editor.getByRole('button', { name: '恢复默认', exact: true })
+    // Already the default: nothing to restore.
+    assert.equal(await reset.isDisabled(), true)
+    await editor.getByRole('textbox').fill('## Agent Scaffold\n自定义内容')
+    await editor.getByRole('button', { name: '保存', exact: true }).click()
+    await f.page.waitForFunction(() => !Array.from(document.querySelectorAll('.prompt-config-editor button')).find(b => b.getAttribute('aria-label') === '恢复默认')?.disabled)
+    // Cancelling keeps the custom prompt.
+    const dialog = f.page.getByRole('alertdialog')
+    await reset.click(); await dialog.getByRole('button', { name: '取消', exact: true }).click()
+    assert.equal(f.writes.length, 1)
+    await reset.click(); await dialog.getByRole('button', { name: '恢复默认', exact: true }).click()
+    await f.page.waitForFunction(bundled => document.querySelector('.prompt-config-textarea')?.value === bundled, f.bundled)
+    assert.deepEqual(f.writes.at(-1).body, { reset: true, revision: 'global-1-next' })
+    assert.equal(f.getGlobal().content, f.bundled)
+    assert.equal(await reset.isDisabled(), true)
     assert.deepEqual(f.errors, [])
   } finally { await f.close() }
 })

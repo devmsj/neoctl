@@ -9,6 +9,8 @@ const props = defineProps({
   endpoint: { type: String, required: true },
   session: { type: Boolean, default: false },
   runtimePrompt: { type: Object, default: undefined },
+  /** Optional in-app confirmation (App's requestConfirmation); asked before a reset overwrites the content. */
+  confirm: { type: Function, default: undefined },
 })
 const emit = defineEmits(['saved'])
 const transport = useSessionTransport()
@@ -106,6 +108,18 @@ async function save(reset = false) {
   }
 }
 
+/** Restore the default: the session instruction inherits again; the global prompt gets this version's built-in text. */
+async function resetToDefault() {
+  if (saving.value || loading.value || !loaded.value || !overridden.value) return
+  if (props.confirm && !await props.confirm({
+    title: props.session ? '恢复默认会话指令？' : '恢复默认系统提示词？',
+    message: props.session ? '会话指令将恢复为继承全局设置。' : '当前内容（包括未保存的修改）将替换为此版本内置的默认提示词，无法撤销。',
+    confirmLabel: '恢复默认',
+    tone: 'danger',
+  })) return
+  await save(true)
+}
+
 watch(() => props.endpoint, () => {
   generation += 1
   controller?.abort()
@@ -132,7 +146,7 @@ onBeforeUnmount(() => { generation += 1; controller?.abort() })
         <div class="prompt-config-actions">
           <span v-if="dirty" class="prompt-draft-mark" role="status" data-tooltip="未保存" aria-label="未保存"></span>
           <button type="button" class="mini-button" data-tooltip="重新加载" aria-label="重新加载" :disabled="loading || saving" @click="load"><LoadingRing v-if="loading" /><ChromeIcon v-else name="refresh" /></button>
-          <button v-if="session" type="button" class="mini-button" data-tooltip="恢复默认" aria-label="恢复默认" :disabled="!loaded || !overridden || loading || saving" @click="save(true)"><ChromeIcon name="undo" /></button>
+          <button type="button" class="mini-button" :data-tooltip="overridden ? '恢复默认' : '已是默认'" aria-label="恢复默认" :disabled="!loaded || !overridden || loading || saving" @click="resetToDefault"><ChromeIcon name="undo" /></button>
           <SettingsSaveButton :busy="saving" :disabled="!canSave" />
         </div>
       </div>

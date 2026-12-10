@@ -45,6 +45,29 @@ test("HTTP GET/POST contract initializes, persists, reloads and returns 409 with
   assert.equal((await (await fetch(url)).json() as typeof first).content, content);
 });
 
+test("HTTP reset restores the bundled default, reports override, and never discards a concurrent edit", async (t) => {
+  const { url, filePath, post } = await fixture(t);
+  const first = await (await fetch(url)).json() as { content: string; revision: string; override: boolean };
+  assert.equal(first.override, false);
+  const saved = await (await post({ content: "custom baseline\n", revision: first.revision })).json() as typeof first;
+  assert.equal(saved.override, true);
+  // A reset against a stale revision is a conflict: the newer custom content stays.
+  const stale = await post({ reset: true, revision: first.revision });
+  assert.equal(stale.status, 409);
+  assert.equal(await fs.readFile(filePath, "utf8"), "custom baseline\n");
+  const resetResponse = await post({ reset: true, revision: saved.revision });
+  assert.equal(resetResponse.status, 200);
+  const reset = await resetResponse.json() as typeof first & { ok: boolean };
+  assert.equal(reset.ok, true);
+  assert.equal(reset.content, readBundledSystemPrompt());
+  assert.equal(reset.override, false);
+  assert.equal(await fs.readFile(filePath, "utf8"), readBundledSystemPrompt());
+  // reset must be literally true and cannot be combined with content.
+  for (const body of [{ reset: "yes", revision: reset.revision }, { reset: true, content: "x", revision: reset.revision }, { reset: true }]) {
+    assert.equal((await post(body)).status, 400, JSON.stringify(body));
+  }
+});
+
 test("HTTP rejects malformed input, oversized UTF-8, client paths and unsupported methods", async (t) => {
   const { url, filePath, post } = await fixture(t);
   const initial = await (await fetch(url)).json() as { revision: string; content: string };
