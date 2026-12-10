@@ -13,6 +13,7 @@ import { AppPromptContextManager, DefaultContextManager, readProjectMemoryDocume
 import { AdditionalPromptContextManager } from "../context/context-manager.js";
 import { butlerTools } from "../tools/builtins/butler-tools.js";
 import { wakeHost, type SystemWake } from "../agents/wake-scheduler.js";
+import { DutyTurnCheck } from "../agents/duty-check.js";
 import { readFileSync } from "node:fs";
 import { buildEffectiveSystemPrompt, type PromptSection } from "../context/prompts.js";
 import type { CompactionResult, Compactor, ContextBudgetOptions } from "../context/compaction.js";
@@ -500,9 +501,12 @@ export class QueryEngine {
       this.sessionStore?.recordMessage(initMessage);
 
       const compactor = this.cancellableCompactor(options.abortSignal);
+      // Butler runs keep the duty list honest: a duty the run was about must be recorded before the run ends.
+      const dutyCheck = this.sessionStore?.mode === "butler" ? new DutyTurnCheck(options.wake) : undefined;
       const queryOptions: QueryOptions = {
         agentId: this.agentId,
         model: this.currentModel,
+        beforeTurnEnd: dutyCheck ? () => dutyCheck.reminder() : undefined,
         reasoning: cloneReasoningConfig(this.currentReasoning),
         queryOrigin: this.options.queryOrigin ?? "repl",
         fastMode: this.currentFastMode,
@@ -606,6 +610,7 @@ export class QueryEngine {
             this.sessionStore?.recordMessage(message);
             this.history.push(message);
             settledMessages.set(message.id, message);
+            dutyCheck?.observe(message);
           }
         }
         if (event.type === "message") {
@@ -614,6 +619,7 @@ export class QueryEngine {
           const message = await this.persistMessageImages(event.message);
           this.history.push(message);
           this.sessionStore?.recordMessage(message);
+          dutyCheck?.observe(message);
           yield { ...event, message };
           continue;
         }
@@ -626,7 +632,13 @@ export class QueryEngine {
               reason: event.reason,
             });
           }
-          if (event.reason === "completed" && this.sessionStore?.mode === "butler") wakeHost(dirname(this.sessionStore.sessionDir)).scheduler.result(this.sessionStore.sessionId, false);
+          if (event.reason === "completed" && this.sessionStore?.mode === "butler") {
+            const scheduler = wakeHost(dirname(this.sessionStore.sessionDir)).scheduler;
+            scheduler.result(this.sessionStore.sessionId, false);
+            // Reminded and still unrecorded: the user's view says so; the runtime never writes the duty itself.
+            const unrecorded = dutyCheck?.missing() ?? [];
+            if (unrecorded.length) scheduler.markStaleDuties(this.sessionStore.sessionId, unrecorded, "The butler ended a turn about this duty without recording an outcome.");
+          }
           // Settle ordinary settings only; pending compact waits for the next model call.
           const hadPending = Object.keys(this.pendingSessionSettings).length > 0;
           await this.flushSessionSettings();

@@ -388,16 +388,16 @@ export class TaskStore {
    * compact deltas. Collecting consumes them: each update reaches the main agent once. Tool churn and isolated
    * failures are never pushed.
    */
-  collectProgressUpdates(...scope: [sessionDir?: string]): { taskId: string; agentId: string; content: string }[] {
+  collectProgressUpdates(...scope: [sessionDir?: string]): { taskId: string; agentId: string; content: string; duty?: string }[] {
     const owner = scope.length ? (scope[0] ? resolve(scope[0]) : undefined) : this.sessionDir;
-    const updates: { taskId: string; agentId: string; content: string }[] = [];
+    const updates: { taskId: string; agentId: string; content: string; duty?: string }[] = [];
     for (const task of this.tasks.values()) {
       if (task.ownerSessionDir !== owner || task.type !== "agent" || this.isTerminal(task)) continue;
       const delta = progressDelta(task);
       if (!delta.semantic) continue;
       advanceParentCursor(task);
       this.updateProgress(task);
-      updates.push({ taskId: task.taskId, agentId: task.agentId, content: formatProgressDelta(delta) });
+      updates.push({ taskId: task.taskId, agentId: task.agentId, content: formatProgressDelta(delta), ...(task.duty ? { duty: task.duty } : {}) });
     }
     return updates;
   }

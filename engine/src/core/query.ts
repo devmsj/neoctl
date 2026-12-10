@@ -105,6 +105,12 @@ export interface QueryOptions {
    * cutting through provider streaming.
    */
   stopAfterTurn?: (state: QueryState) => boolean;
+  /**
+   * Consulted when the model ends the run on its own (no tool calls, or a butler's wake_me). A returned runtime
+   * message is appended and one more model turn runs instead of ending; undefined ends the run as usual. Callers
+   * decide how often they intervene (e.g. once per run).
+   */
+  beforeTurnEnd?: (state: QueryState) => Message | undefined;
 }
 
 export interface TurnResources {
@@ -143,10 +149,10 @@ export interface QueryDependencies {
 
 export interface TaskNotificationSource {
   /** displaySource/description are display metadata only; they never enter the notification text the model reads. */
-  collectUnnotifiedCompletions(sessionDir?: string): { taskId: string; agentId: string; status: string; type: string; content: string; runGeneration?: number; reportStatus?: string; displaySource?: string; description?: string }[];
+  collectUnnotifiedCompletions(sessionDir?: string): { taskId: string; agentId: string; status: string; type: string; content: string; runGeneration?: number; reportStatus?: string; displaySource?: string; description?: string; duty?: string }[];
   markNotified(taskId: string, runGeneration?: number): void;
   /** Semantic progress of running subagents since the main agent last saw it (consumed on collection). */
-  collectProgressUpdates?(sessionDir?: string): { taskId: string; agentId: string; content: string }[];
+  collectProgressUpdates?(sessionDir?: string): { taskId: string; agentId: string; content: string; duty?: string }[];
 }
 
 interface ModelTurnOutput {
@@ -366,6 +372,12 @@ async function* queryLoop(
           yield { type: "error", error: new Error(`Model response incomplete: ${incompleteReason}${incompleteDetail ? ` (${incompleteDetail})` : ""}`) };
           return "model_error";
         }
+        const notice = options.beforeTurnEnd?.(state);
+        if (notice) {
+          yield { type: "message", message: notice };
+          state = buildNextTurnState(state, { assistantMessages, toolResults: [notice] });
+          continue;
+        }
         return "completed";
       }
 
@@ -381,7 +393,13 @@ async function* queryLoop(
         previousResponseId,
       });
       if (dependencies.session?.mode === "butler" && !toolContext.isSubagent && allToolResults.some(message => message.blocks.some(
-        block => block.type === "tool_result" && block.ok && block.name === "wake_me"))) return "completed";
+        block => block.type === "tool_result" && block.ok && block.name === "wake_me"))) {
+        const notice = options.beforeTurnEnd?.(state);
+        if (!notice) return "completed";
+        yield { type: "message", message: notice };
+        state = { ...state, messages: [...state.messages, notice], modelInputMessages: undefined, previousResponseId: undefined };
+        continue;
+      }
       if (options.stopOnAgentReport && hasSuccessfulAgentReport(allToolResults, options.agentReportToolName)) return "completed";
       if (options.stopAfterTurn?.(state)) return "turn_yielded";
     } finally {
@@ -1314,13 +1332,14 @@ function collectTaskNotifications(source?: TaskNotificationSource, sessionDir?: 
       reportStatus: task.reportStatus,
       displaySource: task.displaySource,
       description: task.description,
+      duty: task.duty,
     });
     message.metadata!.taskDelivery = { taskId: task.taskId, runGeneration: task.runGeneration };
     return message;
   });
   // Milestones/failures of still-running subagents: compact deltas, each delivered once.
   const progress = (source.collectProgressUpdates?.(sessionDir) ?? []).map((update) => createTaskNotificationMessage({
-    taskId: update.taskId, agentId: update.agentId, status: "running", type: "progress", content: update.content,
+    taskId: update.taskId, agentId: update.agentId, status: "running", type: "progress", content: update.content, duty: update.duty,
   }));
   return [...completions, ...progress];
 }

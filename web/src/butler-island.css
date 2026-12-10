@@ -68,10 +68,11 @@
   background: var(--chrome-raised); backdrop-filter: blur(18px);
   box-shadow: 0 8px 26px color-mix(in srgb, var(--chrome-overlay) 55%, transparent);
   color: var(--chrome-text); font-size: var(--butler-text); line-height: 1.5;
-  scrollbar-width: thin; scrollbar-color: var(--chrome-line) transparent;
+  scrollbar-width: none; -ms-overflow-style: none;
   transform-origin: 50% 0; opacity: 0; visibility: hidden; transform: translateY(-4px) scale(.985); pointer-events: none;
   transition: opacity .16s, transform .22s var(--butler-ease), visibility 0s .22s;
 }
+.butler-sheet::-webkit-scrollbar { display: none; }
 .butler-island > .butler-sheet:not(.is-open) { pointer-events: none; }
 .butler-sheet.is-open { opacity: 1; visibility: visible; transform: none; pointer-events: auto; transition: opacity .16s, transform .22s var(--butler-ease), visibility 0s; }
 
@@ -95,32 +96,41 @@
 :root[data-theme] .butler-island .butler-btn.is-primary { background: var(--chrome-accent-soft) !important; border-color: color-mix(in srgb, var(--chrome-accent) 35%, var(--chrome-line)) !important; }
 :root[data-theme] .butler-island .butler-btn:disabled { opacity: .5 !important; cursor: default !important; }
 
-/* A duty: one line, one value on the right. */
+/* A duty: its title and one fact on the right; below, when the butler last recorded something and its one-line
+   conclusion. The group says the status. Nothing else until it is opened. */
 .butler-task { border-radius: var(--butler-radius); transition: background-color .16s; }
 .butler-task:hover { background: var(--chrome-hover); }
 .butler-task.is-open { background: color-mix(in srgb, var(--chrome-text) 3.5%, transparent); }
 .butler-task.is-needs_user { background: color-mix(in srgb, var(--chrome-accent) 7%, transparent); }
 :root[data-theme] .butler-island .butler-task-row {
-  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 0 12px !important;
-  border: 0 !important; border-radius: var(--butler-radius) !important; background: transparent !important; color: inherit !important; text-align: left;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: center; width: 100%; min-height: 38px; padding: 7px 12px !important;
+  border: 0 !important; border-radius: var(--butler-radius) !important; background: transparent !important; color: inherit !important; text-align: left; line-height: 1.5;
 }
-.butler-task-name { flex: 1; min-width: 0; overflow: hidden; font-size: var(--butler-text); color: var(--chrome-text); white-space: nowrap; text-overflow: ellipsis; }
+.butler-task-name { min-width: 0; overflow: hidden; font-size: var(--butler-text); color: var(--chrome-text); white-space: nowrap; text-overflow: ellipsis; }
 .butler-task:is(.is-paused, .is-done) .butler-task-name { color: var(--chrome-muted); }
-.butler-task-value { flex: 0 0 auto; font-size: var(--butler-small); color: var(--chrome-muted); font-variant-numeric: tabular-nums; }
-.butler-task.is-needs_user .butler-task-value { color: var(--chrome-accent); }
-/* Only a duty that needs the user speaks without being asked. */
-.butler-task-ask { margin-top: -4px; padding: 0 12px 10px; font-size: var(--butler-text); line-height: 1.6; color: var(--chrome-text); overflow-wrap: anywhere; }
-.butler-task-ask .butler-btn { margin-left: 8px; vertical-align: 1px; }
-.butler-task-ask > .butler-btn:only-child { margin-left: 0; }
+.butler-task.is-reminder .butler-task-name { font-size: var(--butler-small); color: var(--chrome-muted); }
+.butler-task-value { grid-column: 2; font-size: var(--butler-small); color: var(--chrome-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.butler-task-value.is-live { color: var(--chrome-accent); }
+.butler-task-value.is-warn { color: var(--chrome-danger); }
+.butler-task-value.is-faint { color: var(--chrome-faint); }
+.butler-task-sub { grid-column: 1 / 3; display: flex; gap: 10px; min-width: 0; margin-top: 1px; font-size: var(--butler-small); color: var(--chrome-muted); }
+.butler-task-sub time { flex: 0 0 auto; color: var(--chrome-faint); font-variant-numeric: tabular-nums; }
+.butler-task-sub span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.butler-task.is-open .butler-task-sub span { white-space: normal; overflow-wrap: anywhere; }
+/* Only a duty that needs the user speaks without being asked: one line and the reply button. */
+.butler-task-ask { display: flex; align-items: center; gap: 10px; margin-top: -4px; padding: 0 12px 9px; font-size: var(--butler-small); line-height: 1.5; color: var(--chrome-text); }
+.butler-task-ask > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.butler-task.is-open .butler-task-ask > span { white-space: normal; overflow-wrap: anywhere; }
+.butler-task-ask .butler-btn { margin-left: auto; }
 
 /* One click: the story of this duty, in place. */
 .butler-task-more { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .26s var(--butler-ease); }
 .butler-task.is-open .butler-task-more { grid-template-rows: 1fr; }
 .butler-task-more > div { min-height: 0; overflow: hidden; }
 .butler-task-detail { padding: 0 12px 10px; }
-.butler-detail-now { margin: 0; font-size: var(--butler-text); line-height: 1.6; color: var(--chrome-text); overflow-wrap: anywhere; }
-.butler-detail-meta { margin: 2px 0 0; font-size: var(--butler-small); color: var(--chrome-muted); }
-.butler-detail-history { margin: 8px 0 0; padding: 0; list-style: none; font-size: var(--butler-small); color: var(--chrome-muted); }
+.butler-detail-now { margin: 0 0 4px; font-size: var(--butler-small); line-height: 1.6; color: var(--chrome-text); white-space: pre-line; overflow-wrap: anywhere; }
+.butler-detail-meta { margin: 0; font-size: var(--butler-small); color: var(--chrome-muted); }
+.butler-detail-history { margin: 6px 0 0; padding: 0; list-style: none; font-size: var(--butler-small); color: var(--chrome-muted); }
 .butler-detail-history li { display: flex; gap: 10px; line-height: 22px; }
 .butler-detail-history time { flex: 0 0 72px; width: 72px; color: var(--chrome-faint); font-variant-numeric: tabular-nums; }
 .butler-detail-history span { min-width: 0; overflow-wrap: anywhere; }

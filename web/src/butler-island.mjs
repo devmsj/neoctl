@@ -30,23 +30,48 @@ const earliest = alarms => [...(Array.isArray(alarms) ? alarms : [])]
   .filter(alarm => Number.isFinite(timeOf(alarm?.dueAt)))
   .sort((a, b) => timeOf(a.dueAt) - timeOf(b.dueAt))[0] || null
 
+/** An interval as a person says it: 每 30 秒 / 每 5 分钟 / 每 2 小时. */
+const formatEvery = seconds => seconds < 60 ? `每 ${seconds} 秒` : seconds < 3600 ? `每 ${Math.round(seconds / 60)} 分钟` : `每 ${Math.round(seconds / 3600)} 小时`
+
+/** How a repeating alarm runs: its interval, window end and probe command, in one short line. */
+function scheduleText(alarm, now) {
+  if (!alarm || !Number.isFinite(alarm.every) || alarm.every <= 0) return ''
+  const until = alarm.until ? `至 ${formatWhen(alarm.until, now)}` : ''
+  const probe = alarm.probe?.cmd ? `探测 ${alarm.probe.cmd}` : ''
+  return [formatEvery(alarm.every), until, probe].filter(Boolean).join('，')
+}
+
+/** A result's first line is the conclusion for the list; the rest is detail. */
+function splitResult(text) {
+  const lines = String(text || '').split('\n').map(line => line.trim()).filter(Boolean)
+  return { conclusion: lines[0] || '', detail: lines.slice(1).join('\n') }
+}
+
 function dutyItem(duty, now) {
   const status = STATUSES.has(duty?.status) ? duty.status : 'active'
   const next = earliest(duty?.alarms)
   const result = duty?.result?.text ? duty.result : null
+  const { conclusion, detail } = splitResult(result?.text)
   // History starts with the current result; the detail shows it once, above the history.
   const history = (Array.isArray(duty?.history) ? duty.history : [])
     .filter(entry => entry?.text && !(result && entry.at === result.at && entry.text === result.text))
-    .slice(0, 2).map(entry => ({ when: formatWhen(entry.at, now), text: entry.text }))
-  const value = status === 'needs_user' ? '需要你' : status === 'paused' ? '已暂停'
-    : status === 'done' ? formatWhen(duty.updatedAt, now) : next ? formatWhen(next.dueAt, now) : '—'
-  // The value shows the next wake only for an active duty; the others say it in their detail.
-  const meta = [duty?.cadence?.trim(), next && status !== 'active' && status !== 'done' ? `下次唤醒 ${formatWhen(next.dueAt, now)}` : ''].filter(Boolean).join('，')
+    .map(entry => ({ when: formatWhen(entry.at, now), text: entry.text }))
+  const working = duty?.working === true, stale = !!duty?.stale, unscheduled = duty?.unscheduled === true
+  // Right side: what the runtime knows for sure. A time when there is one; otherwise the fact that stands in for it.
+  const value = stale ? '待更新' : working ? '进行中'
+    : status === 'done' ? formatWhen(duty.updatedAt, now)
+    : status === 'needs_user' ? formatWhen(result?.at || duty?.updatedAt, now)
+    : next ? formatWhen(next.dueAt, now) : status === 'active' && unscheduled ? '未安排' : ''
+  const valueTone = stale ? 'warn' : working ? 'live' : unscheduled && !next && status === 'active' ? 'faint' : ''
+  // Second line: when the butler last recorded something, and its one-line conclusion. A duty that needs the user
+  // puts that line in the ask block with the reply button instead; the rest of the result waits in the detail.
+  const sub = status !== 'needs_user' && result ? { when: formatWhen(result.at, now), text: conclusion } : null
+  const meta = [duty?.cadence?.trim(), scheduleText(next, now)].filter(Boolean)
   return {
-    key: `duty:${duty?.id}`, kind: 'duty', id: duty?.id, title: duty?.title || duty?.id || '', status, value,
+    key: `duty:${duty?.id}`, kind: 'duty', id: duty?.id, title: duty?.title || duty?.id || '', status, value, valueTone, working,
     nextAt: next ? timeOf(next.dueAt) : Infinity, endedAt: timeOf(duty?.updatedAt) || 0,
-    ask: status === 'needs_user' ? result?.text || '' : '',
-    result: status === 'needs_user' ? '' : result?.text || '',
+    ask: status === 'needs_user' ? conclusion : '',
+    sub, detail,
     meta, history, reply: true,
     requestLabel: status !== 'done' && duty?.id ? '停止托管' : '',
   }
@@ -56,8 +81,8 @@ function reminderItem(alarm, now) {
   const when = formatWhen(alarm?.dueAt, now)
   return {
     key: `alarm:${alarm?.wakeId}`, kind: 'reminder', id: alarm?.wakeId, title: alarm?.note?.trim() || '提醒', status: 'reminder',
-    value: alarm?.status === 'queued' ? '即将唤醒' : when, nextAt: timeOf(alarm?.dueAt), endedAt: 0,
-    ask: '', result: '', meta: `提醒，${when}`, history: [], reply: false,
+    value: alarm?.status === 'queued' ? '即将唤醒' : when, valueTone: '', working: false, nextAt: timeOf(alarm?.dueAt), endedAt: 0,
+    ask: '', sub: null, detail: '', meta: [`提醒 ${when}`, scheduleText(alarm, now)].filter(Boolean), history: [], reply: false,
     requestLabel: alarm?.wakeId ? '取消提醒' : '',
   }
 }
@@ -73,6 +98,7 @@ function attentionItem(entry, now, canResume) {
     const span = Number.isFinite(since) ? ` ${formatSpan(now - since)}` : ''
     return { kind: entry.kind, label: '唤醒连续出错', text: `唤醒连续出错${span}`, reason: entry.reason || '', action: 'configure', actionLabel: '打开模型设置' }
   }
+  if (entry?.kind === 'wake_budget') return { kind: entry.kind, label: '唤醒已达上限', text: '一小时内唤醒已达上限，提醒会在额度恢复后继续', action: null, actionLabel: '' }
   // Kinds added later (decisions waiting for the user) still show, with what the server said.
   return { kind: String(entry?.kind || 'attention'), label: '需要处理', text: entry?.reason || '需要处理', action: null, actionLabel: '' }
 }
@@ -107,6 +133,10 @@ export function butlerIslandModel(overview, { now = Date.now(), canResume = fals
     // The next wake of the session: any alarm still set (a finished duty's alarm also wakes the butler).
     const nextAt = Math.min(...duties.flatMap(item => Number.isFinite(item.nextAt) ? [item.nextAt] : []), ...reminders.map(item => item.nextAt).filter(Number.isFinite))
     parts = [{ text: open ? `${open} 项值守` : reminders.length ? `${reminders.length} 项提醒` : `已结束 ${done.length}` }]
+    const working = duties.filter(item => item.working && item.status !== 'done').length
+    const stale = duties.filter(item => item.valueTone === 'warn').length
+    if (working) parts.push({ text: `进行中 ${working}`, numeric: true })
+    if (stale) parts.push({ text: `待更新 ${stale}`, numeric: true })
     if (Number.isFinite(nextAt)) parts.push({ text: `下次 ${formatWhen(nextAt, now)}`, numeric: true })
   }
   return { visible, tone, summary: { parts, more }, attention, groups, done }

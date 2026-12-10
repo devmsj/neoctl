@@ -83,10 +83,11 @@ test('open sheet: groups in order needs you, on duty, paused, reminders; finishe
   assert.deepEqual(model.groups.map(group => group.map(item => item.id)), [['ask'], ['soon', 'later', 'none', 'odd'], ['pause'], ['r1', 'r2']])
   assert.deepEqual(model.done.map(item => item.id), ['done2', 'done1'])
   const [soon, later, none] = model.groups[1]
-  assert.equal(soon.value, '10:30'); assert.equal(later.value, '明天 09:00'); assert.equal(none.value, '—')
-  assert.equal(model.groups[0][0].value, '需要你')
-  assert.equal(model.groups[2][0].value, '已暂停')
-  assert.equal(model.groups[2][0].meta, '每天 04:00，下次唤醒 明天 04:00')
+  // The right side is a time whenever there is one; the group already says the status.
+  assert.equal(soon.value, '10:30'); assert.equal(later.value, '明天 09:00'); assert.equal(none.value, '')
+  assert.equal(model.groups[0][0].value, '09:00')
+  assert.equal(model.groups[2][0].value, '明天 04:00', 'a paused duty with an alarm still wakes then')
+  assert.deepEqual(model.groups[2][0].meta, ['每天 04:00'])
   assert.equal(model.done[0].value, '昨天 16:40'); assert.equal(model.done[1].value, '12-3 11:05')
   // Stopping refers to the duty, even without an alarm; it never directly cancels a wake.
   assert.equal(soon.requestLabel, '停止托管'); assert.equal(soon.id, 'soon')
@@ -98,18 +99,48 @@ test('open sheet: groups in order needs you, on duty, paused, reminders; finishe
   assert.equal(second.reply, false)
 })
 
-test('a duty that needs the user says its result; the detail shows the result once and two earlier entries', () => {
+test('a duty that needs the user says its result; the detail shows the result once and the earlier entries', () => {
   const current = { text: '证书已于 03:38 过期，续期需要你授权。', at: at(0, 3, 40) }
-  const history = [current, { text: '正常', at: at(0, 3, 30) }, { text: '正常', at: at(-1, 23, 50) }]
+  const history = [current, { text: '正常', at: at(0, 3, 30) }, { text: '正常', at: at(-1, 23, 50) }, { text: '正常', at: at(-2, 23, 50) }]
   const [ask] = butlerIslandModel({ duties: [duty('blog', 'needs_user', { result: current, history })] }, { now }).groups[0]
   assert.equal(ask.ask, current.text)
-  assert.equal(ask.result, '')
-  assert.deepEqual(ask.history, [{ when: '03:30', text: '正常' }, { when: '昨天 23:50', text: '正常' }])
+  assert.equal(ask.sub, null); assert.equal(ask.detail, '')
+  assert.equal(ask.value, '03:40')
+  assert.deepEqual(ask.history, [{ when: '03:30', text: '正常' }, { when: '昨天 23:50', text: '正常' }, { when: '12-4 23:50', text: '正常' }])
   const [active] = butlerIslandModel({ duties: [duty('blog', 'active', { result: current, history })] }, { now }).groups[0]
   assert.equal(active.ask, '')
-  assert.equal(active.result, current.text)
+  assert.deepEqual(active.sub, { when: '03:40', text: current.text })
   const [silent] = butlerIslandModel({ duties: [duty('new', 'needs_user')] }, { now }).groups[0]
-  assert.equal(silent.ask, '')
+  assert.equal(silent.ask, ''); assert.equal(silent.value, '09:00')
+})
+
+test('the first line of a result is the conclusion on the row; the rest waits in the detail', () => {
+  const result = { text: '全部通过，无需处理\n检查了 12 个依赖\n其中 2 个有次要版本更新', at: at(-1, 23, 50) }
+  const [item] = butlerIslandModel({ duties: [duty('deps', 'active', { result, alarms: [alarm('w', at(0, 10, 30))] })] }, { now }).groups[0]
+  assert.deepEqual(item.sub, { when: '昨天 23:50', text: '全部通过，无需处理' })
+  assert.equal(item.detail, '检查了 12 个依赖\n其中 2 个有次要版本更新')
+  assert.equal(item.value, '10:30')
+  const [plain] = butlerIslandModel({ duties: [duty('x', 'active', { result: { text: '  一行  ', at: at(0, 9) } })] }, { now }).groups[0]
+  assert.deepEqual(plain.sub, { when: '09:00', text: '一行' }); assert.equal(plain.detail, '')
+  const [none] = butlerIslandModel({ duties: [duty('y', 'active')] }, { now }).groups[0]
+  assert.equal(none.sub, null)
+  // A duty that needs the user asks with its first line only; the rest waits in the detail too.
+  const [ask] = butlerIslandModel({ duties: [duty('z', 'needs_user', { result: { text: '需要你授权续期\n费用约 ¥120/年', at: at(0, 9) } })] }, { now }).groups[0]
+  assert.equal(ask.ask, '需要你授权续期'); assert.equal(ask.detail, '费用约 ¥120/年'); assert.equal(ask.sub, null)
+})
+
+test('runtime facts take the right side: a worker on it, left unrecorded, nothing scheduled', () => {
+  const working = duty('a', 'active', { working: true, alarms: [alarm('w', at(0, 12))] })
+  const stale = duty('b', 'active', { stale: { since: at(0, 9), reason: 'x' }, working: true })
+  const unscheduled = duty('c', 'active', { cadence: '每天', unscheduled: true })
+  const model = butlerIslandModel({ duties: [working, stale, unscheduled, duty('d', 'done', { stale: { since: at(0, 9), reason: 'x' } })] }, { now })
+  const [a, b, c] = model.groups[0]
+  assert.equal(a.value, '进行中'); assert.equal(a.valueTone, 'live'); assert.equal(a.working, true)
+  assert.equal(b.value, '待更新'); assert.equal(b.valueTone, 'warn')
+  assert.equal(c.value, '未安排'); assert.equal(c.valueTone, 'faint')
+  assert.deepEqual(texts(model), ['3 项值守', '进行中 2', '待更新 2', '下次 12:00'])
+  // A paused duty with a worker still shows the worker; stale beats everything.
+  assert.equal(butlerIslandModel({ duties: [duty('p', 'paused', { working: true })] }, { now }).groups[0][0].value, '进行中')
 })
 
 test('times and spans read as a person says them', () => {
@@ -121,6 +152,20 @@ test('times and spans read as a person says them', () => {
   assert.equal(formatSpan(20_000), '不到 1 分钟')
   assert.equal(formatSpan(3 * 3_600_000 + 5), '3 小时')
   assert.equal(formatSpan(50 * 3_600_000), '2 天')
+})
+
+test('repeats and probes show as one short meta line; an exhausted wake budget is attention without an action', () => {
+  const probe = { ...alarm('w1', at(0, 10, 5), '盯构建'), every: 30, until: at(0, 11), probe: { cmd: 'git status --short', when: 'changed' } }
+  const model = butlerIslandModel({
+    duties: [duty('cert', 'active', { cadence: '每天', alarms: [{ ...alarm('w2', at(1, 9)), every: 86_400 }] })],
+    upcoming: [probe, alarm('w3', at(0, 12))],
+    attention: [{ kind: 'wake_budget', reason: '12 alarm wakes in the last hour; alarms wait until the hour passes.' }],
+  }, { now })
+  assert.deepEqual(model.groups[0][0].meta, ['每天', '每 24 小时'])
+  assert.deepEqual(model.groups[1][0].meta, ['提醒 10:05', '每 30 秒，至 11:00，探测 git status --short'])
+  assert.deepEqual(model.groups[1][1].meta, ['提醒 12:00'])
+  assert.equal(model.tone, 'warn')
+  assert.deepEqual(model.attention.map(item => [item.label, item.action]), [['唤醒已达上限', null]])
 })
 
 test('the main agent is called the butler only in a butler session', () => {

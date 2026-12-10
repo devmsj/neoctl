@@ -44,7 +44,7 @@ function duties() {
       duties: [
         { id: 'blog', title: '博客站可用性', cadence: '每 10 分钟', status: 'needs_user', updatedAt: blog.at, result: blog, history: [blog, result('正常', -30 * MINUTE)], alarms: [alarm('w-blog', 12 * MINUTE)] },
         { id: 'cert', title: '证书到期检查', cadence: '每天 09:00', status: 'active', updatedAt: cert.at, result: cert, history: [cert, result('3 个域名的证书都正常', -25 * 60 * MINUTE), result('证书正常', -49 * 60 * MINUTE)], alarms: [alarm('w-cert', 90 * MINUTE)] },
-        { id: 'feed', title: '框架反馈整理', cadence: '每天 09:30', status: 'active', updatedAt: iso(-2 * 60 * MINUTE), result: result('新增 4 条反馈，1 条重复已合并。', -2 * 60 * MINUTE), history: [], alarms: [alarm('w-feed', 150 * MINUTE)] },
+        { id: 'feed', title: '框架反馈整理', cadence: '每天 09:30', status: 'active', updatedAt: iso(-2 * 60 * MINUTE), result: result('新增 4 条反馈，1 条重复已合并。\n其中 2 条关于分屏布局。', -2 * 60 * MINUTE), history: [], alarms: [alarm('w-feed', 150 * MINUTE)], working: true },
         { id: 'nas', title: 'NAS 备份检查', cadence: '每天 04:00', status: 'paused', updatedAt: iso(-5 * 60 * MINUTE), result: result('按你的要求暂停到周一。', -5 * 60 * MINUTE), history: [], alarms: [] },
         { id: 'dns', title: '迁移 DNS 解析', cadence: '一次性', status: 'done', updatedAt: iso(-48 * 60 * MINUTE), result: result('已切到新服务商，旧记录已清理。', -48 * 60 * MINUTE), history: [], alarms: [] },
       ],
@@ -256,7 +256,10 @@ test('the current butler paints its first request on the running sync and reveal
   // The list endpoint only knows the untitled session. It cannot supply the request or title.
   const session = butlers[0]
   const row = page.locator('.butler-scroll .quick-session[aria-current="true"]')
-  await row.locator('[data-state="blank"]').waitFor({ state: 'attached' })
+  // Before any input, the row shows the session's time like any untitled row; never a blank.
+  const placeholder = row.locator('.quick-title[data-state="time"] > span')
+  await placeholder.waitFor({ state: 'attached' })
+  assert.match(await placeholder.innerText(), /\d{4}\/\d\d\/\d\d \d\d:\d\d/)
   sync('B1', { lines: [{ id: 1, kind: 'user', text: '每天检查证书有效期' }], busy: true, runningSessionIds: ['B1'] })
   const naming = row.locator('.quick-title[data-state="naming"] > span')
   await naming.waitFor()
@@ -297,8 +300,20 @@ test('the island: one line by priority, a sheet in place, action requests go to 
   assert.equal((await sheet.locator('.butler-done-toggle').innerText()).trim(), '展开已结束 1')
   assert.match(await sheet.locator('.butler-task.is-needs_user .butler-task-ask').innerText(), /证书已于 03:38 过期，续期需要你授权。\s*写回复/)
   assert.equal(await sheet.locator('.butler-task-ask').count(), 1, 'only the duty that needs you speaks')
-  const values = await sheet.locator('.butler-task-value').allInnerTexts()
-  assert.equal(values[0], '需要你'); assert.equal(values[3], '已暂停')
+  // The right side is a time or a runtime fact; the group says the status. A paused duty without an alarm has nothing to say there.
+  assert.match(await sheet.locator('.butler-task.is-needs_user .butler-task-value').innerText(), /^(昨天 )?\d\d:\d\d$/)
+  assert.equal(await sheet.locator('.butler-task.is-paused .butler-task-value').count(), 0)
+  const feed = sheet.locator('.butler-task[data-key="duty:feed"]')
+  assert.equal(await feed.locator('.butler-task-value').innerText(), '进行中')
+  assert.equal(await feed.evaluate(el => el.classList.contains('is-working')), true)
+  // The second line: when the butler last recorded something and its first line; the rest waits in the detail.
+  assert.match(await feed.locator('.butler-task-sub').innerText(), /^(昨天 )?\d\d:\d\d\s+新增 4 条反馈，1 条重复已合并。$/)
+  assert.equal(await sheet.locator('.butler-task.is-needs_user .butler-task-sub').count(), 0, 'the ask block already says it')
+  assert.equal(await sheet.locator('.butler-task.is-reminder .butler-task-sub').count(), 0)
+  assert.equal(await sheet.locator('.butler-task-dot').count(), 0, 'no status marks: the group says the status')
+  assert.ok(!(await sheet.innerText()).includes('·'))
+  // The sheet scrolls without showing a bar of its own.
+  assert.equal(await sheet.evaluate(el => getComputedStyle(el).scrollbarWidth), 'none')
   // The theme switch is a click elsewhere, which closes the sheet: open it again for each picture.
   const reopen = async () => {
     if (await pill(page).getAttribute('aria-expanded') !== 'true') await pill(page).click()
@@ -307,12 +322,20 @@ test('the island: one line by priority, a sheet in place, action requests go to 
   if (shots) await themes(page, 'island-expanded', async path => { await reopen(); await page.screenshot({ path }) })
   await reopen()
 
-  // In place: the result, the cadence, two earlier entries and the actions.
+  // In place: the cadence, the earlier entries and the actions; the conclusion already stands on the row.
   const cert = sheet.locator('.butler-task[data-key="duty:cert"]')
+  assert.match(await cert.locator('.butler-task-sub').innerText(), /3 个域名的证书都还有 30 天以上。$/)
   await cert.locator('.butler-task-row').click()
   await until(async () => (await cert.locator('.butler-task-more').evaluate(el => el.getBoundingClientRect().height)) > 40, 'detail opens')
-  assert.match(await cert.locator('.butler-task-detail').innerText(), /3 个域名的证书都还有 30 天以上。[\s\S]*每天 09:00[\s\S]*3 个域名的证书都正常[\s\S]*证书正常/)
+  const certDetail = await cert.locator('.butler-task-detail').innerText()
+  assert.match(certDetail, /每天 09:00[\s\S]*3 个域名的证书都正常[\s\S]*证书正常/)
+  assert.ok(!certDetail.includes('30 天以上'), 'a single-line result is not repeated in the detail')
   assert.equal(await cert.locator('.butler-detail-history li').count(), 2)
+  // A multi-line result keeps its remaining lines for the detail.
+  await feed.locator('.butler-task-row').click()
+  await until(async () => (await feed.locator('.butler-task-more').evaluate(el => el.getBoundingClientRect().height)) > 20, 'feed detail opens')
+  assert.match(await feed.locator('.butler-detail-now').innerText(), /^其中 2 条关于分屏布局。$/)
+  await cert.locator('.butler-task-row').click()
   const draft = '不要发送的草稿', composer = page.locator('.composer textarea').first()
   await composer.fill(draft); await reopen()
   const before = await cert.locator('.butler-task-value').innerText()

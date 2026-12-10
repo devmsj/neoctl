@@ -8,6 +8,7 @@ import ChromeIcon from './components/ChromeIcon.vue'
 import AgentTreeIcon from './components/AgentTreeIcon.vue'
 import { SESSION_HOST, createSessionHost } from './session-host.mjs'
 import { sessionTitleOf } from './session-title.mjs'
+import { formatSessionTime } from './app-actions.mjs'
 import { flagColor, flagName } from './session-flags.mjs'
 import {
   PRIMARY_KEY, closePanel, createLayout, dropAction, focusPanel, insertPanel, isSplit, movePanel, openBeside,
@@ -101,7 +102,9 @@ function panelLabel(panel) {
   const request = view?.firstUserText || ''
   if (request) return { state: 'naming', text: request }
   const draft = String(view?.draftText || '').trim()
-  return draft ? { state: 'draft', text: draft } : { state: 'blank', text: '' }
+  if (draft) return { state: 'draft', text: draft }
+  const session = view?.state.session
+  return { state: 'time', text: formatSessionTime(session?.createdAt || session?.updatedAt || Date.now()) }
 }
 const panelFlag = panel => panel.sessionId ? props.flags[panel.sessionId] || null : null
 

@@ -61,6 +61,43 @@ test("immutable mode replaces only global sections; leased and preview registrie
   assert.ok(!resolveAgentTools(butlerTools(tools), BUTLER_EXECUTOR).get("wake_me"));
 });
 
+test("a wake about a duty that ends unrecorded gets one runtime reminder turn; still unrecorded, the duty shows as stale", async t => {
+  const root = await mkdtemp(join(tmpdir(), "butler-duty-check-"));
+  const tools = catalog(), requests: ModelRequest[] = [];
+  let recordOnReminder = false;
+  const engine = new QueryEngine({ model: "test", tools, acquireTurnResources: () => ({ tools, release() {} }), modelGateway: { async *stream(request) {
+    requests.push(request);
+    const text = request.messages.slice(-3).flatMap(m => m.blocks.map(b => b.type === "text" ? b.text : "")).join("\n");
+    if (recordOnReminder && text.includes("<system-notice>")) yield { type: "tool_use", toolUse: { id: `set${requests.length}`, name: "duty_set", input: { id: "deps", result: "全部通过", description: "记录结果" } } };
+    else yield { type: "assistant_message", message: { ...createTextMessage("assistant", "Looks fine."), blocks: [{ type: "text", text: "Looks fine.", displayChannel: "visible" }] } };
+    yield { type: "response_completed" };
+  } }, session: { rootDir: root, sessionId: "s", mode: "butler" } });
+  const scheduler = wakeHost(sessionRoots(root).butler).scheduler;
+  t.after(async () => { scheduler.dispose(); await rm(sessionRoots(root).butler, { force: true, recursive: true }); await rm(root, { force: true, recursive: true }); });
+  await engine.initialize();
+  const sessionDir = engine.snapshot().session!.sessionDir;
+  const { DutyStore } = await import("../../src/agents/duty-store.js");
+  new DutyStore(sessionDir).set({ id: "deps", title: "依赖巡检", status: "active" });
+  const duties = () => scheduler.overview("s", new DutyStore(sessionDir).list()).duties;
+  // Wake about "deps"; the model only talks. Reminder once, a second request carries it, then the duty is stale.
+  for await (const _ of engine.systemWake({ source: "alarm", agenda: "Scheduled check.", duties: ["deps"] })) { /* drain */ }
+  assert.equal(requests.length, 2);
+  const reminder = requests[1]!.messages.slice(-3).flatMap(m => m.blocks.map(b => b.type === "text" ? b.text : "")).join("\n");
+  assert.match(reminder, /<system-notice>[\s\S]*- deps: its alarm woke you[\s\S]*duty_set/);
+  assert.doesNotMatch(requests[0]!.messages.map(m => JSON.stringify(m.blocks)).join(), /system-notice/);
+  assert.match(duties()[0]!.stale!.reason, /without recording/);
+  assert.ok(engine.getHistoryMessages().some(m => m.metadata?.agentMessageKind === "duty_update_required"), "the notice is part of the session history");
+  // Next wake: the reminder works, the record clears the stale mark, no third request.
+  recordOnReminder = true; requests.length = 0;
+  for await (const _ of engine.systemWake({ source: "alarm", agenda: "Scheduled check.", duties: ["deps"] })) { /* drain */ }
+  assert.equal(requests.length, 3, "wake, reminder turn with duty_set, final turn");
+  assert.equal(duties()[0]!.stale, undefined); assert.equal(duties()[0]!.result?.text, "全部通过");
+  // A wake about nothing in particular never reminds.
+  requests.length = 0;
+  for await (const _ of engine.systemWake({ source: "alarm", agenda: "Just a note." })) { /* drain */ }
+  assert.equal(requests.length, 1);
+});
+
 test("a butler's first user request schedules a title, notifies the open view and persists it in the butler list", async t => {
   const parent = await mkdtemp(join(tmpdir(), "butler-title-")), root = join(parent, "sessions");
   t.after(async () => { wakeHost(sessionRoots(root).butler).scheduler.dispose(); await rm(parent, { recursive: true, force: true, maxRetries: 5 }); });

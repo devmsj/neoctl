@@ -84,15 +84,18 @@ export interface TaskNotificationPayload {
   /** Provenance of content (display authorization) and the task description; metadata only, not model text. */
   displaySource?: string;
   description?: string;
+  /** Butler sessions: the duty this worker belongs to (a validated duty ID). */
+  duty?: string;
 }
 
 export function createTaskNotificationMessage(payload: TaskNotificationPayload): Message {
   const typeAttribute = payload.type ? ` type="${payload.type}"` : "";
   const reportAttribute = payload.reportStatus ? ` report_status="${payload.reportStatus}"` : "";
+  const dutyAttribute = payload.duty && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(payload.duty) ? ` duty="${payload.duty}"` : "";
   return {
     ...createTextMessage(
       "user",
-      `<task-notification task_id="${payload.taskId}" agent_id="${payload.agentId}" status="${payload.status}"${typeAttribute}${reportAttribute}>\n${payload.content}\n</task-notification>`,
+      `<task-notification task_id="${payload.taskId}" agent_id="${payload.agentId}" status="${payload.status}"${typeAttribute}${reportAttribute}${dutyAttribute}>\n${payload.content}\n</task-notification>`,
     ),
     isMeta: true,
     metadata: {
@@ -105,6 +108,7 @@ export function createTaskNotificationMessage(payload: TaskNotificationPayload):
         ...(payload.reportStatus ? { reportStatus: payload.reportStatus } : {}),
         ...(payload.displaySource ? { displaySource: payload.displaySource } : {}),
         ...(payload.description ? { description: payload.description } : {}),
+        ...(dutyAttribute ? { duty: payload.duty } : {}),
       },
     },
   };

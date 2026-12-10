@@ -49,6 +49,7 @@ test("worker and alarm turns remain eligible indefinitely without user input", a
     f.store.observeWorkers("s", false, new Map([["worker:" + i, "Review failed worker."]]));
     await f.tick();
     f.store.schedule("s", f.time + 1, "Review status."); f.advance(2); await f.tick();
+    f.advance(6 * 60_000); // Stay under the hourly alarm cap, which is tested separately.
   }
   assert.equal(f.agendas.length, 70);
 });

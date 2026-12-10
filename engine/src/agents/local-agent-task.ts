@@ -95,6 +95,8 @@ export interface LocalAgentTask {
   ownerSessionDir?: string;
   /** Session-scoped aliases, persisted with the task. */
   names?: string[];
+  /** Butler sessions: the duty this work belongs to (an existing duty ID at launch). */
+  duty?: string;
   messageReceipts?: AgentMessageReceipt[];
   runHistory?: AgentRunArchive[];
   createdAt: string;

@@ -122,10 +122,11 @@ function request(item) {
       <template v-for="section in sections" :key="section.key">
         <div v-if="section.gap" class="butler-gap" aria-hidden="true"></div>
         <button v-if="section.toggle" type="button" class="butler-done-toggle" :aria-expanded="doneOpen" @click="doneOpen = !doneOpen">{{ doneOpen ? '收起已结束' : `展开已结束 ${model.done.length}` }}</button>
-        <div v-for="item in section.items" :key="item.key" class="butler-task" :class="[`is-${item.status}`, { 'is-open': openKey === item.key }]" :data-key="item.key">
+        <div v-for="item in section.items" :key="item.key" class="butler-task" :class="[`is-${item.status}`, { 'is-open': openKey === item.key, 'is-working': item.working }]" :data-key="item.key">
           <button type="button" class="butler-task-row" :aria-expanded="openKey === item.key" @click="toggleItem(item)">
             <span class="butler-task-name">{{ item.title }}</span>
-            <span class="butler-task-value">{{ item.value }}</span>
+            <span v-if="item.value" class="butler-task-value" :class="item.valueTone && `is-${item.valueTone}`">{{ item.value }}</span>
+            <span v-if="item.sub" class="butler-task-sub"><time>{{ item.sub.when }}</time><span>{{ item.sub.text }}</span></span>
           </button>
           <div v-if="item.status === 'needs_user'" class="butler-task-ask">
             <span v-if="item.ask">{{ item.ask }}</span>
@@ -134,8 +135,8 @@ function request(item) {
           <div class="butler-task-more" :inert="openKey !== item.key">
             <div>
               <div class="butler-task-detail">
-                <p v-if="item.result" class="butler-detail-now">{{ item.result }}</p>
-                <p v-if="item.meta" class="butler-detail-meta">{{ item.meta }}</p>
+                <p v-if="item.detail" class="butler-detail-now">{{ item.detail }}</p>
+                <p v-for="(line, position) in item.meta" :key="position" class="butler-detail-meta">{{ line }}</p>
                 <ul v-if="item.history.length" class="butler-detail-history">
                   <li v-for="(entry, position) in item.history" :key="position"><time>{{ entry.when }}</time><span>{{ entry.text }}</span></li>
                 </ul>

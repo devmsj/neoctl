@@ -96,15 +96,15 @@ function group(item) {
 
 /**
  * A session without a title is shown by stage, never as a placeholder name:
- * blank (a caret waiting for input) -> draft (the unsent text) -> naming (the first request while the
- * title is generated) -> titled. Other untitled rows show when they were last active.
+ * its time (a new session waiting for input, like any other untitled row) -> draft (the unsent text) ->
+ * naming (the first request while the title is generated) -> titled.
  */
 function titleState(item) {
   const current = key(item) === currentKey.value ? props.current : null
   if (item.title || current?.title) return { kind: 'title', text: current?.title || item.title }
-  if (current?.blank) return current.draft ? { kind: 'draft', text: current.draft } : { kind: 'blank', text: '' }
+  if (current?.blank && current.draft) return { kind: 'draft', text: current.draft }
   if (current?.firstRequest) return { kind: 'naming', text: current.firstRequest }
-  return { kind: 'time', text: formatSessionTime(item.updatedAt || item.createdAt) }
+  return { kind: 'time', text: formatSessionTime(current?.createdAt || current?.updatedAt || item.updatedAt || item.createdAt || Date.now()) }
 }
 // The current session's title arriving is the one moment worth a small reveal.
 const revealKey = ref('')

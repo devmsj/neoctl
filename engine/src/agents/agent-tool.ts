@@ -14,6 +14,7 @@ import { describeWakeConditions, globalTaskStore, type TaskStore } from "../task
 import { globalAgentActivityStore, type AgentActivityStore } from "./agent-activity.js";
 import path from "node:path";
 import { AGENT_REPORT_TOOL_NAME } from "./agent-report-tool.js";
+import { DutyStore, DUTY_ID_PATTERN } from "./duty-store.js";
 import { isUserInterjectAbort } from "../core/abort-reason.js";
 import { resolveDelegationMode } from "./delegation-mode.js";
 
@@ -42,6 +43,8 @@ export interface AgentToolInput {
   mode?: "sync" | "background";
   /** Working directory for this subagent's tools (resolved against parent cwd when relative). */
   cwd?: string;
+  /** Butler sessions: the existing duty this work belongs to. */
+  duty?: string;
 }
 
 export interface AgentToolRuntime {
@@ -80,6 +83,7 @@ export function createAgentTool(runtime?: AgentToolRuntime): Tool<AgentToolInput
         mode: { type: "string", enum: ["sync", "background"], description: "sync (wait for the report) or background (return a task_id at once; end your turn and act on the notification). Omitted: background in a butler session, sync in a normal session. If both fields are supplied and disagree, background wins." },
         cwd: { type: "string", description: "Working directory for child tools (list/read/exec); resolved against parent cwd if relative." },
         parallel: { type: "boolean", description: "Set true when launching multiple independent SYNC agents in the same turn so they run concurrently. It does not make a call background: you still wait for every result." },
+        duty: { type: "string", pattern: DUTY_ID_PATTERN, description: "Butler sessions only: ID of the existing duty this work belongs to. The duty list shows the worker as in progress and its notifications name the duty." },
       },
       required: ["prompt"],
       additionalProperties: false,
@@ -99,6 +103,7 @@ export function createAgentTool(runtime?: AgentToolRuntime): Tool<AgentToolInput
       const blocked = value.disallowed_tools;
       if (blocked !== undefined && (!Array.isArray(blocked) || blocked.some((name) => typeof name !== "string"))) throw new Error("disallowed_tools must be an array of tool names");
       if (value.mode !== undefined && !["sync", "background"].includes(value.mode)) throw new Error("mode must be sync or background");
+      if (value.duty !== undefined && (typeof value.duty !== "string" || !new RegExp(DUTY_ID_PATTERN).test(value.duty))) throw new Error("duty must be a duty ID");
       return value;
     },
     // The same resolver as the execution branch in call(): a background call never blocks the batch; `parallel` only overlaps sync calls.
@@ -119,6 +124,13 @@ export function createAgentTool(runtime?: AgentToolRuntime): Tool<AgentToolInput
       if (context.abortSignal?.aborted) return { ok: false, output: { error: "Delegation aborted before launch" } };
       const toolError = checkToolNames(input, context, runtime);
       if (toolError) return { ok: false, output: { error: toolError } };
+      if (input.duty !== undefined) {
+        // Session identity comes from the context; the duty must exist now, like wake_me's duty.
+        if (context.session?.mode !== "butler" || !context.session.sessionDir) return { ok: false, output: { error: "duty is only available in a butler session." } };
+        let known = false;
+        try { known = new DutyStore(context.session.sessionDir).list().some((duty) => duty.id === input.duty); } catch { known = false; }
+        if (!known) return { ok: false, output: { error: "No duty with that ID in this session." } };
+      }
 
       const agent = selectDelegationAgent(context, runtime);
       const description = input.description ?? input.prompt.slice(0, 80);
@@ -228,6 +240,7 @@ async function runSyncAgent(input: {
   task.notified = true;
   task.awaitingSyncDelivery = input.context.trackTaskDelivery === true;
   task.names = input.input.name ? [input.input.name] : [];
+  if (input.input.duty) task.duty = input.input.duty;
   taskStore.attachTask(task, input.context.session?.sessionDir);
   const runGeneration = task.runGeneration;
   const ownsRun = () => {
@@ -470,6 +483,7 @@ function launchAsyncAgent(input: {
   });
   task.executionOptions = effectiveExecutionOptions(input.input, input.agent, input.context);
   task.names = input.input.name ? [input.input.name] : [];
+  if (input.input.duty) task.duty = input.input.duty;
   taskStore.attachTask(task, input.context.session?.sessionDir);
 
   const runGeneration = task.runGeneration;

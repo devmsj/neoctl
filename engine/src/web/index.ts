@@ -967,6 +967,7 @@ export function createTaskNotificationSource(taskStore: TaskStore): TaskNotifica
         reportStatus: task.result?.status,
         displaySource: task.result?.content ? task.result.displaySource : undefined,
         description: task.description,
+        ...(task.duty ? { duty: task.duty } : {}),
       }));
     },
     markNotified(taskId: string, runGeneration?: number) {
@@ -2266,10 +2267,12 @@ export class WebRepl {
       const candidates = new Map<string, string>();
       for (const t of tasks) {
         const prefix = t.taskId + ':' + t.runGeneration + ':';
-        for (const key of keys.filter(k => k.startsWith(prefix))) candidates.set(key, 'Review subagent ' + t.agentId + ' (task ' + t.taskId + ', status: ' + t.status + ').');
-        if (interrupted.includes(t)) candidates.set(prefix + 'interrupted', 'Review recoverable interrupted subagent ' + t.agentId + ' (task ' + t.taskId + ', status: killed).');
+        const duty = t.duty ? ' Duty: ' + t.duty + '.' : '';
+        for (const key of keys.filter(k => k.startsWith(prefix))) candidates.set(key, 'Review subagent ' + t.agentId + ' (task ' + t.taskId + ', status: ' + t.status + ').' + duty);
+        if (interrupted.includes(t)) candidates.set(prefix + 'interrupted', 'Review recoverable interrupted subagent ' + t.agentId + ' (task ' + t.taskId + ', status: killed).' + duty);
       }
-      wakeHost(path.dirname(dir)).scheduler.observeWorkers(path.basename(dir), tasks.some(t => !store.isTerminal(t)), candidates);
+      wakeHost(path.dirname(dir)).scheduler.observeWorkers(path.basename(dir), tasks.some(t => !store.isTerminal(t)), candidates,
+        tasks.flatMap(t => t.duty && !store.isTerminal(t) ? [t.duty] : []));
       if (dir !== this.runtime.engine.snapshot().session?.sessionDir && !tasks.some(t => !store.isTerminal(t))) this.butlerDirs.delete(dir);
     }
   }

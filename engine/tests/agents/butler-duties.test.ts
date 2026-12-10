@@ -68,12 +68,18 @@ test("linked alarms survive worker updates, completion, removal and restart; att
   const linked = (await f.call("wake_me", { ...alarm, duty: id })).output as { wakeId: string; taskKey: string };
   const other = (await f.call("wake_me", alarm)).output as { wakeId: string };
   assert.equal(linked.taskKey, id); f.scheduler.observeWorkers("a", false, new Map());
-  assert.match(alarmAgenda(f.scheduler.list("a").filter(r => r.id === linked.wakeId), Date.now()).agenda, /Duty: restore\. Scheduled for/);
+  // The agenda carries the duty as last recorded (title, status, first line of the latest result) and names it for the turn-end check.
+  const wake = alarmAgenda(f.scheduler.list("a").filter(r => r.id === linked.wakeId), Date.now(), false, f.duties().list());
+  assert.match(wake.agenda, /Duty restore \("Restore check", status active; last result at [^:]+:\d\d:\d\d[^:]*: "Outcome 4"\)\. Scheduled for/);
+  assert.deepEqual(wake.duties, [id]);
+  assert.match(alarmAgenda(f.scheduler.list("a").filter(r => r.id === linked.wakeId), Date.now()).agenda, /Duty restore \(no longer exists\)\. Scheduled for/);
+  assert.equal(alarmAgenda(f.scheduler.list("a").filter(r => r.id === other.wakeId), Date.now()).duties, undefined);
   closeWakeHost(f.root); const restored = f.scheduler; const stored = f.duties().list();
   const overview = restored.overview("a", stored);
   assert.deepEqual(overview.duties[0]!.alarms.map(a => a.wakeId), [linked.wakeId]);
   assert.deepEqual(overview.upcoming.map(a => a.wakeId), [other.wakeId]);
-  assert.deepEqual(overview.duties[0]!.history.map(r => r.text), ["Outcome 4", "Outcome 3", "Outcome 2"]);
+  assert.deepEqual(overview.duties[0]!.history.map(r => r.text), ["Outcome 4", "Outcome 3", "Outcome 2", "Outcome 1"]);
+  assert.equal(overview.duties[0]!.working, false); assert.equal(overview.duties[0]!.stale, undefined); assert.equal(overview.duties[0]!.unscheduled, undefined);
   restored.suppress("a"); restored.result("a", true); assert.deepEqual(f.duties().list(), stored);
   for (const [name, args] of [["duty_set", { id, status: "done" }], ["duty_remove", { id }]] as const) {
     const result = await f.call(name, args); assert.ok(result.ok);
@@ -83,4 +89,35 @@ test("linked alarms survive worker updates, completion, removal and restart; att
   assert.deepEqual(f.duties().list(), []); assert.equal(restored.overview("a", []).upcoming.length, 2);
   assert.ok((await f.call("cancel_wake", { wakeId: linked.wakeId })).ok);
   assert.equal((await f.call("wake_me", { ...alarm, duty: id })).ok, false);
+});
+
+test("the overview states runtime facts per duty (worker on it, left unrecorded, nothing scheduled) without touching the record", async t => {
+  const f = fixture(t);
+  assert.ok((await f.call("duty_set", { id: "deps", title: "依赖巡检", cadence: "每天 08:00", status: "active" })).ok);
+  assert.ok((await f.call("duty_set", { id: "once", title: "一次性迁移", status: "active" })).ok);
+  const stored = () => f.duties().list();
+  // Active with a cadence but nothing to come back to it: unscheduled. No cadence: nothing to say.
+  let view = f.scheduler.overview("a", stored());
+  assert.equal(view.duties[0]!.unscheduled, true); assert.equal(view.duties[1]!.unscheduled, undefined);
+  // A worker on the duty: working, and no longer "unscheduled" (someone is on it).
+  f.scheduler.observeWorkers("a", true, new Map(), ["deps"]);
+  view = f.scheduler.overview("a", stored());
+  assert.equal(view.duties[0]!.working, true); assert.equal(view.duties[0]!.unscheduled, undefined); assert.equal(view.duties[1]!.working, false);
+  // Workers gone: back to plain facts. A linked alarm also clears "unscheduled".
+  f.scheduler.observeWorkers("a", false, new Map(), []);
+  assert.equal(f.scheduler.overview("a", stored()).duties[0]!.working, false);
+  await f.call("wake_me", { after: 60, note: "巡检", duty: "deps" });
+  assert.equal(f.scheduler.overview("a", stored()).duties[0]!.unscheduled, undefined);
+  // A turn about the duty ended without a record: stale until the butler writes to it. Unknown IDs are ignored.
+  const before = JSON.stringify(stored());
+  f.scheduler.markStaleDuties("a", ["deps", "ghost"], "The butler ended a turn about this duty without recording an outcome.");
+  view = f.scheduler.overview("a", stored());
+  assert.match(view.duties[0]!.stale!.reason, /without recording/); assert.ok(Number.isFinite(Date.parse(view.duties[0]!.stale!.since)));
+  assert.equal(view.duties[1]!.stale, undefined); assert.equal(JSON.stringify(stored()), before);
+  assert.ok((await f.call("duty_set", { id: "deps", result: "全部通过\n细节略" })).ok);
+  assert.equal(f.scheduler.overview("a", stored()).duties[0]!.stale, undefined);
+  // Restart: no worker survives, so no duty is "working" until the task store reports again.
+  f.scheduler.observeWorkers("a", true, new Map(), ["deps"]);
+  closeWakeHost(f.root);
+  assert.equal(f.scheduler.overview("a", stored()).duties[0]!.working, false);
 });
