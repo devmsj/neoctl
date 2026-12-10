@@ -78,7 +78,7 @@ onBeforeUnmount(() => { generation++; controller?.abort() })
         <p>{{ item.body }}</p>
       </article>
     </div>
-    <nav class="feedback-pagination" aria-label="建议分页">
+    <nav v-if="totalPages > 1" class="feedback-pagination" aria-label="建议分页">
       <button type="button" class="mini-button page-icon-button" data-tooltip="上一页" aria-label="上一页" :disabled="loading || !!deleting || page <= 1" @click="load(page - 1)"><ChromeIcon name="back" /></button>
       <span>{{ page }} / {{ totalPages }}</span>
       <button type="button" class="mini-button page-icon-button" data-tooltip="下一页" aria-label="下一页" :disabled="loading || !!deleting || page >= totalPages" @click="load(page + 1)"><ChromeIcon name="apply" /></button>

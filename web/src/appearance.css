@@ -152,8 +152,9 @@
 :root[data-theme] .appearance-editor .appearance-background-picker { border: 1px dashed var(--chrome-line) !important; }
 :root[data-theme] .appearance-editor .appearance-apply { background: var(--chrome-accent-soft) !important; border: 1px solid var(--chrome-accent) !important; color: var(--appearance-accent-onSoft, var(--chrome-accent)) !important; }
 :root[data-theme] .appearance-editor .appearance-preview-input button { background: var(--appearance-accent-soft, var(--chrome-accent-soft)) !important; color: var(--appearance-accent-onSoft, var(--chrome-accent)) !important; }
-:root[data-theme] .appearance-mode button[aria-pressed='true'] { border: 1px solid var(--chrome-accent) !important; }
-:root[data-theme] .appearance-editor .appearance-tabs button[aria-current='page'] { border: 1px solid var(--chrome-accent) !important; }
+/* Chosen segment: a soft fill, like the sidebar tabs, not an outline. */
+:root[data-theme] .appearance-mode button[aria-pressed='true'],
+:root[data-theme] .appearance-editor .appearance-tabs button[aria-current='page'] { border-color: transparent !important; background: var(--chrome-accent-soft) !important; color: var(--chrome-strong) !important; }
 .appearance-file { display: none; }
 @media(max-width:1100px) { .appearance-body { grid-template-columns: minmax(0, 1fr); } .appearance-preview { position: relative; top: 0; max-width: 560px; } }
 @media(max-width:520px) { .appearance-presets details { margin-left: 0; } .appearance-preset-save { left: 0; right: auto; } .appearance-slider { grid-template-columns: 72px minmax(40px,1fr) 32px 28px; gap: 4px; } }

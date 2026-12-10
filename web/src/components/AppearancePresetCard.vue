@@ -35,7 +35,7 @@ const style = computed(() => {
   overflow:hidden; background:transparent !important; transform:none !important; transition:border-color .16s;
 }
 :root[data-theme] .appearance-editor .appearance-preset-card:hover:not(:disabled) { border-color:var(--chrome-accent) !important; background:transparent !important; }
-:root[data-theme] .appearance-editor .appearance-preset-card[data-selected='true'] { border-color:var(--chrome-accent) !important; outline:1px solid var(--chrome-accent); outline-offset:2px; }
+:root[data-theme] .appearance-editor .appearance-preset-card[data-selected='true'] { border-color:var(--chrome-accent) !important; box-shadow:0 0 0 1px var(--chrome-accent) !important; }
 .appearance-preset-card:focus-visible { outline:2px solid var(--chrome-accent) !important; outline-offset:3px; }
 .preset-scene { display:block; position:relative; width:100%; aspect-ratio:1.65; overflow:hidden; isolation:isolate; background:var(--sample-bg); }
 .preset-orbit { position:absolute; width:75%; aspect-ratio:1; border-radius:50%; right:-8%; top:-22%; background:radial-gradient(ellipse,color-mix(in srgb,var(--sample-accent) 20%,transparent),transparent 70%); }

@@ -22,11 +22,15 @@ test('appearance uses workspace surfaces, editable unified font dropdowns and di
     await editor.locator('.appearance-tabs').getByRole('button',{name,exact:true}).click()
     await p.waitForTimeout(200)
     const borders = await editor.locator('.appearance-tabs button').evaluateAll(buttons => buttons.map(el => {
-     const s=getComputedStyle(el), probe=document.createElement('span');probe.style.color='var(--chrome-accent)';el.append(probe);const accent=getComputedStyle(probe).color;probe.remove()
-     return {selected:el.getAttribute('aria-current')==='page',accent,edges:['Top','Right','Bottom','Left'].map(side=>({color:s['border'+side+'Color'],width:s['border'+side+'Width'],style:s['border'+side+'Style']}))}
+     const s=getComputedStyle(el), probe=document.createElement('span');probe.style.backgroundColor='var(--chrome-accent-soft)';el.append(probe);const soft=getComputedStyle(probe).backgroundColor;probe.remove()
+     return {selected:el.getAttribute('aria-current')==='page',soft,background:s.backgroundColor,edges:['Top','Right','Bottom','Left'].map(side=>({color:s['border'+side+'Color'],width:s['border'+side+'Width'],style:s['border'+side+'Style']}))}
     }))
     assert.equal(borders.filter(x=>x.selected).length,1)
-    for (const item of borders) for (const edge of item.edges) {assert.equal(edge.width,'1px');assert.equal(edge.style,'solid');assert.equal(edge.color,item.selected?item.accent:'rgba(0, 0, 0, 0)')}
+    // The chosen tab is a soft fill (like the sidebar tabs); every tab keeps a transparent 1px edge so nothing shifts.
+    for (const item of borders) {
+      for (const edge of item.edges) {assert.equal(edge.width,'1px');assert.equal(edge.style,'solid');assert.equal(edge.color,'rgba(0, 0, 0, 0)')}
+      if (item.selected) assert.equal(item.background,item.soft)
+    }
    }
   }
   await p.evaluate(()=>document.documentElement.dataset.theme='light')

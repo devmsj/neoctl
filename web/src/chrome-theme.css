@@ -280,10 +280,12 @@
 :root[data-theme] .panel-page .settings-prompt-entry { min-height: 46px; padding: 10px 16px; }
 :root[data-theme] .panel-page .settings-prompt-entry > span { color: var(--chrome-faint); }
 :root[data-theme] .panel-page :is(.plugin-settings-row, .plugin-settings-row:hover) { background: transparent !important; border-color: var(--chrome-line-soft) !important; }
-:root[data-theme] .panel-page .plugin-toggle > span { border: 1px solid var(--chrome-line) !important; background: var(--chrome-hover) !important; border-radius: 12px !important; }
-:root[data-theme] .panel-page .plugin-toggle > span::after { border-radius: 50% !important; background: var(--chrome-muted) !important; box-shadow: none; }
-:root[data-theme] .panel-page .plugin-toggle input:checked + span { border-color: var(--chrome-accent) !important; background: var(--chrome-accent-soft) !important; }
-:root[data-theme] .panel-page .plugin-toggle input:checked + span::after { background: var(--chrome-accent) !important; }
+/* Switch: off is a quiet neutral track, on is the accent; the knob is always the page colour, so "on" reads heavier. */
+:root[data-theme] .panel-page .plugin-toggle > span { border: 1px solid transparent !important; background: color-mix(in srgb, var(--chrome-faint) 30%, transparent) !important; border-radius: 12px !important; }
+:root[data-theme] .panel-page .plugin-toggle > span::after { border-radius: 50% !important; background: var(--chrome-bg) !important; box-shadow: 0 1px 2px rgb(0 0 0 / 18%); }
+:root[data-theme] .panel-page .plugin-toggle input:checked + span { border-color: var(--chrome-accent) !important; background: var(--chrome-accent) !important; }
+:root[data-theme] .panel-page .plugin-toggle input:checked + span::after { background: var(--chrome-bg) !important; }
+:root[data-theme] .panel-page .plugin-toggle input:not(:disabled):hover + span { border-color: color-mix(in srgb, var(--chrome-accent) 45%, transparent) !important; }
 :root[data-theme] .panel-page .session-toolbar { padding: 0; border: 0; background: transparent; box-shadow: none; }
 :root[data-theme] .panel-page .session-count { color: var(--chrome-muted); font-family: var(--appearance-ui-font, var(--chrome-sans)); font-weight: 400; }
 :root[data-theme] .panel-page .session-card::after { display: none; }

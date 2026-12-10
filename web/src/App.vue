@@ -1494,7 +1494,7 @@ provide(SESSION_HOST, createSessionHost({
         </template>
 
         <template v-else-if="state.activePanel === 'settings'">
-          <div class="panel-page settings-page">
+          <div class="panel-page settings-page" :class="{ 'is-fill': state.settingsPage === 'prompt' }">
             <AppearanceSettings v-if="state.settingsPage === 'appearance'" ref="appearanceEditor" :controller="appearance" :confirm="requestConfirmation" @back="state.settingsPage = ''" />
             <template v-else-if="canConfigureModel && state.settingsPage === 'prompt'">
               <div class="page-head settings-page-head">
@@ -1520,13 +1520,18 @@ provide(SESSION_HOST, createSessionHost({
                   <button type="button" class="settings-icon-button" data-tooltip="返回全局配置" aria-label="返回全局配置" @click="navigateSettings('')"><ChromeIcon name="back" /></button>
                   <h2 tabindex="-1">{{ settingsTitles[state.settingsPage] }}</h2>
                 </div>
+                <!-- Page-level actions live on the title row; the model page teleports its own here. -->
+                <div id="settings-head-actions" class="settings-head-actions">
+                  <SettingsSaveButton v-if="state.settingsPage === 'cpa'" form="settings-cpa-form" label="保存 CPA 配置" :busy="state.cpaSaving" :disabled="!state.cpaConfig.loaded" />
+                  <SettingsSaveButton v-if="state.settingsPage === 'tools'" form="settings-tools-form" label="保存全局工具" :busy="state.globalTools.loading" :disabled="sessionState.busy" />
+                  <SettingsSaveButton v-if="state.settingsPage === 'plugins'" form="settings-plugins-form" label="保存全局插件" :busy="state.globalPlugins.loading" :disabled="state.globalPlugins.locked" />
+                </div>
               </div>
 
               <div class="settings-form">
-              <ModelSettings v-if="state.settingsPage === 'model'" :endpoint="runtimeUrl('/api/model-settings')" @applied="fetchState()" @metadata-saved="fetchState()" />
+              <ModelSettings v-if="state.settingsPage === 'model'" head-actions :endpoint="runtimeUrl('/api/model-settings')" @applied="fetchState()" @metadata-saved="fetchState()" />
 
-              <form v-if="state.settingsPage === 'cpa'" class="settings-card settings-cpa-card" aria-label="CPA 配置" @submit.prevent="saveCpaConfig">
-                <header class="settings-card-head"><strong>CPA</strong><SettingsSaveButton label="保存 CPA 配置" :busy="state.cpaSaving" :disabled="!state.cpaConfig.loaded" /></header>
+              <form v-if="state.settingsPage === 'cpa'" id="settings-cpa-form" class="settings-card settings-cpa-card" aria-label="CPA 配置" @submit.prevent="saveCpaConfig">
                 <div class="settings-field-grid">
                   <label class="settings-field">
                     <span>URL</span>
@@ -1539,14 +1544,11 @@ provide(SESSION_HOST, createSessionHost({
                 </div>
               </form>
 
-              <form v-if="state.settingsPage === 'tools'" class="settings-card settings-tools-card" aria-label="全局工具" @submit.prevent="saveGlobalTools">
-                <header class="settings-card-head">
-                  <strong>工具</strong>
-                  <SettingsSaveButton label="保存全局工具" :busy="state.globalTools.loading" :disabled="sessionState.busy" />
-                </header>
+              <form v-if="state.settingsPage === 'tools'" id="settings-tools-form" class="settings-card settings-tools-card" aria-label="全局工具" @submit.prevent="saveGlobalTools">
                 <div class="plugin-settings-list">
                   <label v-for="tool in state.globalTools.items" :key="tool.name" class="plugin-settings-row">
-                    <span><strong><code>{{ tool.name }}</code></strong><small>{{ tool.source === 'plugin' ? `${tool.pluginName || tool.pluginId}` : tool.source === 'external' ? '外部工具' : '内置工具' }}</small></span>
+                    <!-- Built-in is the default; only a plugin or external source is worth saying. -->
+                    <span><strong><code>{{ tool.name }}</code></strong><small v-if="tool.source === 'plugin' || tool.source === 'external'">{{ tool.source === 'plugin' ? `${tool.pluginName || tool.pluginId}` : '外部工具' }}</small></span>
                     <span class="plugin-toggle">
                       <input v-model="tool.configuredEnabled" :disabled="sessionState.busy || state.globalTools.loading" type="checkbox" :aria-label="tool.name" />
                       <span aria-hidden="true"></span>
@@ -1555,14 +1557,9 @@ provide(SESSION_HOST, createSessionHost({
                 </div>
               </form>
 
-              <form v-if="state.settingsPage === 'plugins'" class="settings-card settings-plugins-card" aria-label="全局插件" @submit.prevent="saveGlobalPlugins">
-                <header class="settings-card-head">
-                  <strong>插件</strong>
-                  <!-- <button v-if="state.globalPlugins.installationSupported" type="button" class="mini-button" :disabled="state.globalPlugins.locked || state.globalPlugins.loading" @click="installPlugin">安装可信插件</button> -->
-                  <SettingsSaveButton label="保存全局插件" :busy="state.globalPlugins.loading" :disabled="state.globalPlugins.locked" />
-                </header>
+              <form v-if="state.settingsPage === 'plugins'" id="settings-plugins-form" class="settings-card settings-plugins-card" aria-label="全局插件" @submit.prevent="saveGlobalPlugins">
                 <div class="plugin-settings-list">
-                  <div v-for="plugin in state.globalPlugins.items" :key="plugin.id" class="plugin-settings-row">
+                  <div v-for="plugin in state.globalPlugins.items" :key="plugin.id" class="plugin-settings-row" :class="{ 'has-action': state.globalPlugins.installationSupported }">
                     <span><strong>{{ plugin.name }}</strong><small>{{ plugin.tools.length }} 个工具</small></span>
                     <span class="plugin-toggle">
                       <input v-model="plugin.configuredEnabled" type="checkbox" :disabled="state.globalPlugins.locked || state.globalPlugins.loading" :aria-label="plugin.name" />
@@ -1576,7 +1573,7 @@ provide(SESSION_HOST, createSessionHost({
             </template>
             <template v-else>
               <div class="page-head settings-page-head"><h2 tabindex="-1">全局配置</h2></div>
-              <nav class="settings-form" aria-label="配置分类">
+              <nav class="settings-form settings-index" aria-label="配置分类">
                 <button v-for="(title, page) in settingsTitles" :key="page" type="button" class="settings-prompt-entry" :data-settings-page="page" @click="navigateSettings(page)">
                   <strong>{{ title }}</strong><span aria-hidden="true">›</span>
                 </button>

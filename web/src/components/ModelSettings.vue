@@ -7,7 +7,8 @@ import TaskStatusIcon from './TaskStatusIcon.vue'
 import ToolObservation from './ToolObservation.vue'
 import { runIndependentModelTests } from '../model-tests.mjs'
 import { useToolObservation } from '../use-tool-observation.mjs'
-const props=defineProps({endpoint:{type:String,required:true}})
+// headActions: render the page toolbar into the settings title row instead of above the content.
+const props=defineProps({endpoint:{type:String,required:true},headActions:Boolean})
 const emit=defineEmits(['applied','metadata-saved'])
 const copy=x=>JSON.parse(JSON.stringify(x))
 const connections=ref([])
@@ -144,7 +145,8 @@ const dialogTitle=computed(()=>({api:apiContext.value.id?'编辑 API':'添加 AP
 <div v-if="loading" role="status" class="load-state">正在加载配置…</div>
 <div v-else-if="loadError" role="alert" class="load-state">{{loadError}} <button class="ghost" @click="load">重试</button></div>
 <template v-else>
-<div class="model-toolbar"><span class="spacer"/><button class="ghost" @click="query='';open('catalog')"><ChromeIcon name="library"/>模型库</button><button class="settings-icon-button" data-tooltip="重新加载配置" aria-label="重新加载配置" @click="load"><ChromeIcon name="refresh"/></button></div>
+<!-- Page actions sit on the settings title row (App.vue #settings-head-actions); inline when used elsewhere. -->
+<Teleport defer to="#settings-head-actions" :disabled="!headActions"><div class="model-toolbar"><button class="ghost" @click="query='';open('catalog')"><ChromeIcon name="library"/>模型库</button><button class="settings-icon-button" data-tooltip="重新加载配置" aria-label="重新加载配置" @click="load"><ChromeIcon name="refresh"/></button></div></Teleport>
     <div class="settings-form composition-panel">
       <section class="settings-card api-card" aria-label="API 配置">
         <header class="settings-card-head"><ChromeIcon name="plugins"/><strong>API</strong><span class="strategy" tabindex="0" data-tooltip="每项能力使用最靠上、提供所选模型的已启用 API；请求失败不自动切换">顶部优先</span><span class="spacer"/><button class="settings-icon-button" aria-label="添加 API" data-tooltip="添加 API" @click="openApi(null)"><ChromeIcon name="plus"/></button></header>
