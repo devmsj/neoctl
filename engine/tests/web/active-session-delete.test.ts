@@ -14,7 +14,7 @@ async function fixture(t: any) {
   contextManager:{async build(){return {systemPrompt:'test',promptSections:[],userContext:{currentDate:'2026-10-28'},systemContext:{cwd:root,platform:process.platform}}}},
   compactor:{async compact(messages){return {messages:[...messages],changed:false}}},cwd:root,session:{rootDir:root,resume:false}});
  await engine.initialize();const old=engine.snapshot().session!;
- const runtime={engine,initialMetrics:{},usage:{reset(){}},taskStore:{subscribe(){},list:()=>[],bindSession(){}},execProcessManager:{subscribe(){},subscribeOutput(){},list:()=>[]}} as unknown as WebRuntime;
+ const runtime={engine,initialMetrics:{},usage:{reset(){}},taskStore:{subscribe(){},list:()=>[],listInSession:()=>[],bindSession(){}},execProcessManager:{subscribe(){},subscribeOutput(){},list:()=>[]}} as unknown as WebRuntime;
  const repl=new WebRepl(runtime);const internals=repl as any;
  internals.publishRuntimeContext=()=>{};internals.broadcastSync=()=>{};
  const events:string[]=[];internals.subscribers.add({});internals.send=(_subscriber:any,event:string)=>events.push(event);
@@ -44,6 +44,19 @@ test('running session is protected and deletion failure restores the original ru
  const fork=f.engine.forkForSession.bind(f.engine);f.engine.forkForSession=(id,resume)=>{const next=fork(id,resume);next.deleteSession=async()=>{throw Error('permission denied')};return next};
  const result=await f.router.deleteSession({sessionId:f.old.sessionId},f.old.sessionId);
  assert.equal(result.ok,false);assert.equal(f.runtime.engine,f.engine);assert.ok(await stat(f.old.sessionDir));assert.equal(await f.router.get({sessionId:f.old.sessionId}),f.repl);
+});
+
+test('a confirmed stop-and-delete ends background terminals and the run first; without stop they still protect the session',async t=>{
+ const f=await fixture(t);const killed:string[]=[];let running=true;
+ const terminal={session_id:'t1',status:'running',backgrounded:true,command:'npm run dev',started_at:Date.now(),output_ref:{availability:'live',streams:{}}};
+ f.runtime.execProcessManager.list=((owner?:string)=>owner===f.old.sessionId&&running?[terminal]:[]) as any;
+ (f.runtime.execProcessManager as any).interact=async(id:string,interaction:any)=>{assert.equal(interaction.ownerId,f.old.sessionId);assert.equal(interaction.signal,'kill');killed.push(id);running=false;return {status:'exited'}};
+ f.internals.busy=true;
+ const blocked=await f.router.deleteSession({sessionId:f.old.sessionId},f.old.sessionId);
+ assert.equal(blocked.ok,false);assert.deepEqual(killed,[]);assert.ok(await stat(f.old.sessionDir));
+ const result=await f.router.deleteSession({sessionId:f.old.sessionId},f.old.sessionId,{stop:true});
+ assert.equal(result.ok,true);if(!result.ok)return;
+ assert.deepEqual(killed,['t1']);assert.equal(f.internals.busy,false);assert.ok(result.replacementSessionId);await assert.rejects(stat(f.old.sessionDir));
 });
 
 test('duplicate delete and submit are blocked until release settles',async t=>{

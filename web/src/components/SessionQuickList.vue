@@ -332,7 +332,7 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
 @container quick-list (max-width:210px){
   .quick-head{padding-right:0;gap:2px}
   .quick-sessions .quick-action{width:22px}
-  :root[data-theme] .quick-sessions .quick-tabs .quick-tab{padding:0 1px!important;gap:1px}
+  :root[data-theme] .quick-sessions .quick-tabs .quick-tab{padding:0 6px!important;gap:2px;letter-spacing:0}
   .quick-tab .quick-running{flex-basis:9px;width:9px}
 }
 .quick-tab:focus-visible{outline:1px solid var(--chrome-accent);outline-offset:1px}

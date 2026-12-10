@@ -329,6 +329,25 @@
 :root[data-theme] .topbar { background: var(--chrome-panel) !important; border-bottom: var(--appearance-border-width, 1px) solid var(--chrome-line) !important; }
 :root[data-theme] .toast { background: var(--chrome-raised) !important; color: var(--chrome-text); border: var(--appearance-border-width, 1px) solid var(--chrome-line); border-radius: var(--appearance-radius, 5px) !important; box-shadow: none !important; }
 :root[data-theme] .core-version { color: var(--chrome-faint); font-family: var(--appearance-ui-font, var(--chrome-sans)); font-size: calc(11px * var(--appearance-ui-scale, 1)); font-weight: 400; transform: none; }
+/* The neo-brutalist layer still loads for layout, but its look is retired on the whole page, not only inside the
+   chrome containers above. Buttons in the transcript, popups and other surfaces otherwise still showed it on
+   focus, hover and press: hard offset shadows, pressed-button jumps, heavy dark focus rings, 2px borders, bold type. */
+:root, :root[data-theme='dark'] {
+  --soft-shadow: none; --soft-shadow-small: none; --soft-shadow-large: none; --focus-shadow: none;
+  --sans: var(--appearance-ui-font, var(--chrome-sans));
+}
+:root[data-theme] :is(button, summary, [role='button']):is(:hover, :active) { transform: none !important; }
+:root[data-theme] :is(button, a, summary, [role='button'], [tabindex]):where(:not(.session-menu-item):not([role='menuitem']):not([role='option']):not(.neo-select-trigger)):focus-visible {
+  outline: 2px solid var(--chrome-accent) !important; outline-offset: 2px; box-shadow: none !important;
+}
+:root[data-theme] :is(input, textarea, select):focus { box-shadow: none !important; }
+:root[data-theme] :is(.ghost, .primary, .mini-button, .compact-button, .link-button, .image-download, .image2-detail-button, .runtime-context-bar button, .compaction-context-actions button, .queued button, .chips button) {
+  border-width: var(--appearance-border-width, 1px) !important; border-color: var(--chrome-line) !important; box-shadow: none !important; font-weight: 500 !important;
+}
+:root[data-theme] :is(.ghost, .primary, .mini-button, .compact-button, .link-button, .image-download, .image2-detail-button, .runtime-context-bar button, .compaction-context-actions button, .queued button, .chips button):hover:not(:disabled) {
+  background: var(--chrome-hover) !important;
+}
+:root[data-theme] .primary:not(.stop) { background: var(--chrome-accent-soft) !important; border-color: color-mix(in srgb, var(--chrome-accent) 35%, var(--chrome-line)) !important; color: var(--chrome-strong) !important; }
 @media (max-width: 820px) {
   :root[data-theme] .composer { padding: 12px; }
   :root[data-theme] .right-panel.mobile-card-open { background: var(--chrome-panel); }

@@ -1140,7 +1140,8 @@ export class WebRuntimeRouter {
   }
 
   /** `keepOpen` (batch deletion): a session someone is viewing is refused instead of being replaced. */
-  async deleteSession(scope: WebRuntimeScope, sessionId: string, options: { keepOpen?: boolean } = {}): Promise<WebActionResult<{ replacementSessionId?: string }>> {
+  /** `stop`: the user confirmed; end the session's run, subagents, background terminals and wakes first. */
+  async deleteSession(scope: WebRuntimeScope, sessionId: string, options: { keepOpen?: boolean; stop?: boolean } = {}): Promise<WebActionResult<{ replacementSessionId?: string }>> {
     if (!sessionId) return actionFailure("INVALID_REQUEST", "sessionId is required");
     if (this.deletingSessions.has(sessionId)) return actionFailure("SESSION_DELETING", "会话正在删除");
     if (this.deletedSessions.has(sessionId)) return actionFailure("SESSION_NOT_FOUND", "会话已删除");
@@ -1148,9 +1149,12 @@ export class WebRuntimeRouter {
     this.deletingSessions.add(sessionId);
     try {
       const entries = await Promise.all([...this.repls.entries()].map(async ([key, promise]) => ({ key, promise, repl: await promise.catch(() => undefined) })));
+      if (options.stop) for (const repl of new Set(entries.flatMap(entry => entry.repl ? [entry.repl] : []))) {
+        if (repl.currentSessionId() === sessionId || repl.runningSessionIds().includes(sessionId)) await repl.stopSessionWork(sessionId);
+      }
       const owners = [...new Set(entries.filter(entry => entry.repl?.currentSessionId() === sessionId).map(entry => entry.repl!))];
       // Shared hubs should have one owner. Never orphan a legacy second writer.
-      if (owners.some(owner => owner.backgroundTaskCount || owner.hasPendingWake?.())) return actionFailure("SESSION_RUNNING", "Session has active background work.");
+      if (owners.some(owner => owner.backgroundTaskCount || owner.hasPendingWake?.())) return actionFailure("SESSION_RUNNING", "会话还有后台工作（子代理或后台终端）未结束");
       if (owners.length > 1) return actionFailure("SESSION_IN_USE", "会话被多个运行实例占用，请先关闭其它窗口");
       if (options.keepOpen && owners.some(owner => owner.hasViewers())) return actionFailure("SESSION_OPEN", "会话正在打开");
       // A cold current-session request must restore its owner without passing the deletion gate.
@@ -1168,6 +1172,8 @@ export class WebRuntimeRouter {
       if (entries.some(entry => entry.repl?.runningSessionIds().includes(sessionId))) return actionFailure("SESSION_RUNNING", "运行中的会话不可删除");
       const result = await repl.deleteSession(sessionId);
       if (!result.ok) return result;
+      // A deleted butler must never be woken again.
+      if (this.wakeRoot) wakeHost(this.wakeRoot).scheduler.forgetSession(sessionId);
       this.deletedSessions.add(sessionId); this.owners.delete(sessionId);
       this.bootstrapKeys.delete(sessionId); this.wakeCheckpoints.delete(sessionId);
       for (const [key, id] of this.bindings) if (id === sessionId) {
@@ -2924,6 +2930,26 @@ export class WebRepl {
 
   stopAll() { return this.interruptRun(true); }
 
+  /**
+   * Ends everything a session still runs here so it can be deleted: pending wakes, its subagents, background
+   * terminals it owns, a run continuing in the background after a switch, and its foreground turn. Best effort: a
+   * process that ignores kill still blocks the deletion gate, with the gate's error.
+   */
+  async stopSessionWork(sessionId: string): Promise<void> {
+    const active = this.currentSessionId() === sessionId;
+    const background = this.backgroundSessionRuns.get(sessionId);
+    const engine = active ? this.runtime.engine : background?.engine;
+    const sessionDir = engine?.snapshot().session?.sessionDir;
+    if (active) this.suppressWakes();
+    const store = this.runtime.taskStore;
+    if (sessionDir) for (const task of store.listInSession(sessionDir)) if (task.type === "agent" && !store.isTerminal(task)) store.kill(task.taskId, "Stopped before deleting the session");
+    const manager = this.runtime.execProcessManager;
+    await Promise.all(manager.list(sessionId).filter(terminal => terminal.status === "running")
+      .map(terminal => manager.interact(terminal.session_id, { ownerId: sessionId, signal: "kill", yieldTimeMs: 3000 }).catch(() => undefined)));
+    if (background) { background.abortController.abort("Session deleted"); await background.promise.catch(() => undefined); }
+    if (active) await this.stopForegroundRun("Session deleted", { discardExecution: true });
+  }
+
   private async interruptRun(stopAgents: boolean) {
     const sessionDir = this.runtime.engine.snapshot().session?.sessionDir;
     if (this.immediateSend) await this.immediateSend;
@@ -4127,8 +4153,8 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     if (req.method === "GET" && url.pathname === "/api/sessions/running") return sendJson(res, { runningSessionIds: await router.runningSessionIds(), liveSessionIds: router.liveSessionIds() });
     const scope = webRuntimeScopeFromUrl(url);
     if (req.method === "POST" && url.pathname === "/api/sessions/delete") {
-      const body = await readJsonBody<{ sessionId?: string }>(req);
-      return sendJson(res, await router.deleteSession(scope, String(body.sessionId ?? "")));
+      const body = await readJsonBody<{ sessionId?: string; stop?: boolean }>(req);
+      return sendJson(res, await router.deleteSession(scope, String(body.sessionId ?? ""), { stop: body.stop === true }));
     }
     if (req.method === "POST" && url.pathname === "/api/sessions/delete-batch") {
       const body = await readJsonBody<WebSessionBatchDeleteRequest>(req);

@@ -3,13 +3,13 @@ import { openSessionManager } from './session-manager-entry.mjs'
 import assert from 'node:assert/strict'
 import { createObservabilityBrowser, observabilitySnapshot } from './observability-browser-fixture.mjs'
 
-test('session context menu confirms deletion without navigation and allows current and protects running sessions', async () => {
+test('session context menu confirms deletion without navigation; a running session is stopped and deleted after confirmation', async () => {
   let items=[{sessionId:'obs-session',title:'Current'},{sessionId:'running',title:'Running'},{sessionId:'delete-me',title:'Delete me'},{sessionId:'keep',title:'Keep'}]
   const deleted=[]
   const f=await createObservabilityBrowser(observabilitySnapshot({runningSessionIds:['running']}),async route=>{
     const url=new URL(route.request().url())
     if(url.pathname==='/api/sessions'){await route.fulfill({json:{sessions:items,total:items.length,page:1,totalPages:1,runningSessionIds:['running']}});return true}
-    if(url.pathname==='/api/sessions/delete'){const id=route.request().postDataJSON().sessionId;deleted.push(id);items=items.filter(i=>i.sessionId!==id);await route.fulfill({json:{ok:true}});return true}
+    if(url.pathname==='/api/sessions/delete'){const body=route.request().postDataJSON();assert.equal(body.stop,true,'the confirmed delete asks the server to stop the session first');deleted.push(body.sessionId);items=items.filter(i=>i.sessionId!==body.sessionId);await route.fulfill({json:{ok:true}});return true}
     return false
   },{viewport:{width:1180,height:760}})
   try{
@@ -23,16 +23,20 @@ test('session context menu confirms deletion without navigation and allows curre
     await menu.waitFor();assert.equal(await remove.getAttribute('aria-disabled'),'false')
     await p.keyboard.press('Escape');await menu.waitFor({state:'detached'})
     await p.locator('.quick-session').filter({hasText:'Running'}).click({button:'right'})
-    assert.equal(await remove.getAttribute('aria-disabled'),'true')
-    await p.mouse.click(700,100);await menu.waitFor({state:'detached'})
+    assert.equal(await remove.getAttribute('aria-disabled'),'false')
+    await remove.click();const runningDialog=p.getByRole('alertdialog');await runningDialog.waitFor()
+    assert.match(await runningDialog.textContent(),/会先停止它正在运行的工作/)
+    await runningDialog.getByRole('button',{name:'停止并删除',exact:true}).click()
+    await p.waitForFunction(()=>document.querySelectorAll('.quick-session').length===3)
+    assert.deepEqual(deleted,['running'])
     await p.locator('.quick-session').filter({hasText:'Delete me'}).click({button:'right'})
     assert.equal(await remove.getAttribute('aria-disabled'),'false')
     await remove.click();const dialog=p.getByRole('alertdialog');await dialog.waitFor()
-    await dialog.getByRole('button',{name:'取消',exact:true}).click();assert.deepEqual(deleted,[])
+    await dialog.getByRole('button',{name:'取消',exact:true}).click();assert.deepEqual(deleted,['running'])
     await p.locator('.quick-session').filter({hasText:'Delete me'}).focus();await p.keyboard.press('Shift+F10')
     await menu.waitFor();await remove.click();await dialog.getByRole('button',{name:'确认删除',exact:true}).click()
-    await p.waitForFunction(()=>document.querySelectorAll('.quick-session').length===3)
-    assert.deepEqual(deleted,['delete-me']);assert.equal(await p.locator('.sessions-page').count(),0)
+    await p.waitForFunction(()=>document.querySelectorAll('.quick-session').length===2)
+    assert.deepEqual(deleted,['running','delete-me']);assert.equal(await p.locator('.sessions-page').count(),0)
     await openSessionManager(p)
     await p.locator('.session-card-title').last().waitFor()
     await p.locator('.session-card-title').last().dispatchEvent('contextmenu',{clientX:1178,clientY:758,bubbles:true,cancelable:true})

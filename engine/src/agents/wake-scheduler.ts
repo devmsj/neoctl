@@ -299,6 +299,15 @@ export class WakeScheduler {
     this.commit(sessionId, t => this.finish(t, t.records.find(r => r.id === wakeId)!, "cancelled", iso(this.now())));
     this.poke(); return { wakeId, dueAt: match.dueAt };
   }
+  /** The session was deleted: nothing of it may wake again, and its counters are gone. */
+  forgetSession(id: string) {
+    if (!this.table.records.some(r => r.sessionId === id && live(r)) && !this.table.counters['session:' + id]) return;
+    this.commit(id, t => {
+      for (const r of t.records) if (r.sessionId === id && live(r)) this.finish(t, r, "cancelled", iso(this.now()), "Session was deleted.");
+      delete t.counters['session:' + id];
+    });
+    this.inflight.delete(id); this.poke();
+  }
   private counter(t: Table, id: string): Counter { return t.counters['session:' + id] ??= {}; }
   suppress(id: string) { this.commit(id, t => { this.counter(t, id).suppressed = true; }); this.poke(); }
   userInput(id: string) {

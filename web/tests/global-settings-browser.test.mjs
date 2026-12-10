@@ -126,11 +126,15 @@ test('global settings: scoped saves, draft preservation, aligned icon controls, 
       await plugin.scrollIntoViewIfNeeded()
       await page.screenshot({ path: join(tmpdir(), `neo-global-settings-${theme}-${width}.png`) })
     }
-    page.once('dialog', dialog => dialog.dismiss())
+    // Uninstall asks in the app's own dialog, never a native browser one.
+    let nativeDialogs = 0; page.on('dialog', dialog => { nativeDialogs++; void dialog.dismiss() })
+    const confirm = page.getByRole('alertdialog')
     await plugin.getByRole('button', { name: '卸载 下载', exact: true }).click()
+    await confirm.getByRole('button', { name: '取消', exact: true }).click()
     assert.equal(writes.filter(w => w.path === '/api/plugins/uninstall').length, 0)
-    page.once('dialog', dialog => dialog.accept())
     await plugin.getByRole('button', { name: '卸载 下载', exact: true }).click()
+    await confirm.getByRole('button', { name: '卸载', exact: true }).click()
+    assert.equal(nativeDialogs, 0)
     await page.waitForFunction(() => document.querySelectorAll('.settings-plugins-card .plugin-settings-row').length === 3)
     assert.equal(writes.at(-1).path, '/api/plugins/uninstall')
     assert.deepEqual(writes.at(-1).data, { id: 'p0' })

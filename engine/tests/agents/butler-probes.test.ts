@@ -104,6 +104,18 @@ test("a stopped session runs no probes; they resume on the next slot after user 
   f.advance(MIN); await f.tick(); assert.equal(f.runs.length, 1);
 });
 
+test("a deleted session is forgotten: its alarms are cancelled and nothing of it wakes again", async t => {
+  const f = fixture(t), start = f.time + MIN;
+  f.store.schedule("s", start, "Daily.", undefined, { every: 900 });
+  f.store.schedule("s", start, "Watch.", undefined, { every: 60, until: start + 10 * MIN, probe: { cmd: "x", when: "changed" } });
+  f.store.schedule("other", start, "Keep.");
+  f.store.forgetSession("s");
+  assert.deepEqual(live(f.store), []); assert.deepEqual(f.store.overview("s").attention, []);
+  f.advance(2 * MIN); await f.tick();
+  assert.equal(f.runs.length, 0); assert.equal(f.agendas.length, 1); assert.match(f.agendas[0]!.agenda, /Keep\./);
+  assert.ok(f.store.events("s").every(e => e.status === "cancelled"));
+});
+
 test("the hourly budget holds alarms but not worker results, and shows in attention", async t => {
   const f = fixture(t);
   for (let i = 0; i < 12; i++) { f.store.schedule("s", f.time + 1, `Alarm ${i}.`); f.advance(1); await f.tick(); }

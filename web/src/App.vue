@@ -119,6 +119,8 @@ const state = reactive({
     confirmLabel: '确认',
     cancelLabel: '取消',
     tone: 'warning',
+    input: null,
+    value: '',
   },
   toast: '',
 })
@@ -656,8 +658,13 @@ async function saveGlobalPlugins() {
 }
 
 async function installPlugin() {
-  const directory = window.prompt('仅安装可信插件：插件以本机权限运行。输入服务器上的插件目录绝对路径（需含 neo-plugin.json）')
-  if (!directory?.trim()) return
+  const directory = await requestText({
+    title: '安装插件',
+    message: '仅安装可信插件：插件以本机权限运行。输入服务器上的插件目录绝对路径（需含 neo-plugin.json）。',
+    confirmLabel: '安装',
+    input: { label: '插件目录', placeholder: 'C:\\plugins\\my-plugin' },
+  })
+  if (!directory) return
   state.globalPlugins.loading = true
   try {
     await postJson('/api/plugins/install', { directory: directory.trim() })
@@ -669,7 +676,7 @@ async function installPlugin() {
 
 async function uninstallPlugin(plugin) {
   if (!canConfigureModel.value || state.globalPlugins.locked || state.globalPlugins.loading) return
-  if (!window.confirm(`卸载“${plugin.name}”？历史资源将不可访问，用户数据保留。`)) return
+  if (!await requestConfirmation({ title: `卸载“${plugin.name}”？`, message: '历史资源将不可访问，用户数据保留。', confirmLabel: '卸载', tone: 'danger' })) return
   state.globalPlugins.loading = true
   try {
     await postJson('/api/plugins/uninstall', { id: plugin.id })
@@ -745,17 +752,27 @@ function requestConfirmation(options) {
     confirmLabel: String(options?.confirmLabel || '确认'),
     cancelLabel: String(options?.cancelLabel || '取消'),
     tone: options?.tone === 'danger' ? 'danger' : 'warning',
+    // `input: { label, placeholder }` asks for one line of text; the promise then resolves to it (or null).
+    input: options?.input ? { label: String(options.input.label || ''), placeholder: String(options.input.placeholder || '') } : null,
+    value: '',
   })
   return new Promise((resolve) => {
     confirmDialogResolver = resolve
   })
 }
 
+/** The in-app replacement for window.prompt: resolves to the trimmed text, or null when cancelled or empty. */
+async function requestText(options) {
+  const value = await requestConfirmation({ ...options, input: options?.input || {} })
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
 function resolveConfirmation(confirmed) {
   const resolve = confirmDialogResolver
+  const input = state.confirmDialog.input
   confirmDialogResolver = undefined
   state.confirmDialog.open = false
-  resolve?.(confirmed === true)
+  resolve?.(input ? (confirmed === true ? state.confirmDialog.value : null) : confirmed === true)
 }
 
 const managerMode = ref('normal')
@@ -843,7 +860,7 @@ async function createManagedUser() {
 }
 
 async function deleteManagedUser(user) {
-  if (!window.confirm(`删除账号 ${user.username}？历史会话将保留。`)) return
+  if (!await requestConfirmation({ title: `删除账号 ${user.username}？`, message: '历史会话将保留。', confirmLabel: '删除', tone: 'danger' })) return
   state.adminUserBusy = true
   state.adminUserError = ''
   try {
@@ -911,7 +928,6 @@ function sessionDeleteReason(session) {
   if (adminViewing.value) return '管理员查看模式不可删除会话'
   if (sessionState.sessionResumeLoading || quickPendingKey.value) return '请等待会话切换完成'
   if (sessionDeleting.value) return '正在删除会话'
-  if (isRunningSession(session.sessionId)) return '运行中的会话不可删除'
   return ''
 }
 const sessionContextReason = computed(() => sessionDeleteReason(sessionContextTarget.value?.session))
@@ -935,8 +951,8 @@ async function deleteSession(sessionOrId) {
   if (reason) { notify(reason); return }
   const confirmed = await requestConfirmation({
     title: '删除会话？',
-    message: `“${sessionTitleOf(titleSync.apply(session)) || sessionId || '这个会话'}”删除后无法恢复。${isCurrentSession(sessionId) ? '删除后将打开新会话。' : ''}`,
-    confirmLabel: '确认删除',
+    message: `“${sessionTitleOf(titleSync.apply(session)) || sessionId || '这个会话'}”删除后无法恢复。${isRunningSession(sessionId) ? '会先停止它正在运行的工作。' : ''}${isCurrentSession(sessionId) ? '删除后将打开新会话。' : ''}`,
+    confirmLabel: isRunningSession(sessionId) ? '停止并删除' : '确认删除',
     tone: 'danger',
   })
   if (!confirmed) return
@@ -949,7 +965,8 @@ async function deleteSession(sessionOrId) {
     // The row leaves at once; a failure brings it back with the list refresh below.
     quickList.value?.forget(sessionId)
     if (state.activePanel === 'sessions') state.sessions = state.sessions.filter(item => item.sessionId !== sessionId)
-    const result = await postJson('/api/sessions/delete', { sessionId })
+    // The user confirmed: the server stops the session's run, subagents and background terminals before deleting.
+    const result = await postJson('/api/sessions/delete', { sessionId, stop: true })
     await mainView.value?.sessionDeleted(sessionId, { current, replacementSessionId: result.replacementSessionId })
     if (!current) workspace.value?.sessionDeleted(sessionId)
     if (state.activePanel === 'sessions') await loadSessionPage(sessionPage.value)
@@ -1608,6 +1625,7 @@ provide(SESSION_HOST, createSessionHost({
         <div class="confirm-dialog-content">
           <h3>{{ state.confirmDialog.title }}</h3>
           <p>{{ state.confirmDialog.message }}</p>
+          <input v-if="state.confirmDialog.input" v-model="state.confirmDialog.value" class="confirm-dialog-input" type="text" spellcheck="false" autofocus :aria-label="state.confirmDialog.input.label || state.confirmDialog.title" :placeholder="state.confirmDialog.input.placeholder" @keydown.enter.prevent="resolveConfirmation(true)" />
         </div>
         <div class="confirm-dialog-actions">
           <button type="button" class="ghost" @click="resolveConfirmation(false)">{{ state.confirmDialog.cancelLabel }}</button>
