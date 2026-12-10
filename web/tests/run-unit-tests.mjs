@@ -18,6 +18,7 @@ const files = [
   'execution-signal.test.mjs',
   'agent-task-presentation.test.mjs',
   'app-url.test.mjs',
+  'capability-services.test.mjs',
   'session-client.test.mjs',
   'artifacts.test.mjs',
   'chunk-uploads.test.mjs',

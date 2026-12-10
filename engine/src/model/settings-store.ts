@@ -6,6 +6,7 @@ import { assertModelNotRemoved, findModelMetadata, loadModelCatalog, modelProtoc
 import type { ReasoningEffort } from "./model-gateway.js";
 
 import { modelSettingsHome, atomicJson, locked } from "./settings-files.js";
+import { CAPABILITY_SERVICES, findService, IMAGE_SERVICE_MODELS, imageServiceForModel, type ServiceInfo } from "../services/catalog.js";
 export type ApiProtocol = "openai" | "anthropic";
 /** models: connection allowlist; a model is served only by connections that list it. */
 export interface ApiConnection { id: string; name: string; kind: ApiProtocol; protocols?: ApiProtocol[]; baseUrl: string; key: string; models?: string[] }
@@ -13,14 +14,39 @@ export interface Composition {
   /** Priority list. When present, each slot uses the top-most enabled connection serving its model; slot api fields are derived. */
   order?: Array<{ id: string; enabled: boolean }>;
   main: { api: string; protocol?: "responses" | "messages"; model: string; effort: string; tokens?: string | number; timeout?: string | number; idle?: string | number; retries?: string | number };
-  image: { api: string; model: string; timeout?: string | number };
-  search: { api: string; model: string; context?: string; tokens?: string | number; timeout?: string | number; toolType: string; exa: boolean; exaUrl: string; exaTool: string; exaTimeout?: string | number };
+  /** service: id from services/catalog.ts, "" when off. model and api belong to that service. */
+  image: { service: string; api: string; model: string; timeout?: string | number };
+  /**
+   * services: enabled search services in order; the first is the default. model/api/context/tokens/timeout/toolType
+   * belong to the one service that needs a connection (OpenAI); exa* to Exa. exa is the legacy switch, migrated.
+   */
+  search: { services: string[]; api: string; model: string; context?: string; tokens?: string | number; timeout?: string | number; toolType: string; exaUrl: string; exaTool: string; exaTimeout?: string | number; exa?: boolean };
 }
 export interface SettingsState { version: 1; revision: string; connections: ApiConnection[]; composition: Composition; applied?: { revision: string; connections: ApiConnection[]; composition: Composition } }
 export const defaultComposition = (): Composition => ({
-  main: { api: "", model: "", effort: "high" }, image: { api: "", model: "gpt-image-2.5-sunburst" },
-  search: { api: "", model: "gpt-4.1-mini", toolType: "web_search", exa: true, exaUrl: "https://mcp.exa.ai/mcp", exaTool: "web_search_exa" },
+  main: { api: "", model: "", effort: "high" }, image: { service: "", api: "", model: "" },
+  search: { services: ["exa"], api: "", model: "", toolType: "web_search", exaUrl: "https://mcp.exa.ai/mcp", exaTool: "web_search_exa" },
 });
+/** The enabled search service that calls through a connection (and owns search.model), if any. */
+export function searchConnectionService(search: Composition["search"]): ServiceInfo | undefined {
+  return (search.services ?? []).map(id => findService("search", id)).find(s => s?.protocol);
+}
+/** A slot lost its model or connection: image generation turns off; search keeps only services that need neither. */
+function clearSlot(c: Composition, slot: "main" | "image" | "search"): void {
+  c[slot].model = ""; if (slot !== "main") c[slot].api = "";
+  if (slot === "image") c.image.service = "";
+  if (slot === "search") c.search.services = (c.search.services ?? []).filter(id => !findService("search", id)?.protocol);
+}
+/**
+ * Adds the service fields to a composition written before services existed: an image model meant OpenAI Images,
+ * a search model meant OpenAI search, and the Exa switch meant Exa after it. Idempotent.
+ */
+export function migrateServices(c: Composition): Composition {
+  if (typeof c.image.service !== "string") c.image.service = c.image.model?.trim() ? imageServiceForModel(c.image.model)?.id ?? "openai-images" : "";
+  if (!Array.isArray(c.search.services)) c.search.services = [...(c.search.model?.trim() ? ["openai"] : []), ...(c.search.exa !== false ? ["exa"] : [])];
+  delete c.search.exa;
+  return c;
+}
 export function optionalInteger(value: unknown, label: string, min = 1): number | undefined {
   if (value === undefined || value === "" || value === null) return undefined;
   const n = Number(value); if (!Number.isSafeInteger(n) || n < min) throw new Error(`${label} 必须为不小于 ${min} 的整数。`); return n;
@@ -30,14 +56,14 @@ export function validUrl(value: unknown): string {
   const url = new URL(value); if (!["http:", "https:"].includes(url.protocol)) throw new Error("地址必须使用 HTTP(S)。"); return value.trim();
 }
 export function connectionProtocols(a: ApiConnection): Array<"openai" | "anthropic"> { return a.protocols ?? [a.kind]; }
-export const IMAGE_MODELS = ["gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2"];
 const normalizeId = (id: string) => id.trim().toLowerCase();
 function modelKeys(model: string): Set<string> { const m = findModelMetadata(model); return new Set((m ? [m.id, ...m.modelIds] : [model]).map(normalizeId)); }
 /** Top-priority routing: first enabled connection that lists the model and shares a protocol with it. No failover. */
 export function routeModel(model: string, c: Composition, connections: ApiConnection[], need?: ApiProtocol): { connection: ApiConnection; protocol: ApiProtocol } | undefined {
   if (!c.order || !model?.trim()) return undefined;
   const keys = modelKeys(model), m = findModelMetadata(model);
-  const wanted: ApiProtocol[] | undefined = IMAGE_MODELS.includes(model.trim()) ? ["openai"] : m ? modelProtocols(m) : undefined;
+  const image = imageServiceForModel(model);
+  const wanted: ApiProtocol[] | undefined = image ? (image.protocol ? [image.protocol] : []) : m ? modelProtocols(m) : undefined;
   for (const o of c.order) {
     const a = o.enabled ? connections.find(x => x.id === o.id) : undefined;
     if (!a || !(a.models ?? []).some(id => keys.has(normalizeId(id)))) continue;
@@ -51,20 +77,27 @@ export function resolveComposition(c: Composition, connections: ApiConnection[])
   if (!c.order) return c;
   const r = structuredClone(c), main = routeModel(r.main.model, r, connections);
   r.main.api = main?.connection.id ?? ""; if (main) r.main.protocol = main.protocol === "anthropic" ? "messages" : "responses"; else delete r.main.protocol;
-  r.image.api = routeModel(r.image.model, r, connections, "openai")?.connection.id ?? "";
-  r.search.api = routeModel(r.search.model, r, connections, "openai")?.connection.id ?? "";
+  // Each service's model routes on the protocol that service declares; a service without one needs no connection.
+  const image = findService("image", r.image.service), search = searchConnectionService(r.search);
+  r.image.api = image?.protocol ? routeModel(r.image.model, r, connections, image.protocol)?.connection.id ?? "" : "";
+  r.search.api = search?.protocol ? routeModel(r.search.model, r, connections, search.protocol)?.connection.id ?? "" : "";
   return r;
 }
 const enabledConnections = (c: Composition, connections: ApiConnection[]) => (c.order ?? []).filter(o => o.enabled).flatMap(o => connections.filter(a => a.id === o.id));
 /** Legacy single-slot compositions become an explicit priority list; deterministic, so it can run on every read. */
 export function migrateSettingsState(s: SettingsState): SettingsState {
-  if (s.composition.order) return s;
+  if (!s.composition.order) migratePriorityList(s);
+  for (const c of [s.composition, s.applied?.composition]) if (c) migrateServices(c);
+  return s;
+}
+function migratePriorityList(s: SettingsState): void {
   const comps = [s.composition, s.applied?.composition].filter(Boolean) as Composition[];
   const listed = new Map<string, string[]>();
   for (const c of comps) for (const slot of ["main", "image", "search"] as const) if (c[slot].api && c[slot].model.trim()) listed.set(c[slot].api, [...new Set([...(listed.get(c[slot].api) ?? []), c[slot].model.trim()])]);
   // First migration keeps the previous session model list (every library model of the connection's protocols);
   // an explicit api reference always means that connection serves the referenced model.
-  const compatible = (a: ApiConnection) => [...loadModelCatalog().models.filter(m => modelProtocols(m).some(p => connectionProtocols(a).includes(p))).map(m => m.id), ...(connectionProtocols(a).includes("openai") ? IMAGE_MODELS : [])];
+  const imageModels = (a: ApiConnection) => CAPABILITY_SERVICES.image.filter(s => s.protocol && connectionProtocols(a).includes(s.protocol)).flatMap(s => s.models ?? []);
+  const compatible = (a: ApiConnection) => [...loadModelCatalog().models.filter(m => modelProtocols(m).some(p => connectionProtocols(a).includes(p))).map(m => m.id), ...imageModels(a)];
   const addModels = (a: ApiConnection) => { a.models = [...new Map([...(a.models ?? compatible(a)), ...(listed.get(a.id) ?? [])].map(id => [normalizeId(id), id])).values()]; };
   s.connections.forEach(addModels); s.applied?.connections.forEach(addModels);
   for (const c of comps) {
@@ -72,7 +105,6 @@ export function migrateSettingsState(s: SettingsState): SettingsState {
     c.order = s.connections.map(a => ({ id: a.id, enabled: used.includes(a.id) }));
     if (!c.image.api) c.image.model = ""; if (!c.search.api) c.search.model = "";
   }
-  return s;
 }
 export function mainProvider(c: Composition, a: ApiConnection): "openai" | "anthropic" {
   if (c.main.protocol !== undefined && !["responses", "messages"].includes(c.main.protocol)) throw new Error("主模型接口无效。");
@@ -84,8 +116,28 @@ export function supportedEfforts(model: string, _kind?: string): ReasoningEffort
   const m = findModelMetadata(model);
   return !m || m.reasoning === false ? [] : m.reasoningEfforts ?? [];
 }
+/** Services exist in the catalog; a model is set exactly when the chosen service needs one, and it is one it accepts. */
+function validateServices(c: Composition): void {
+  if (typeof c.image.service !== "string") throw new Error("图片生成服务无效。");
+  const image = c.image.service ? findService("image", c.image.service) : undefined;
+  if (c.image.service && !image) throw new Error(`未知的图片生成服务：${c.image.service}。`);
+  if (typeof c.image.model !== "string") throw new Error("模型必须是字符串。");
+  if (!image && c.image.model.trim()) throw new Error("图片生成：请先选择服务。");
+  if (image && !c.image.model.trim()) throw new Error("图片生成：请选择模型。");
+  if (image?.models && c.image.model.trim() && !image.models.includes(c.image.model.trim())) throw new Error(`${image.label} 不支持模型 ${c.image.model}。`);
+  const ids = c.search.services;
+  if (!Array.isArray(ids) || ids.some(id => typeof id !== "string") || new Set(ids).size !== ids.length) throw new Error("搜索服务无效。");
+  const unknown = ids.find(id => !findService("search", id)); if (unknown) throw new Error(`未知的搜索服务：${unknown}。`);
+  const connected = ids.map(id => findService("search", id)!).filter(s => s.protocol);
+  if (connected.length > 1) throw new Error("搜索服务中只能有一个使用模型连接。");
+  if (typeof c.search.model !== "string") throw new Error("模型必须是字符串。");
+  if (connected.length && !c.search.model.trim()) throw new Error(`搜索：请为 ${connected[0]!.label} 选择模型。`);
+  if (!connected.length && c.search.model.trim()) throw new Error("搜索：所选服务不使用模型。");
+  if (IMAGE_SERVICE_MODELS.includes(c.search.model.trim())) throw new Error("搜索不能使用图片模型。");
+}
 export function validateComposition(c: Composition, connections: ApiConnection[], requireMain = true): void {
   if (!c?.main || !c.image || !c.search) throw new Error("能力配置不完整。");
+  validateServices(c);
   if (c.order !== undefined) {
     if (!Array.isArray(c.order) || c.order.some(o => typeof o?.id !== "string" || typeof o.enabled !== "boolean") || new Set(c.order.map(o => o.id)).size !== c.order.length) throw new Error("API 优先级无效。");
     if (c.order.some(o => !connections.some(a => a.id === o.id))) throw new Error("API 配置不存在。");
@@ -100,7 +152,8 @@ export function validateComposition(c: Composition, connections: ApiConnection[]
   for (const slot of ["main", "image", "search"] as const) {
     const b = c[slot]; if (typeof b.api !== "string" || typeof b.model !== "string") throw new Error("API 与模型必须是字符串。");
     if (b.api && !byId(b.api)) throw new Error("API 配置不存在。");
-    if (b.api && slot !== "main" && !connectionProtocols(byId(b.api)!).includes("openai")) throw new Error("图片生成和 OpenAI 搜索只支持 OpenAI 兼容连接。");
+    const need = slot === "image" ? findService("image", c.image.service)?.protocol : slot === "search" ? searchConnectionService(c.search)?.protocol : undefined;
+    if (b.api && need && !connectionProtocols(byId(b.api)!).includes(need)) throw new Error(`${slot === "image" ? "图片生成" : "搜索"}服务需要 ${need === "openai" ? "OpenAI" : "Anthropic"} 兼容连接。`);
     if (b.api) assertModelNotRemoved(b.model);
     if (b.api && !b.model.trim()) throw new Error("请输入模型 ID。");
     if (b.api && !byId(b.api)!.key.trim()) throw new Error("请填写 API Key。");
@@ -117,8 +170,6 @@ export function validateComposition(c: Composition, connections: ApiConnection[]
     if (kind === "anthropic" && !/claude-(?:opus-4-[678]|sonnet-4-6|(?:opus|sonnet|haiku|fable|mythos)-5|mythos-preview)/i.test(c.main.model) && ["low", "medium", "high"].includes(c.main.effort) && tokens && tokens <= 1024) throw new Error("启用旧版 Claude 推理时最大输出 Token 至少为 1025。");
   }
   optionalInteger(c.main.idle, "流式空闲超时"); optionalInteger(c.main.retries, "重试次数", 0);
-  if ((c.image.api || c.image.model) && !["gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2"].includes(c.image.model)) throw new Error("不支持的图片模型。");
-  if (typeof c.search.exa !== "boolean") throw new Error("Exa 开关无效。");
   if (c.search.context && !["low", "medium", "high"].includes(c.search.context)) throw new Error("搜索上下文档位无效。");
   optionalInteger(c.search.tokens, "搜索最大输出 Token"); optionalInteger(c.search.exaTimeout, "Exa 超时");
   if (!c.search.toolType?.trim() || !c.search.exaTool?.trim()) throw new Error("搜索工具名称不能为空。");
@@ -159,18 +210,21 @@ export class ModelSettingsStore {
       }
       if (config) composition.main = { api: config.provider, model: config.model, effort: config.defaultReasoning?.effort ?? "high", tokens: config.defaultMaxOutputTokens, timeout: config.timeoutMs, idle: config.streamIdleTimeoutMs, retries: config.maxRetries };
       if (connections.some(a => a.id === "openai")) {
-        composition.image.api = "openai"; composition.image.model = env.OPENAI_IMAGE_MODEL || composition.image.model;
+        composition.image.service = "openai-images"; composition.image.api = "openai";
+        composition.image.model = env.OPENAI_IMAGE_MODEL || findService("image", "openai-images")!.defaultModel!;
         composition.image.timeout = env.OPENAI_IMAGE_TIMEOUT_MS;
-        composition.search.api = "openai"; composition.search.model = env.OPENAI_SEARCH_MODEL || env.WEB_SEARCH_OPENAI_MODEL || env.OPENAI_MODEL || composition.search.model;
+        composition.search.api = "openai"; composition.search.model = env.OPENAI_SEARCH_MODEL || env.WEB_SEARCH_OPENAI_MODEL || env.OPENAI_MODEL || "gpt-4.1-mini";
+        composition.search.services = ["openai", "exa"];
       }
       if (env.OPENAI_IMAGE_API_KEY || env.OPENAI_IMAGE_BASE_URL) {
         const base = connections.find(a => a.id === "openai");
         connections.push({ id: "image", name: "图片连接", kind: "openai", key: env.OPENAI_IMAGE_API_KEY || base?.key || "", baseUrl: env.OPENAI_IMAGE_BASE_URL || base?.baseUrl || "https://api.openai.com" });
-        composition.image.api = "image";
+        composition.image.api = "image"; composition.image.service = "openai-images";
+        composition.image.model ||= env.OPENAI_IMAGE_MODEL || findService("image", "openai-images")!.defaultModel!;
       }
       const searchKey = env.OPENAI_SEARCH_API_KEY || env.WEB_SEARCH_OPENAI_API_KEY;
       const searchUrl = env.OPENAI_SEARCH_BASE_URL || env.WEB_SEARCH_OPENAI_BASE_URL;
-      if (searchKey || searchUrl) { const base = connections.find(a => a.id === "openai"); connections.push({ id: "search", name: "搜索连接", kind: "openai", key: searchKey || base?.key || "", baseUrl: searchUrl || base?.baseUrl || "https://api.openai.com" }); composition.search.api = "search"; }
+      if (searchKey || searchUrl) { const base = connections.find(a => a.id === "openai"); connections.push({ id: "search", name: "搜索连接", kind: "openai", key: searchKey || base?.key || "", baseUrl: searchUrl || base?.baseUrl || "https://api.openai.com" }); composition.search.api = "search"; composition.search.model ||= env.OPENAI_SEARCH_MODEL || env.WEB_SEARCH_OPENAI_MODEL || "gpt-4.1-mini"; composition.search.services = ["openai", "exa"]; }
       composition.search.context = env.OPENAI_SEARCH_CONTEXT_SIZE || env.WEB_SEARCH_OPENAI_CONTEXT_SIZE;
       composition.search.tokens = env.OPENAI_SEARCH_MAX_OUTPUT_TOKENS || env.WEB_SEARCH_OPENAI_MAX_OUTPUT_TOKENS;
       composition.search.timeout = env.SEARCH_TIMEOUT_MS || env.WEB_SEARCH_TIMEOUT_MS || env.OPENAI_SEARCH_TIMEOUT_MS || env.WEB_SEARCH_OPENAI_TIMEOUT_MS;
@@ -178,7 +232,7 @@ export class ModelSettingsStore {
       composition.search.toolType = env.OPENAI_SEARCH_TOOL_TYPE || env.WEB_SEARCH_OPENAI_TOOL_TYPE || "web_search";
       composition.search.exaUrl = env.EXA_MCP_URL || env.WEB_SEARCH_EXA_MCP_URL || composition.search.exaUrl;
       composition.search.exaTool = env.EXA_MCP_TOOL_NAME || env.WEB_SEARCH_EXA_TOOL_NAME || composition.search.exaTool;
-      if ((env.SEARCH_PROVIDER || env.WEB_SEARCH_PROVIDER) === "exa") composition.search.api = "";
+      if ((env.SEARCH_PROVIDER || env.WEB_SEARCH_PROVIDER) === "exa") { composition.search.api = ""; composition.search.model = ""; composition.search.services = ["exa"]; }
       const state = migrateSettingsState({ version: 1, revision: randomUUID(), connections, composition });
       // Existing environment remains authoritative until the first explicit Apply.
       atomicJson(this.file, state); return state;
@@ -217,7 +271,7 @@ export class ModelSettingsStore {
       // Preserve an explicit empty configuration instead of reviving environment credentials on restart.
       if (!s.applied && [s.composition.main.api, s.composition.image.api, s.composition.search.api].includes(id)) s.applied = { revision: randomUUID(), composition: structuredClone(s.composition), connections: structuredClone(s.connections) };
       const appliedChanged = s.applied && [s.applied.composition.main.api, s.applied.composition.image.api, s.applied.composition.search.api].includes(id);
-      for (const c of [s.composition, s.applied?.composition]) if (c) for (const slot of ["main", "image", "search"] as const) if (c[slot].api === id) { c[slot].api = ""; c[slot].model = ""; }
+      for (const c of [s.composition, s.applied?.composition]) if (c) for (const slot of ["main", "image", "search"] as const) if (c[slot].api === id) { clearSlot(c, slot); c[slot].api = ""; }
       s.connections = s.connections.filter(a => a.id !== id);
       if (s.applied) { s.applied.connections = s.applied.connections.filter(a => a.id !== id); if (appliedChanged) s.applied.revision = randomUUID(); }
     });
@@ -230,7 +284,7 @@ export class ModelSettingsStore {
     this.mutate(current.revision, s => {
       if (!s.applied && references(s.composition)) s.applied = { revision: randomUUID(), composition: structuredClone(s.composition), connections: structuredClone(s.connections) };
       const appliedChanged = references(s.applied?.composition);
-      for (const c of [s.composition, s.applied?.composition]) if (c) for (const slot of ["main", "image", "search"] as const) if (wanted.has(c[slot].model.toLowerCase())) { c[slot].model = ""; if (slot !== "main") c[slot].api = ""; }
+      for (const c of [s.composition, s.applied?.composition]) if (c) for (const slot of ["main", "image", "search"] as const) if (wanted.has(c[slot].model.toLowerCase())) clearSlot(c, slot);
       for (const a of [...s.connections, ...(s.applied?.connections ?? [])]) if (a.models) a.models = a.models.filter(id => !wanted.has(normalizeId(id)));
       if (s.applied?.composition.order) s.applied.composition = resolveComposition(s.applied.composition, s.applied.connections);
       if (s.composition.order) s.composition = resolveComposition(s.composition, s.connections);
@@ -239,6 +293,8 @@ export class ModelSettingsStore {
   }
   apply(revision: string, c: Composition): SettingsState {
     return this.mutate(revision, s => {
+      // A client from before services existed sends the legacy fields; they mean the same as on disk.
+      c = migrateServices(structuredClone(c));
       validateComposition(c, s.connections);
       if (c.order) {
         // Every connection must stay in the list; new ones the client did not know about stay disabled.
@@ -253,6 +309,7 @@ export class ModelSettingsStore {
   }
   publicState(s = this.initialize()) {
     return { revision: s.revision, connections: s.connections.map(({ key, ...a }) => ({ ...a, hasKey: Boolean(key) })), composition: s.composition,
-      appliedRevision: s.applied?.revision, pendingConnections: pendingConnections(s), catalog: loadModelCatalog(), metadataFile: path.join(path.dirname(this.file), "model-metadata.json") };
+      appliedRevision: s.applied?.revision, pendingConnections: pendingConnections(s), catalog: loadModelCatalog(), metadataFile: path.join(path.dirname(this.file), "model-metadata.json"),
+      services: CAPABILITY_SERVICES };
   }
 }

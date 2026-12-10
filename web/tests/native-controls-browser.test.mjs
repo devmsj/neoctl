@@ -53,15 +53,11 @@ for (const theme of ['light', 'dark']) {
       const tokens = p.getByRole('spinbutton', { name: '最大输出 Token', exact: true })
       assert.equal(await tokens.evaluate(el => [el.type, el.inputMode, getComputedStyle(el).appearance].join()), 'number,numeric,textfield')
       await tokens.fill('2048'); assert.equal(await tokens.inputValue(), '2048')
-      // Checkboxes are drawn by the app and fill with the accent when checked.
-      const exa = search.getByRole('checkbox', { name: '启用 Exa 备用', exact: true })
-      await exa.check()
-      const accent = await p.evaluate(() => getComputedStyle(document.querySelector('.panel-page') || document.body).getPropertyValue('--chrome-accent').trim())
-      assert.ok(accent)
-      assert.notEqual(await exa.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)')
       await assertNoNativeControls(p, 'model settings')
       await shot(p, `number-fields-${theme}`)
       // The search parameter dialog: number fields and a disclosure with the app's chevron.
+      await search.locator('[aria-label="搜索服务"]').first().click()
+      await p.getByRole('option', { name: 'OpenAI', exact: true }).click()
       await search.getByRole('button', { name: '搜索参数', exact: true }).click()
       const details = p.locator('.config-modal details').first()
       await details.locator('summary').click()

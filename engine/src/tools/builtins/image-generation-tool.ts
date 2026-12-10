@@ -131,11 +131,9 @@ const DEFAULT_IMAGE_MODEL = DEFAULT_OPENAI_IMAGE_MODEL;
 export const DEFAULT_IMAGE_TIMEOUT_MS = 360_000;
 
 /**
- * OpenAI-only image generation tool backed by the Images API.
- *
- * The tool is intentionally exposed only when MODEL_PROVIDER=openai. Other providers
- * should not receive a drawable tool definition; the default system prompt tells the
- * model that image generation is unavailable in that configuration.
+ * image_create for the "openai-images" service (services/runtime.ts), backed by the OpenAI Images API.
+ * The tool exists only when an image service is configured; without one the runtime prompt states that
+ * image generation is unavailable.
  */
 export function createOpenAIImageGenerationTool(options: CreateOpenAIImageGenerationToolOptions = {}): Tool<ImageGenerationToolInput> {
   const normalize = (value: unknown): ImageGenerationToolInput => {
@@ -150,7 +148,7 @@ export function createOpenAIImageGenerationTool(options: CreateOpenAIImageGenera
   };
   return {
     name: "image_create",
-    description: `Use for requested image generation or editing via OpenAI's Images API. ${IMAGE_SELECTION_GUIDE} Use mode=generate for new images and mode=edit for attached/prior images. The image model does not see this conversation. ${IMAGE_EDIT_REFERENCE_GUIDE} Disclose material output mismatches listed in warnings. On validation failure, report the model and exact parameter reason.`,
+    description: `Generates or edits images through the OpenAI Images service. ${IMAGE_SELECTION_GUIDE} Use mode=generate for new images and mode=edit for attached/prior images. The image model does not see this conversation. ${IMAGE_EDIT_REFERENCE_GUIDE} Disclose material output mismatches listed in warnings. On validation failure, report the model and exact parameter reason.`,
     inputSchema: { ...IMAGE_INPUT_SCHEMA, properties: { ...IMAGE_INPUT_SCHEMA.properties, model: { ...IMAGE_INPUT_SCHEMA.properties!.model, default: options.model?.trim() || process.env.OPENAI_IMAGE_MODEL?.trim() || DEFAULT_IMAGE_MODEL } } },
     metadata: {
       readOnly: false,

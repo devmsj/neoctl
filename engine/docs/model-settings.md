@@ -3,8 +3,10 @@
 The Web **模型** page configures one active composition with three independent bindings:
 
 - Main model: OpenAI-compatible Responses or Anthropic-compatible Messages.
-- Image generation: OpenAI-compatible Images; independent of the main model protocol.
-- Search: OpenAI Responses with an optional Exa MCP fallback. The model explicitly calls Exa after unavailable/incomplete OpenAI search; this is not automatic server-side retry.
+- Image generation: one optional service (`composition.image.service`); empty disables `image_create`.
+- Search: an ordered service list (`composition.search.services`); the first is the default, the rest are fallbacks the model may call explicitly. Empty disables `web_search`.
+
+Services are declared in `src/services/catalog.ts` (id, capability, protocol, whether it needs a connection/model) and implemented in `src/services/runtime.ts`. Adding a service means one catalog entry plus one runtime entry; the Web page renders from the catalog. Current services: image `openai-images`; search `openai`, `exa`. Older settings (image model set, search model set, Exa switch) migrate to these fields on load.
 
 API connections are named archives. Saving an archive does not change an applied connection snapshot. **应用** publishes the composition and copies its referenced connections. An in-flight API request and its tool batch keep their snapshot; the next model-turn boundary picks up the published configuration. Idle Web snapshots refresh the active configuration as well. Existing environment configuration remains in use until the first explicit application.
 

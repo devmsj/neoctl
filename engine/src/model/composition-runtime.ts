@@ -1,7 +1,8 @@
 import { createSearchTool } from "../tools/builtins/search-tool.js";
-import { createOpenAISearchProvider, createExaSearchProvider } from "../tools/builtins/search-providers.js";
-import { createOpenAIImageGenerationTool } from "../tools/builtins/image-generation-tool.js";
-import { compositionModelConfig, connectionModelConfig, connectionProtocols, optionalInteger, resolveComposition, routeModel, type ApiConnection, type ApiProtocol, type Composition } from "./settings-store.js";
+import type { SearchProvider } from "../tools/builtins/search-providers.js";
+import { findService } from "../services/catalog.js";
+import { imageServiceRuntime, searchServiceRuntime } from "../services/runtime.js";
+import { compositionModelConfig, connectionModelConfig, connectionProtocols, migrateServices, optionalInteger, resolveComposition, routeModel, type ApiConnection, type ApiProtocol, type Composition } from "./settings-store.js";
 import { modelProtocols, type ModelMetadata } from "./context-window.js";
 import { createModelGatewayFromConfig } from "./provider-factory.js";
 import type { ModelGateway } from "./model-gateway.js";
@@ -66,17 +67,38 @@ export function sessionModelIdentity(model: string, applied: { composition: Comp
   return env && `${env.provider}|${env.baseUrl ?? ""}`;
 }
 
+/**
+ * The image_create and web_search tools of a composition, built from its chosen services (services/catalog.ts).
+ * A capability with no service has no tool. searchProviders: each enabled search service, in order.
+ */
 export function compositionProviders(c: Composition, connections: ApiConnection[]) {
-  c = resolveComposition(c, connections);
-  const connection = (id: string) => { const a = connections.find(a => a.id === id); if (!a || !connectionProtocols(a).includes("openai")) throw new Error("需要 OpenAI 兼容连接。"); return a; };
-  const openai = c.search.api ? (() => { const a = connection(c.search.api); return createOpenAISearchProvider({ apiKey: a.key, baseUrl: a.baseUrl, model: c.search.model, maxOutputTokens: optionalInteger(c.search.tokens, "搜索 Token"), searchContextSize: c.search.context as "low" | "medium" | "high" || undefined, timeoutMs: optionalInteger(c.search.timeout, "搜索超时"), toolType: c.search.toolType }); })() : undefined;
-  const exa = c.search.exa ? createExaSearchProvider({ mcpUrl: c.search.exaUrl, toolName: c.search.exaTool, timeoutMs: optionalInteger(c.search.exaTimeout, "Exa 超时") }) : undefined;
-  const image = c.image.api ? (() => { const a = connection(c.image.api); const tool = createOpenAIImageGenerationTool({ apiKey: a.key, baseUrl: a.baseUrl, model: c.image.model, timeoutMs: optionalInteger(c.image.timeout, "图片超时") ?? 360000 }); return { ...tool, description: String(tool.description).replace("Available only when MODEL_PROVIDER=openai.", "Uses the separately configured OpenAI-compatible Images connection.") }; })() : undefined;
-  const search = openai || exa ? createSearchTool({
-    description: openai ? "Search the web. OpenAI Responses is the default. " + (exa ? "Use provider=exa only when OpenAI is unavailable, results are incomplete, or the user explicitly requests Exa." : "Exa is disabled; do not request it.") : "Search the web using Exa MCP. OpenAI search is disabled. Use provider=exa or omit provider.",
-    resolveProvider(name) { const selected = name?.trim().toLowerCase() || (openai ? "openai" : "exa"); const p = selected === "exa" ? exa : ["openai", "gpt"].includes(selected) ? openai : undefined; if (!p) throw new Error(`Search provider ${selected} is not configured.`); return p; },
+  c = resolveComposition(migrateServices(structuredClone(c)), connections);
+  const connectionFor = (id: string, protocol: string | undefined) => {
+    if (!protocol) return undefined;
+    const a = connections.find(a => a.id === id);
+    if (!a || !connectionProtocols(a).includes(protocol as ApiProtocol)) throw new Error(`需要 ${protocol === "openai" ? "OpenAI" : "Anthropic"} 兼容连接。`);
+    return a;
+  };
+  const imageInfo = findService("image", c.image.service);
+  const image = imageInfo && c.image.model.trim() && (!imageInfo.protocol || c.image.api)
+    ? imageServiceRuntime(imageInfo.id).createTool({ connection: connectionFor(c.image.api, imageInfo.protocol), model: c.image.model, timeoutMs: optionalInteger(c.image.timeout, "图片超时") })
+    : undefined;
+  const searchProviders = new Map<string, SearchProvider>();
+  for (const id of c.search.services) {
+    const info = findService("search", id);
+    if (!info || (info.protocol && !c.search.api)) continue;
+    searchProviders.set(info.id, searchServiceRuntime(info.id).createProvider({ connection: connectionFor(c.search.api, info.protocol), search: c.search, integer: optionalInteger }));
+  }
+  const ids = [...searchProviders.keys()];
+  const search = ids.length ? createSearchTool({
+    services: ids,
+    resolveProvider(name) {
+      const id = name?.trim() ? findService("search", name)?.id : ids[0], p = id && searchProviders.get(id);
+      if (!p) throw new Error(`Search service ${name} is not configured. Configured: ${ids.join(", ")}.`);
+      return p;
+    },
   }) : undefined;
-  return { openai, exa, image, search };
+  return { image, search, searchProviders };
 }
 export function registerCompositionTools(tools: ToolRegistry, c: Composition, connections: ApiConnection[]): void {
   const providers = compositionProviders(c, connections);

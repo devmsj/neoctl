@@ -19,21 +19,27 @@ export interface CreateSearchToolOptions {
   provider?: SearchProvider;
   resolveProvider?: (name?: string) => SearchProvider;
   description?: string;
+  /** Configured search service ids, default first; stated in the description and the provider parameter. */
+  services?: readonly string[];
 }
+
+const SEARCH_DESCRIPTION = "Searches the web for current information. Returns results with title, url and a snippet of what each source says. Local workspace text is covered by file_search.";
 
 const DEFAULT_NUM_RESULTS = 5;
 const MAX_NUM_RESULTS = 10;
 const MAX_SUMMARY_CHARS = 4000;
 
 export function createSearchTool(options: CreateSearchToolOptions = {}): Tool<WebSearchToolInput> {
+  const services = options.services?.length ? options.services : ["openai", "exa"];
+  const serviceList = services.map((id, i) => i ? id : `${id} (default)`).join(", ");
   return {
     name: "web_search",
-    description: options.description ?? "Search the web for current information. Returns results with title, url and a snippet of what each source says. OpenAI is the default provider; select exa only when the user asks or OpenAI search failed or was incomplete. Use file_search for local workspace text.",
+    description: options.description ?? `${SEARCH_DESCRIPTION} Search services: ${serviceList}.`,
     inputSchema: {
       type: "object",
       properties: {
         query: { type: "string", description: "Web search query." },
-        provider: { type: "string", description: "Optional provider: openai (default) or exa." },
+        provider: { type: "string", description: `Search service: ${services.join(" or ")}. Default ${services[0]}.` },
         numResults: { type: "integer", description: `Maximum number of results to return, 1-${MAX_NUM_RESULTS}. Defaults to ${DEFAULT_NUM_RESULTS}.` },
         includeDomains: {
           type: "array",

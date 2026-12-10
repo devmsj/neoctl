@@ -3,7 +3,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { ModelSettingsStore, compositionModelConfig, resolveComposition, validateComposition, type Composition } from "../model/settings-store.js";
+import { ModelSettingsStore, compositionModelConfig, migrateServices, resolveComposition, searchConnectionService, validateComposition, type Composition } from "../model/settings-store.js";
+import { findService } from "../services/catalog.js";
+import { searchServiceRuntime } from "../services/runtime.js";
 import { saveModelMetadata, deleteModelMetadata, modelMetadataIds, loadModelCatalog, ModelMetadataConflict, supportsImageInput } from "../model/context-window.js";
 import { createModelGatewayFromConfig } from "../model/provider-factory.js";
 import { compositionProviders } from "../model/composition-runtime.js";
@@ -14,16 +16,19 @@ import type { ModelRequest } from "../model/model-gateway.js";
 
 export async function testModelComposition(c: Composition, connections: Parameters<typeof validateComposition>[1], selection: string[], imageConsent: boolean, signal?: AbortSignal) {
   if (!Array.isArray(selection)) throw new Error("检测项目无效。");
-  c = structuredClone(c);
+  // Search items are search:<service id>; "search" and "exa" are the ids of clients from before services.
+  selection = selection.map(s => s === "search" ? "search:openai" : s === "exa" ? "search:exa" : s);
+  c = migrateServices(structuredClone(c));
   const mainSelected = selection.includes("main") || selection.includes("vision");
   if (!mainSelected) c.main = { api: "", model: "", effort: "high" };
-  if (!selection.includes("image")) c.image = { api: "", model: "" };
-  if (!selection.includes("search")) c.search = { ...c.search, api: "", model: "", context: "", tokens: undefined, timeout: undefined, toolType: "web_search" };
-  if (!selection.includes("exa")) c.search = { ...c.search, exa: false, exaUrl: "https://mcp.exa.ai/mcp", exaTool: "web_search_exa", exaTimeout: undefined };
+  if (!selection.includes("image")) c.image = { service: "", api: "", model: "" };
+  const searchIds = selection.flatMap(s => s.startsWith("search:") ? [s.slice("search:".length)] : []);
+  c.search = { ...c.search, services: c.search.services.filter(id => searchIds.includes(id)) };
+  if (!searchConnectionService(c.search)) c.search = { ...c.search, api: "", model: "", context: "", tokens: undefined, timeout: undefined };
   validateComposition(c, connections, mainSelected);
   c = resolveComposition(c, connections);
   if (selection.includes("image") && !imageConsent) throw new Error("请确认图片生成调用费用。");
-  if (!selection.length || selection.some(s => !["main", "vision", "image", "search", "exa"].includes(s))) throw new Error("检测项目无效。");
+  if (!selection.length || selection.some(s => !["main", "vision", "image"].includes(s) && !(s.startsWith("search:") && findService("search", s.slice("search:".length))))) throw new Error("检测项目无效。");
   const providers = compositionProviders(c, connections), results = [];
   for (const id of [...new Set(selection)]) {
     const started = Date.now();
@@ -76,12 +81,12 @@ export async function testModelComposition(c: Composition, connections: Paramete
           if (!completed || !text.includes("7")) throw new Error("工具续轮未返回完整预期回复。");
           detail = "文本、流式输出与工具续轮通过";
         } else { if (!completed || !text.trim()) throw new Error("图片请求未返回完整文本回复。"); detail = text.slice(0, 400); }
-      } else if (id === "search" || id === "exa") {
-        const provider = id === "search" ? providers.openai : providers.exa;
-        if (!provider) throw new Error("此搜索能力未启用。");
+      } else if (id.startsWith("search:")) {
+        const service = id.slice("search:".length), provider = providers.searchProviders.get(service);
+        if (!provider) throw new Error("此搜索服务未启用。");
         const result = await provider.search({ query: "OpenAI API documentation", numResults: 2 }, signal);
         if (!result.results.some(r => /^https?:/.test(r.url) && r.url !== "https://openai.com/search")) throw new Error("未返回真实来源链接，不能确认搜索能力。");
-        if (id === "search") { const raw = result.raw as { output?: Array<{ type?: string }> }; if (!raw?.output?.some(x => x.type === "web_search_call")) throw new Error("网关未提供 web_search 调用记录，不能确认原生搜索能力。"); }
+        searchServiceRuntime(service).verify?.(result);
         detail = `${result.results.length} 条结果；${result.results[0]?.url}`;
       } else {
         if (!providers.image) throw new Error("图片生成未启用。");

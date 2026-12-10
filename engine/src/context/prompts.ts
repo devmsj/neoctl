@@ -47,7 +47,7 @@ export function buildDefaultSystemPromptSections(enabledTools: readonly string[]
           : "This runtime has no image loading tool. Do not pretend to visually inspect stored image paths; ask the user to enable image inspection or select a compatible runtime if visual analysis is required.",
         hasImageGenerationTool
           ? ""
-          : "This runtime has no drawing/image generation/editing tool. If the user asks you to draw, create, render, generate, or edit an image, say that image generation is unavailable in the current runtime configuration instead of pretending to generate one.",
+          : "This runtime has no drawing/image generation/editing tool: no image generation service is enabled.",
         hasSecretTools
           ? `Secrets: you may inspect secret keys, statuses, and value lengths, but secret values are never shown to you. ${secretRequestInstruction} Do not ask users to paste secret values into the conversation; pass secret keys to enabled tools that accept secret references.`
           : "",

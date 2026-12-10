@@ -36,7 +36,7 @@ test("applying composition leaves a running engine on its old model and tools, i
     const old = runtime.engine;
     const running = consume(old.sendUserText("reply done")); await first;
     state = store.saveConnection(state.revision, { ...state.connections[0]!, key: "", models: [...(state.connections[0]!.models ?? []), "gpt-5.6-sol"] });
-    const next = structuredClone(state.composition); next.main.model = "gpt-5.6-sol"; next.image.model = ""; next.search.model = ""; next.search.exa = false;
+    const next = structuredClone(state.composition); next.main.model = "gpt-5.6-sol"; next.image.service = ""; next.image.model = ""; next.search.model = ""; next.search.services = [];
     state = store.apply(state.revision, next);
     const fork = old.forkForSession(undefined, false); runtime.engine = fork;
     await consume(fork.sendUserText("reply done"));
