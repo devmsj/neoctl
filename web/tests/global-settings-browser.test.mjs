@@ -8,7 +8,7 @@ import { createObservabilityBrowser, observabilitySnapshot } from './observabili
 test('global settings: scoped saves, draft preservation, aligned icon controls, themes and mobile', async () => {
   const writes = []
   let tools = ['file_read', 'terminal_run', 'file_write', 'web_search'].map(name => ({ name, configuredEnabled: true, source: 'builtin' }))
-  let plugins = ['下载', '视频播放', '较长名称的测试插件', '小红书编辑器'].map((name, i) => ({ id: 'p' + i, name, tools: ['one'], configuredEnabled: true }))
+  let plugins = ['下载', '视频播放', '较长名称的测试插件', '示例插件'].map((name, i) => ({ id: 'p' + i, name, tools: ['one'], configuredEnabled: true }))
   let failCpa = false
   let modelConfig = { revision: '1', connections: [{ id: 'a', name: 'Fixture', kind: 'openai', protocols: ['openai'], models: ['test-model', 'new-model'] }], composition: { order: [{ id: 'a', enabled: true }], main: { api: 'a', protocol: 'responses', model: 'test-model', effort: 'high' }, image: { api: '', model: '' }, search: { api: '', model: '', exa: true } }, catalog: { models: [{ id: 'test-model', provider: 'openai', modelIds: ['test-model'], reasoning: true, reasoningEfforts: ['low', 'high'] }, { id: 'new-model', provider: 'openai', modelIds: ['new-model'], reasoning: true, reasoningEfforts: ['high'] }] } }
   const fixture = await createObservabilityBrowser(observabilitySnapshot(), async route => {

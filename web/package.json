@@ -17,7 +17,6 @@
     "dev": "node scripts/dev.mjs --core local",
     "dev:package": "node scripts/dev.mjs --core package",
     "dev:ui": "vite",
-    "test:xhs": "node --test tests/artifacts.test.mjs",
     "test:runtime": "node --test tests/runtime-router-cleanup.test.mjs tests/runtime-workspaces.test.mjs",
     "test:isolation": "npm --prefix ../engine run build && node --test tests/isolation.test.mjs tests/isolation-startup.test.mjs",
     "test:plugins": "npm --prefix ../engine run build && node --test tests/plugins.test.mjs tests/plugin-settings.test.mjs tests/tool-settings.test.mjs",

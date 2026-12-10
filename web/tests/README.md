@@ -19,12 +19,11 @@ Or run `node web/tests/run-unit-tests.mjs` from the repository root. The runner 
 node web/tests/run-unit-tests.mjs --list
 ```
 
-The existing focused npm scripts (`test:xhs`, `test:runtime`, `test:isolation`, `test:plugins`, `test:monitoring`, `test:server`, `test:cli`) also point here. Plugin-specific tests can be run from `web/`:
+The existing focused npm scripts (`test:runtime`, `test:isolation`, `test:plugins`, `test:monitoring`, `test:server`, `test:cli`) also point here. Plugin-specific tests can be run from `web/`:
 
 ```sh
 node --test tests/plugins/downloads/downloads.test.mjs
 node --test tests/plugins/video-share/video-share.test.mjs
-node --test tests/plugins/xhs-artifact/version.test.mjs
 ```
 
 For direct test-file commands use `web/` as cwd: `plugins.test.mjs` intentionally resolves its plugin directory and test data relative to that directory. `observability-preservation.test.mjs` additionally requires Git history containing baseline commit `d40cb8b67525b8646587480c43bce3854c153dca`. Assertions are preserved; existing presentation/source-baseline mismatches are not skipped by the default runner.
@@ -45,7 +44,6 @@ These tests require a real local browser (usually Microsoft Edge) and separately
 
 - Shared-fixture tests support `BROWSER_CHANNEL` (default `msedge`). Several other standalone tests deliberately require Edge and do not honor that override.
 - `image-create-browser.test.mjs` and `isolation-browser.test.mjs` support `NEO_PLAYWRIGHT_MODULE`; `agent-task-browser.test.mjs` directly uses the desktop cache.
-- `xhs-version-browser.test.mjs` uses the temporary-directory Playwright installation and a fixed Windows Edge executable path.
 - `node --test web/tests/streaming-highlight-browser.test.mjs` (after building web) checks the production Worker asset and light/dark live code colors. The streaming renderer coalesces updates at 120ms, slows blocks above 20K characters to at least 400ms, runs one Worker job at a time, and falls back to readable text above 100K characters or on Worker failure. The component regression also measures job counts and event-loop heartbeat with a 30KB block.
 - `node web/tests/streaming-markdown-browser.test.mjs` (from the repository root) also runs Vite against the real component. It checks trailing punctuation after parent-only renders, equivalent and changed resource lists, continued Markdown, text replacement and unmount cleanup; it supports `PLAYWRIGHT_CORE_PATH` and `BROWSER_CHANNEL`.
 - `isolation-browser.test.mjs` also needs the local Engine build.

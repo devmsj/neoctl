@@ -40,7 +40,6 @@ const webNonBrowserFiles = [
   'tests/runtime-router-cleanup.test.mjs',
   'tests/runtime-workspaces.test.mjs',
   'tests/tool-settings.test.mjs',
-  'tests/plugins/xhs-artifact/version.test.mjs',
 ]
 
 const jobs = [
@@ -73,7 +72,6 @@ const jobs = [
   ['terminal-background', 'engine', [tsx, 'tests/web/smoke-web-terminal-tasks.ts']],
   ['terminal-browser', 'web', ['tests/terminal-output-browser.test.mjs']],
   ['terminal-transition-browser', 'web', ['--test', 'tests/terminal-transition-browser.test.mjs']],
-  ['artifact-version', 'web', ['--test', 'tests/artifacts.test.mjs', 'tests/plugins/xhs-artifact/version.test.mjs', 'tests/xhs-version-browser.test.mjs']],
   ...agentDataFiles.map(([name, file]) => [name, 'engine', [tsx, '--test', file], defaultTimeout]),
   // Paths verified in the workspace; these security regressions are required gates.
   // Missing/unfinished files fail normally, never skip or count as part of the 69 baseline.

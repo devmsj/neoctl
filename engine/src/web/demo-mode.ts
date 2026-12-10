@@ -115,8 +115,6 @@ export class DemoMode implements ModelGateway, QuerySimulation {
     if (name === "expose_downloads") return { paths: [path.join(b.resourceDir, "review.md")] };
     if (name === "expose_videos") return { paths: [path.join(b.resourceDir, "walkthrough.webm")] };
     if (name === "revoke_videos") return { ids: [b.currentVideo || "demo-video"] };
-    if (name === "open_xhs_artifact_editor") return { payload: { title: "把灵感整理成可执行计划", body: "从检查文件到完成验证，让创作过程有迹可循。", interaction: "", hashtags: ["#效率工具"], images: [{ url: b.firstImageUrl, caption: "Aurora 配图", overlay: "", note: "" }], review: "" } };
-    if (name === "read_xhs_artifact") return { id: b.currentArtifact };
     const schema = this.tools.get(name)!.inputSchema;
     return exampleInput(schema, round);
   }

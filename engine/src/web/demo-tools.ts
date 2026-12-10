@@ -24,15 +24,12 @@ export class DemoTools {
   readonly registry = new ToolRegistry();
   readonly counts = new Map<string, number>();
   readonly files = new Map<string, string>([["README.md", "# Aurora workspace\nA small application with persistent image references.\n"], ["src/app.ts", "export const title = 'Aurora';\nexport const ready = true;\n"]]);
-  readonly artifacts = new Map<string, Record<string, unknown>>();
   currentTask = "";
   currentAgent = "";
   currentTerminal = "";
-  currentArtifact = "";
   currentVideo = "";
   firstImage = "";
   latestImage = "";
-  firstImageUrl = "";
   private imageNumber = 0;
   private readonly terminals = new Map<string, { store: TerminalOutputStore; owner: string; started: number; offset: number; polls: number; command: string; done?: boolean }>();
   private readonly taskIds = new Set<string>();
@@ -69,7 +66,7 @@ export class DemoTools {
     for (const [name, original] of implementations) {
       // Scripted demonstrations must not fabricate real framework feedback or enable its prompt.
       if (name === "framework_feedback") continue;
-      if (["expose_downloads", "expose_videos", "revoke_videos", "open_xhs_artifact_editor", "read_xhs_artifact"].includes(name)) this.resourceTools.set(name, original);
+      if (["expose_downloads", "expose_videos", "revoke_videos"].includes(name)) this.resourceTools.set(name, original);
       const tool: Tool<any> = {
         ...original,
         metadata: { ...original.metadata, concurrent: false, shouldDefer: false, visible: true },
@@ -162,13 +159,10 @@ export class DemoTools {
         if (!Array.isArray(input.paths) || input.paths.some((file: string) => path.resolve(file) !== allowed)) throw new Error("Demo can only publish its own fixtures");
       }
       if (name === "revoke_videos" && input.ids.some((id: string) => !this.videoIds.has(id))) throw new Error("Demo can only revoke its own video links");
-      if (name === "read_xhs_artifact" && !this.artifacts.has(input.id)) throw new Error("Demo can only read its own editor");
-      if (name === "open_xhs_artifact_editor" && input.artifact_id && !this.artifacts.has(input.artifact_id)) throw new Error("Demo can only update its own editor");
       const normalized = resource.validate ? resource.validate(input, context) : input;
       const result = resource.call ? await resource.call(normalized, context, options) : await resource.execute!(normalized, context);
       const output = result.output as any;
       if (name === "expose_videos" && result.ok) for (const video of output.videos) { this.currentVideo = video.id; this.videoIds.add(video.id); }
-      if (name === "open_xhs_artifact_editor" && result.ok) { this.currentArtifact = output.artifact.id; this.artifacts.set(this.currentArtifact, input.payload); }
       return result;
     }
     return { ok: true, output: { simulated: true, tool: name, input, note: "仅模拟结果，不执行外部操作。" } };
@@ -190,7 +184,6 @@ export class DemoTools {
     const stored = await context.imageStore!.persistMessage(message);
     const block = stored.blocks.find(b => b.type === "image")!;
     this.latestImage = block.imageId!; this.firstImage ||= block.imageId!;
-    this.firstImageUrl ||= `/api/images/by-id/${encodeURIComponent(block.imageId!)}?sessionId=${encodeURIComponent(context.session!.sessionId)}`;
     return { ok: true, output: { provider: "openai", simulated: true, model: "demo", mode: input.mode ?? "generate", prompt: input.prompt, semanticName: input.semanticName, size: "960x540", quality: "auto", outputFormat: "png", background: "opaque", images: [{ index: 0, imageId: block.imageId, imageAlias: block.imageAlias, label: block.label, storagePath: block.storage?.path, base64: block.data, mimeType: block.mimeType, width: 960, height: 540 }], warnings: [] } };
   }
 

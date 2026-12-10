@@ -10,12 +10,12 @@ test('persists global and per-session plugin choices', async (t) => {
   t.after(() => fsp.rm(root, { recursive: true, force: true }));
   const file = path.join(root, 'plugins.json');
   const settings = await createWebPluginSettings(file);
-  await settings.setGlobalEnabled(['xhs-artifact']);
-  await settings.setSessionOverrides('session-1', { downloads: false, 'xhs-artifact': true });
+  await settings.setGlobalEnabled(['video-share']);
+  await settings.setSessionOverrides('session-1', { downloads: false, 'video-share': true });
 
   const restored = await createWebPluginSettings(file);
-  assert.deepEqual(restored.globalEnabledIds(), ['xhs-artifact']);
-  assert.deepEqual(restored.sessionOverrides('session-1'), { downloads: false, 'xhs-artifact': true });
+  assert.deepEqual(restored.globalEnabledIds(), ['video-share']);
+  assert.deepEqual(restored.sessionOverrides('session-1'), { downloads: false, 'video-share': true });
   await restored.setSessionOverrides('session-1', {});
   assert.deepEqual(restored.sessionOverrides('session-1'), {});
 });

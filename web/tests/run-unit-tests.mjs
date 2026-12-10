@@ -58,7 +58,6 @@ const files = [
   'plugins.test.mjs',
   'plugins/downloads/downloads.test.mjs',
   'plugins/video-share/video-share.test.mjs',
-  'plugins/xhs-artifact/version.test.mjs',
   'prompt-library.test.mjs',
   'prompt-usage.test.mjs',
   'runtime-router-cleanup.test.mjs',

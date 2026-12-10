@@ -199,12 +199,6 @@ test("installed resource plugins use real local stores and every registered tool
   const media = await fetch(new URL(video.mediaUrl, origin));
   assert.equal(media.status, 200);
   assert.equal((await media.arrayBuffer()).byteLength, Buffer.from((await import('../../src/web/demo-video.js')).DEMO_VIDEO_BASE64, 'base64').length);
-  for (const result of results.filter(result => result.name === 'open_xhs_artifact_editor')) {
-    const artifact = result.output.artifact;
-    const saved = await fetch(`${origin}/api/xhs-artifacts/${artifact.id}?sessionId=${encodeURIComponent(f.engine.snapshot().session!.sessionId)}`);
-    assert.equal(saved.status, 200);
-    assert.ok(await saved.json());
-  }
 });
 
 test("stopping during startup prevents all simulated responses and leaves no busy reservation", async t => {

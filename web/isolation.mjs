@@ -109,7 +109,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
     const workRoot = path.join(workspaceRoot, 'users', user.username);
     await fs.mkdir(sessionsRoot, { recursive: true, mode: 0o700 });
     const pluginEnv = { ...process.env };
-    for (const key of ['NEO_DOWNLOADS_DIR', 'NEO_VIDEO_SHARE_DIR', 'NEO_XHS_ARTIFACTS_DIR']) delete pluginEnv[key];
+    for (const key of ['NEO_DOWNLOADS_DIR', 'NEO_VIDEO_SHARE_DIR']) delete pluginEnv[key];
     const settings = await createWebPluginSettings(path.join(root, 'plugins.json'));
     const tools = await createWebToolSettings(path.join(root, 'tools.json'));
     const pluginHost = await pluginManager.createHost({

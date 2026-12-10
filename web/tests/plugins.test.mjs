@@ -39,21 +39,28 @@ test('core loader discovers the plugin resource directory', async () => {
     appDataDir: path.resolve('.neoctl-web', 'test-plugin-data'),
     env: {},
   });
-  assert.deepEqual(catalog.map((plugin) => plugin.id), ['downloads', 'video-share', 'xhs-artifact']);
+  assert.deepEqual(catalog.map((plugin) => plugin.id), ['downloads', 'video-share']);
   assert.deepEqual(catalog.flatMap((plugin) => plugin.tools.map((tool) => tool.name)), [
     'expose_downloads',
     'expose_videos',
     'revoke_videos',
-    'open_xhs_artifact_editor',
-    'read_xhs_artifact',
   ]);
   const host = createWebPluginHost({ plugins: catalog });
   assert.deepEqual(host.ids, ['downloads', 'video-share']);
-  assert.ok(!host.tools.some((tool) => tool.name.includes('xhs')));
-  assert.equal(host.runtimePlugins('session-1').externalPlugins.find((plugin) => plugin.id === 'xhs-artifact').globallyEnabled, false);
-  assert.deepEqual(host.promptSections, catalog.filter((plugin) => plugin.id !== 'xhs-artifact').flatMap((plugin) => plugin.promptSections || []));
-  const enabledHost = createWebPluginHost({ plugins: catalog, enabled: 'xhs-artifact' });
-  assert.deepEqual(enabledHost.ids, ['xhs-artifact']);
-  const runtimePlugin = enabledHost.runtimePlugins('session-1').externalPlugins.find((plugin) => plugin.id === 'xhs-artifact');
-  assert.equal(typeof runtimePlugin.presentToolResult, 'function');
+});
+
+test('a plugin marked defaultEnabled false stays off until explicitly enabled', async () => {
+  const catalog = await loadNeoPlugins({ directories: path.resolve('plugins'), appDataDir: path.resolve('.neoctl-web', 'test-plugin-data'), env: {} });
+  // An opt-in copy of a shipped plugin, with its own id and tool names.
+  const source = catalog.find((plugin) => plugin.id === 'video-share');
+  const optIn = { ...source, id: 'opt-in', name: 'Opt-in', defaultEnabled: false, tools: source.tools.map((tool) => ({ ...tool, name: `opt_in_${tool.name}` })) };
+  const plugins = [...catalog, optIn];
+  const host = createWebPluginHost({ plugins });
+  assert.deepEqual(host.ids, ['downloads', 'video-share']);
+  assert.ok(!host.tools.some((tool) => tool.name.startsWith('opt_in_')));
+  assert.equal(host.runtimePlugins('session-1').externalPlugins.find((plugin) => plugin.id === 'opt-in').globallyEnabled, false);
+  assert.deepEqual(host.promptSections, catalog.flatMap((plugin) => plugin.promptSections || []));
+  const enabledHost = createWebPluginHost({ plugins, enabled: 'opt-in' });
+  assert.deepEqual(enabledHost.ids, ['opt-in']);
+  assert.ok(enabledHost.tools.every((tool) => tool.name.startsWith('opt_in_')));
 });
