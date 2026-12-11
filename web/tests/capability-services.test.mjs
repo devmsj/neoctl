@@ -1,15 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { DEFAULT_SERVICES, chooseImageService, chooseSearchPrimary, chooseSearchServices, findService, imageServiceForModel, searchConnectionService, serviceCatalog, withServices } from '../src/capability-services.mjs'
+import { DEFAULT_SERVICES, chooseImageService, chooseSearchService, findService, imageServiceForModel, searchConnectionService, serviceCatalog, withServices } from '../src/capability-services.mjs'
 
 const catalog = DEFAULT_SERVICES
 
 test('legacy compositions read the same as on the server', () => {
-  assert.deepEqual(withServices({ image: { model: 'gpt-image-2' }, search: { model: 'gpt-4.1-mini', exa: true } }).search.services, ['openai', 'exa'])
+  assert.equal(withServices({ image: { model: 'gpt-image-2' }, search: { model: 'gpt-4.1-mini', exa: true } }).search.service, 'openai')
+  assert.equal(withServices({ image: {}, search: { model: '', exa: true } }).search.service, 'exa')
   assert.equal(withServices({ image: { model: 'gpt-image-2' }, search: {} }).image.service, 'openai-images')
   const off = withServices({ image: { model: '' }, search: { model: '', exa: false } })
-  assert.deepEqual([off.image.service, off.search.services, 'exa' in off.search], ['', [], false])
-  const current = { image: { service: '', model: '' }, search: { services: ['exa'], model: '' } }
+  assert.deepEqual([off.image.service, off.search.service, 'exa' in off.search], ['', '', false])
+  const listed = withServices({ image: {}, search: { services: ['exa', 'openai'], model: 'gpt-4.1-mini' } })
+  assert.deepEqual([listed.search.service, listed.search.model, 'services' in listed.search], ['exa', '', false], 'an ordered list keeps its first service')
+  const current = { image: { service: '', model: '' }, search: { service: 'exa', model: '' } }
   assert.deepEqual(withServices(current), current, 'current compositions are unchanged')
 })
 
@@ -29,18 +32,13 @@ test('choosing an image service keeps an accepted model, otherwise takes an avai
   assert.deepEqual(chooseImageService({ service: 'openai-images', model: 'gpt-image-2' }, undefined, []), { service: '', model: '' })
 })
 
-test('search keeps a primary and an optional fallback; the model goes with the service that uses it', () => {
-  const search = { services: ['openai', 'exa'], model: 'gpt-4.1-mini' }
-  assert.deepEqual(chooseSearchServices(catalog, search, 'exa', 'openai'), { services: ['exa', 'openai'], model: 'gpt-4.1-mini' })
-  assert.deepEqual(chooseSearchServices(catalog, search, 'exa', ''), { services: ['exa'], model: '' })
-  assert.deepEqual(chooseSearchServices(catalog, search, 'openai', 'openai'), { services: ['openai'], model: 'gpt-4.1-mini' }, 'no duplicate')
-  assert.deepEqual(chooseSearchServices(catalog, search, '', 'exa'), { services: [], model: '' }, 'no fallback without a primary')
-  assert.equal(searchConnectionService(catalog, { services: ['exa', 'openai'] })?.id, 'openai')
-})
-
-test('making the fallback the primary swaps the two', () => {
-  const search = { services: ['openai', 'exa'], model: 'gpt-4.1-mini' }
-  assert.deepEqual(chooseSearchPrimary(catalog, search, 'exa'), { services: ['exa', 'openai'], model: 'gpt-4.1-mini' })
-  assert.deepEqual(chooseSearchPrimary(catalog, { services: ['exa'], model: '' }, 'openai'), { services: ['openai'], model: '' })
-  assert.deepEqual(chooseSearchPrimary(catalog, search, ''), { services: [], model: '' })
+test('search uses one service; the model stays only with the service that uses it', () => {
+  const search = { service: 'openai', model: 'gpt-4.1-mini' }
+  assert.deepEqual(chooseSearchService(catalog, search, 'exa'), { service: 'exa', model: '' })
+  assert.deepEqual(chooseSearchService(catalog, search, 'openai'), search)
+  assert.deepEqual(chooseSearchService(catalog, search, 'claude'), { service: 'claude', model: '' }, 'an OpenAI model does not carry over to Claude')
+  assert.equal(searchConnectionService(catalog, { service: 'claude' })?.protocol, 'anthropic')
+  assert.deepEqual(chooseSearchService(catalog, search, ''), { service: '', model: '' })
+  assert.equal(searchConnectionService(catalog, { service: 'openai' })?.id, 'openai')
+  assert.equal(searchConnectionService(catalog, { service: 'exa' }), undefined)
 })

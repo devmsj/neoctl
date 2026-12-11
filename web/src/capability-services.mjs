@@ -3,7 +3,7 @@
 // that predates it.
 export const DEFAULT_SERVICES = Object.freeze({
   image: [{ id: 'openai-images', label: 'OpenAI Images', protocol: 'openai', models: ['gpt-image-2.5-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2'], defaultModel: 'gpt-image-2.5-sunburst' }],
-  search: [{ id: 'openai', label: 'OpenAI', protocol: 'openai' }, { id: 'exa', label: 'Exa' }],
+  search: [{ id: 'openai', label: 'OpenAI', protocol: 'openai' }, { id: 'claude', label: 'Claude', protocol: 'anthropic' }, { id: 'deepseek', label: 'DeepSeek', usesConnection: true }, { id: 'exa', label: 'Exa' }],
 })
 
 export function serviceCatalog(published) {
@@ -18,16 +18,26 @@ export const imageServiceModels = catalog => [...new Set(catalog.image.flatMap(s
 /** The image service accepting a model, if any. */
 export const imageServiceForModel = (catalog, model) => catalog.image.find(s => (s.models || []).includes(String(model ?? '').trim()))
 
-/** The enabled search service that calls through a connection and owns search.model. */
-export const searchConnectionService = (catalog, search) => (search?.services || []).map(id => findService(catalog, 'search', id)).find(s => s?.protocol)
+/** The search service when it calls through a connection and owns search.model. */
+export const searchConnectionService = (catalog, search) => {
+  const s = findService(catalog, 'search', search?.service)
+  return s?.protocol ? s : undefined
+}
 
-/** Same meaning as the engine's migration: an image model meant OpenAI Images; a search model meant OpenAI, then Exa. */
-export function withServices(composition) {
+/**
+ * Same meaning as the engine's migration: an image model meant OpenAI Images; a search model meant OpenAI search,
+ * otherwise the Exa switch meant Exa; an ordered search list keeps its first entry.
+ */
+export function withServices(composition, catalog = DEFAULT_SERVICES) {
   const c = JSON.parse(JSON.stringify(composition || {}))
   c.image = { ...c.image }
   c.search = { ...c.search }
   if (typeof c.image.service !== 'string') c.image.service = String(c.image.model || '').trim() ? 'openai-images' : ''
-  if (!Array.isArray(c.search.services)) c.search.services = [...(String(c.search.model || '').trim() ? ['openai'] : []), ...(c.search.exa !== false ? ['exa'] : [])]
+  if (typeof c.search.service !== 'string') {
+    c.search.service = Array.isArray(c.search.services) ? c.search.services[0] || '' : String(c.search.model || '').trim() ? 'openai' : c.search.exa !== false ? 'exa' : ''
+    if (!searchConnectionService(catalog, c.search)) c.search.model = ''
+  }
+  delete c.search.services
   delete c.search.exa
   return c
 }
@@ -44,15 +54,9 @@ export function chooseImageService(image, service, available) {
   return { ...next, model: available.includes(service.defaultModel) ? service.defaultModel : available[0] || service.defaultModel || '' }
 }
 
-/** A new primary: if it was the fallback, the old primary becomes the fallback (a swap). */
-export function chooseSearchPrimary(catalog, search, primary) {
-  const [current, fallback] = search.services || []
-  return chooseSearchServices(catalog, search, primary, primary && primary === fallback ? current : fallback)
-}
-
-/** Primary and fallback search services; the model goes when no remaining service uses one. */
-export function chooseSearchServices(catalog, search, primary, fallback) {
-  const services = [...new Set([primary, primary ? fallback : ''].filter(Boolean))]
-  const next = { ...search, services }
-  return searchConnectionService(catalog, next) ? next : { ...next, model: '' }
+/** One search service; the model stays only when the new service calls through the same protocol. */
+export function chooseSearchService(catalog, search, id) {
+  const next = { ...search, service: id || '' }
+  const before = searchConnectionService(catalog, search), after = searchConnectionService(catalog, next)
+  return after && after.protocol === before?.protocol ? next : { ...next, model: '' }
 }

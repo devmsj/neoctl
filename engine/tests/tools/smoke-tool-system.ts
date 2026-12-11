@@ -423,10 +423,10 @@ async function main(): Promise<void> {
     webSearchDefaultsToOpenAIWithoutConfig: fallbackSearchProvider.name === "openai",
     webSearchResponsesUrlAddsV1: openAIResponsesUrl("https://api.openai.com") === "https://api.openai.com/v1/responses",
     webSearchResponsesUrlPreservesV1: openAIResponsesUrl("https://api.openai.com/v1/") === "https://api.openai.com/v1/responses",
-    webSearchPromptStatesServices: searchToolPrompt.includes("Search services: openai (default), exa."),
+    webSearchHasNoServiceChoice: !searchToolPrompt.includes("\"provider\"") && !searchToolPrompt.includes("(default)"),
     webSearchPromptStatesFactsOnly: !searchToolPrompt.includes("only when") && !searchToolPrompt.includes("OpenAI is the default provider"),
     imageCreateOnlyToolName: imageTool.name === "image_create" && !imageToolPrompt.includes("draw_image") && !imageToolPrompt.includes("generate_image") && !imageToolPrompt.includes("image2"),
-    imageCreateDefaultsToGptImage25: imageDefaultValidation?.ok === true && imageDefaultValidation.value.model === "gpt-image-2.5-sunburst" && imageDefaultValidation.value.quality === "auto" && imageToolPrompt.includes("gpt-image-2"),
+    imageCreateDefaultsToGptImage25: imageDefaultValidation?.ok === true && imageDefaultValidation.value.model === "gpt-image-2.5-sunburst" && imageDefaultValidation.value.quality === "auto" && !/gpt-image|openai/i.test(imageToolPrompt),
     imageCreateDefaultTimeoutIsSixMinutes: DEFAULT_IMAGE_TIMEOUT_MS === 360_000,
     imageCreateRejectsGptImage1: imageLegacyModelValidation?.ok === false && imageLegacyModelValidation.message.includes("gpt-image-2") && !imageToolPrompt.includes("gpt-image-1"),
     imageCreateEditAcceptsStableImageId:

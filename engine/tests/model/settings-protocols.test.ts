@@ -77,7 +77,7 @@ test("child boundary adopts new plan without mutating original tools", () => {
   const boundary = agentSettingsBoundary(); boundary.start();
   assert.equal(boundary.beforeTurn(), undefined);
   const c = structuredClone(s.composition); delete c.order; c.main.protocol = "responses"; c.main.model = "deepseek-custom"; c.main.effort = "ultra";
-  c.image.api = ""; c.search.api = ""; c.image.service = ""; c.image.model = ""; c.search.model = ""; c.search.services = [];
+  c.image.api = ""; c.search.api = ""; c.image.service = ""; c.image.model = ""; c.search.model = ""; c.search.service = "";
   s = store.apply(s.revision, c);
   assert.equal(publishModelSettings().deferred, true);
   const update = boundary.beforeTurn();

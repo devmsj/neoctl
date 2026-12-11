@@ -1,6 +1,6 @@
 import type { Tool } from "../tools/tool.js";
 import { createOpenAIImageGenerationTool, DEFAULT_IMAGE_TIMEOUT_MS } from "../tools/builtins/image-generation-tool.js";
-import { createExaSearchProvider, createOpenAISearchProvider, type SearchProvider, type SearchProviderResult } from "../tools/builtins/search-providers.js";
+import { createClaudeSearchProvider, createDeepSeekSearchProvider, createExaSearchProvider, createOpenAISearchProvider, type SearchProvider, type SearchProviderResult } from "../tools/builtins/search-providers.js";
 import type { ApiConnection, Composition } from "../model/settings-store.js";
 import { CAPABILITY_SERVICES, findService, type ServiceCapability } from "./catalog.js";
 
@@ -33,8 +33,21 @@ const SEARCH_RUNTIMES: Record<string, SearchServiceRuntime> = {
       if (!raw?.output?.some(x => x.type === "web_search_call")) throw new Error("网关未提供 web_search 调用记录，不能确认原生搜索能力。");
     },
   },
+  claude: {
+    createProvider: ({ connection, search, integer }) => createClaudeSearchProvider({
+      apiKey: connection?.key, baseUrl: connection?.baseUrl, model: search.model,
+      maxOutputTokens: integer(search.tokens, "搜索 Token"), timeoutMs: integer(search.timeout, "搜索超时"),
+    }),
+    verify(result) {
+      const raw = result.raw as { content?: Array<{ type?: string; content?: unknown }> };
+      if (!raw?.content?.some(x => x.type === "web_search_tool_result" && Array.isArray(x.content))) throw new Error("网关未返回 web_search 结果，不能确认 Claude 原生搜索能力。");
+    },
+  },
+  deepseek: {
+    createProvider: ({ connection, search, integer }) => createDeepSeekSearchProvider({ apiKey: connection?.key, baseUrl: connection?.baseUrl, timeoutMs: integer(search.timeout, "搜索超时") }),
+  },
   exa: {
-    createProvider: ({ search, integer }) => createExaSearchProvider({ mcpUrl: search.exaUrl, toolName: search.exaTool, timeoutMs: integer(search.exaTimeout, "Exa 超时") }),
+    createProvider: ({ search, integer }) => createExaSearchProvider({ apiKey: search.exaKey, mcpUrl: search.exaUrl, toolName: search.exaTool, timeoutMs: integer(search.exaTimeout, "Exa 超时") }),
   },
 };
 

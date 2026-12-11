@@ -14,7 +14,7 @@ test.after(() => { if (previous === undefined) delete process.env.NEO_MODEL_CONF
 const conn = (id: string, protocols: ApiConnection["protocols"], models: string[]): ApiConnection => ({ id, name: id, kind: protocols![0]!, protocols, baseUrl: `https://${id}.invalid`, key: "k", models });
 const composition = (order: Composition["order"], main: string, image = "", search = ""): Composition => ({
   order, main: { api: "", model: main, effort: "high" }, image: { service: image ? "openai-images" : "", api: "", model: image },
-  search: { services: search ? ["openai"] : [], api: "", model: search, toolType: "web_search", exaUrl: "https://mcp.exa.ai/mcp", exaTool: "web_search_exa" },
+  search: { service: search ? "openai" : "", api: "", model: search, toolType: "web_search", exaUrl: "https://mcp.exa.ai/mcp", exaTool: "web_search_exa" },
 });
 
 test("top-most enabled connection that lists the model wins; disabled or unlisted connections are skipped", () => {
@@ -38,7 +38,7 @@ test("search and image only use OpenAI-compatible routes; Anthropic main uses Me
   const c = composition([{ id: "x", enabled: true }, { id: "y", enabled: true }], "claude-haiku-5-5", "", "gpt-6.1-sol");
   assert.equal(routeModel("gpt-6.1-sol", c, [anth, oa], "openai")?.connection.id, "y");
   assert.equal(compositionModelConfig(c, [anth, oa])?.provider, "anthropic");
-  assert.deepEqual([...compositionProviders(c, [anth, oa]).searchProviders.keys()], ["openai"]);
+  assert.equal(compositionProviders(c, [anth, oa]).searchService, "openai");
 });
 
 test("session model switch routes to that model's own connection without failover", () => {
@@ -61,9 +61,9 @@ test("legacy explicit-api state migrates to a priority list; apply snapshots ena
   let s = store.read()!;
   assert.deepEqual(s.composition.order, [{ id: "a", enabled: true }, { id: "b", enabled: false }]);
   assert.ok(s.connections.every(x => x.models!.includes("gpt-6.1-sol") && x.models!.includes("gpt-image-2.5-sunburst") && !x.models!.includes("claude-haiku-5-5")), "first migration keeps the protocol-wide model list");
-  // Services: image had no connection (off); search used OpenAI with the Exa switch on.
+  // Services: image had no connection (off); search used OpenAI (the Exa fallback switch is dropped).
   assert.equal(s.composition.image.service, "");
-  assert.deepEqual(s.composition.search.services, ["openai", "exa"]);
+  assert.equal(s.composition.search.service, "openai");
   assert.equal("exa" in s.composition.search, false);
   s = store.saveConnection(s.revision, { ...s.connections[1]!, models: [] });
   assert.equal(s.composition.image.model, "", "image generation was off");

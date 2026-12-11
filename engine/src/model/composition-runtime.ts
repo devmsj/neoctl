@@ -69,7 +69,7 @@ export function sessionModelIdentity(model: string, applied: { composition: Comp
 
 /**
  * The image_create and web_search tools of a composition, built from its chosen services (services/catalog.ts).
- * A capability with no service has no tool. searchProviders: each enabled search service, in order.
+ * A capability with no service has no tool.
  */
 export function compositionProviders(c: Composition, connections: ApiConnection[]) {
   c = resolveComposition(migrateServices(structuredClone(c)), connections);
@@ -83,22 +83,15 @@ export function compositionProviders(c: Composition, connections: ApiConnection[
   const image = imageInfo && c.image.model.trim() && (!imageInfo.protocol || c.image.api)
     ? imageServiceRuntime(imageInfo.id).createTool({ connection: connectionFor(c.image.api, imageInfo.protocol), model: c.image.model, timeoutMs: optionalInteger(c.image.timeout, "图片超时") })
     : undefined;
-  const searchProviders = new Map<string, SearchProvider>();
-  for (const id of c.search.services) {
-    const info = findService("search", id);
-    if (!info || (info.protocol && !c.search.api)) continue;
-    searchProviders.set(info.id, searchServiceRuntime(info.id).createProvider({ connection: connectionFor(c.search.api, info.protocol), search: c.search, integer: optionalInteger }));
-  }
-  const ids = [...searchProviders.keys()];
-  const search = ids.length ? createSearchTool({
-    services: ids,
-    resolveProvider(name) {
-      const id = name?.trim() ? findService("search", name)?.id : ids[0], p = id && searchProviders.get(id);
-      if (!p) throw new Error(`Search service ${name} is not configured. Configured: ${ids.join(", ")}.`);
-      return p;
-    },
-  }) : undefined;
-  return { image, search, searchProviders };
+  const searchInfo = findService("search", c.search.service);
+  const searchConnection = searchInfo?.usesConnection ? connections.find(a => a.id === c.search.api) : connectionFor(c.search.api, searchInfo?.protocol);
+  const searchProvider: SearchProvider | undefined = searchInfo && (!(searchInfo.protocol || searchInfo.usesConnection) || searchConnection)
+    ? searchServiceRuntime(searchInfo.id).createProvider({ connection: searchConnection, search: c.search, integer: optionalInteger })
+    : undefined;
+  // The model sees one web_search tool; which service answers stays in the framework. Failures reach the model
+  // as a category, and the model decides what to do next.
+  const search = searchProvider ? createSearchTool({ provider: searchProvider }) : undefined;
+  return { image, search, searchProvider, searchService: searchProvider ? searchInfo!.id : undefined };
 }
 export function registerCompositionTools(tools: ToolRegistry, c: Composition, connections: ApiConnection[]): void {
   const providers = compositionProviders(c, connections);

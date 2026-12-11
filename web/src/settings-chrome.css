@@ -13,6 +13,11 @@
 }
 :root[data-theme] :is(.panel-page, [role='dialog']) button.settings-save-button:disabled,
 :root[data-theme] .settings-page button.settings-icon-button:disabled { opacity: .4; cursor: default; }
+/* Service choice in the card head: a compact select, about as wide as a service name. */
+:root[data-theme] .settings-page .settings-card-head > strong { white-space: nowrap; }
+:root[data-theme] [role='dialog'] .label-line > button.key-clear { min-height: 0; padding: 0 2px !important; border: 0 !important; background: transparent !important; box-shadow: none !important; color: var(--chrome-muted) !important; font: inherit; font-size: 12px; cursor: pointer; }
+:root[data-theme] [role='dialog'] .label-line > button.key-clear:hover { color: var(--chrome-danger) !important; }
+:root[data-theme] .settings-page .settings-card-head > .service-select { flex: 0 0 168px; width: 168px; margin-right: 4px; }
 :root[data-theme] :is(.panel-page, [role='dialog']) button.settings-save-button:focus-visible,
 :root[data-theme] .settings-page button.settings-icon-button:focus-visible { outline: 2px solid var(--chrome-accent); outline-offset: 2px; }
 :root[data-theme] .settings-page .plugin-uninstall:hover:not(:disabled) { color: var(--chrome-danger) !important; }
@@ -127,6 +132,7 @@
 }
 @media (max-width: 480px) {
   :root[data-theme] .settings-page .settings-card-head { padding-inline: 12px; }
+  :root[data-theme] .settings-page .settings-card-head > .service-select { flex-basis: 140px; width: 140px; margin-right: 0; }
   :root[data-theme] .settings-page .settings-field-grid { padding: 12px; }
   :root[data-theme] .settings-page .plugin-settings-list { padding-inline: 12px; }
 }

@@ -19,7 +19,9 @@
   background: var(--chrome-bg);
   box-shadow: 0 24px 64px rgb(0 0 0 / 18%), 0 2px 8px rgb(0 0 0 / 8%);
   outline: none;
-  animation: page-modal-enter .24s cubic-bezier(.2, .8, .2, 1) both;
+  /* backwards, not both: a transform kept after the animation would make the modal the containing block
+     of fixed popovers (select menus) and shift them by the modal's offset. */
+  animation: page-modal-enter .24s cubic-bezier(.2, .8, .2, 1) backwards;
 }
 /* Settings hold wider pages (model catalogue, appearance gallery). */
 .page-modal.is-settings { width: min(960px, 100%); }

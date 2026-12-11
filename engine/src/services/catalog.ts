@@ -9,12 +9,14 @@ export type ServiceCapability = "image" | "search";
 export interface ServiceInfo {
   id: string;
   label: string;
-  /** Connection protocol the service calls through, routed by the priority list. Absent: no connection needed. */
+  /** Connection protocol the service calls through, routed by the priority list via its model. */
   protocol?: "openai" | "anthropic";
+  /** Calls with the key of a connection chosen in the service settings, without a model (a plain search API). */
+  usesConnection?: boolean;
   /** Models the service accepts (image services). Absent with a protocol: any general model on that protocol. */
   models?: readonly string[];
   defaultModel?: string;
-  /** Other names the model may use for it. */
+  /** Other ids accepted in settings. */
   aliases?: readonly string[];
 }
 
@@ -24,6 +26,8 @@ export const CAPABILITY_SERVICES: Readonly<Record<ServiceCapability, readonly Se
   ],
   search: [
     { id: "openai", label: "OpenAI", protocol: "openai", aliases: ["gpt"] },
+    { id: "claude", label: "Claude", protocol: "anthropic", aliases: ["anthropic"] },
+    { id: "deepseek", label: "DeepSeek", usesConnection: true },
     { id: "exa", label: "Exa" },
   ],
 };

@@ -1,10 +1,8 @@
 import type { Tool, ToolResult } from "../tool.js";
-import { createSearchProvider, type SearchProvider, type SearchToolInput, type WebSearchResult } from "./search-providers.js";
+import { createSearchProvider, SearchProviderError, withinDomains, type SearchProvider, type SearchToolInput, type WebSearchResult } from "./search-providers.js";
 import { cleanSearchSnippet, cleanSearchUrl, type CleanSearchResult } from "./search-result-text.js";
 
-export interface WebSearchToolInput extends SearchToolInput {
-  provider?: string;
-}
+export type WebSearchToolInput = SearchToolInput;
 
 /** One entry per source: what it is, where it is and what it says. The query is the call input. */
 export interface WebSearchToolOutput {
@@ -12,15 +10,15 @@ export interface WebSearchToolOutput {
   /** Provider prose when it cited no sources. */
   summary?: string;
   truncated?: boolean;
+  /** What failed, without naming the search backend. */
   error?: string;
+  /** The backend's own error, shown to the user; never sent to the model. */
+  detail?: string;
 }
 
 export interface CreateSearchToolOptions {
   provider?: SearchProvider;
-  resolveProvider?: (name?: string) => SearchProvider;
   description?: string;
-  /** Configured search service ids, default first; stated in the description and the provider parameter. */
-  services?: readonly string[];
 }
 
 const SEARCH_DESCRIPTION = "Searches the web for current information. Returns results with title, url and a snippet of what each source says. Local workspace text is covered by file_search.";
@@ -30,29 +28,26 @@ const MAX_NUM_RESULTS = 10;
 const MAX_SUMMARY_CHARS = 4000;
 
 export function createSearchTool(options: CreateSearchToolOptions = {}): Tool<WebSearchToolInput> {
-  const services = options.services?.length ? options.services : ["openai", "exa"];
-  const serviceList = services.map((id, i) => i ? id : `${id} (default)`).join(", ");
   return {
     name: "web_search",
-    description: options.description ?? `${SEARCH_DESCRIPTION} Search services: ${serviceList}.`,
+    description: options.description ?? SEARCH_DESCRIPTION,
     inputSchema: {
       type: "object",
       properties: {
         query: { type: "string", description: "Web search query." },
-        provider: { type: "string", description: `Search service: ${services.join(" or ")}. Default ${services[0]}.` },
         numResults: { type: "integer", description: `Maximum number of results to return, 1-${MAX_NUM_RESULTS}. Defaults to ${DEFAULT_NUM_RESULTS}.` },
         includeDomains: {
           type: "array",
           items: { type: "string" },
-          description: "Optional list of domains to include, such as openai.com.",
+          description: "Optional list of domains to include, such as example.com.",
         },
         excludeDomains: {
           type: "array",
           items: { type: "string" },
           description: "Optional list of domains to exclude.",
         },
-        startPublishedDate: { type: "string", description: "Optional earliest published date filter, YYYY-MM-DD when supported by the provider." },
-        endPublishedDate: { type: "string", description: "Optional latest published date filter, YYYY-MM-DD when supported by the provider." },
+        startPublishedDate: { type: "string", description: "Optional earliest published date, YYYY-MM-DD. Applied on a best-effort basis." },
+        endPublishedDate: { type: "string", description: "Optional latest published date, YYYY-MM-DD. Applied on a best-effort basis." },
       },
       required: ["query"],
       additionalProperties: false,
@@ -62,13 +57,12 @@ export function createSearchTool(options: CreateSearchToolOptions = {}): Tool<We
       concurrent: true,
       visible: true,
       maxResultSizeChars: 24000,
-      searchHint: "web search via provider backend",
+      searchHint: "web search",
     },
     validate(input) {
       const record = input as Partial<WebSearchToolInput>;
       return {
         query: record.query ?? "",
-        provider: record.provider,
         numResults: record.numResults ?? DEFAULT_NUM_RESULTS,
         includeDomains: record.includeDomains,
         excludeDomains: record.excludeDomains,
@@ -78,7 +72,6 @@ export function createSearchTool(options: CreateSearchToolOptions = {}): Tool<We
     },
     validateInput(input) {
       if (!input.query.trim()) return { ok: false, message: "search.query cannot be empty" };
-      if (input.provider !== undefined && !input.provider.trim()) return { ok: false, message: "search.provider cannot be empty" };
       if (!Number.isInteger(input.numResults) || input.numResults < 1 || input.numResults > MAX_NUM_RESULTS) {
         return { ok: false, message: `search.numResults must be between 1 and ${MAX_NUM_RESULTS}` };
       }
@@ -94,30 +87,31 @@ export function createSearchTool(options: CreateSearchToolOptions = {}): Tool<We
     async call(input, context, callOptions): Promise<ToolResult> {
       let provider: SearchProvider;
       try {
-        provider = options.resolveProvider ? options.resolveProvider(input.provider) : options.provider ?? createSearchProvider({ provider: input.provider }, process.env);
+        provider = options.provider ?? createSearchProvider({}, process.env);
       } catch (error) {
         return {
           ok: false,
-          output: { error: error instanceof Error ? error.message : String(error) } satisfies WebSearchToolOutput,
+          output: { error: searchFailureText(error), detail: error instanceof Error ? error.message : String(error) } satisfies WebSearchToolOutput,
         };
       }
 
       callOptions.onProgress?.({ toolName: "web_search", message: `Searching the web with ${provider.name}` });
       try {
         const providerResult = await provider.search(input, context.abortSignal);
-        const output = searchOutput(providerResult.results);
+        // Domain filters hold whichever service answered: some apply them only partly or as a hint.
+        const output = searchOutput(providerResult.results.filter(r => !r.url || withinDomains(r.url, input.includeDomains, input.excludeDomains)));
         return { ok: true, output, summary: output.summary ? "search summary" : `${output.results?.length ?? 0} web result(s)` };
       } catch (error) {
-        const providerName = provider.name;
         return {
           ok: false,
-          output: { error: `${providerName}: ${error instanceof Error ? error.message : String(error)}` } satisfies WebSearchToolOutput,
+          output: { error: searchFailureText(error), detail: `${provider.name}: ${error instanceof Error ? error.message : String(error)}` } satisfies WebSearchToolOutput,
         };
       }
     },
     mapResult(result, request) {
-      if (request.input && typeof request.input === "object" && typeof (request.input as { maxResultChars?: unknown }).maxResultChars === "number") return result.output;
-      return shrinkSearchOutputForTransport(result.output, 21_000);
+      const output = withoutDetail(result.output);
+      if (request.input && typeof request.input === "object" && typeof (request.input as { maxResultChars?: unknown }).maxResultChars === "number") return output;
+      return shrinkSearchOutputForTransport(output, 21_000);
     },
   };
 }
@@ -147,6 +141,23 @@ function isSearchOutput(value: unknown): value is WebSearchToolOutput {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
   return Array.isArray(record.results) || typeof record.summary === "string";
+}
+
+/** What the model learns about a failure: its category, never the backend or its raw message. */
+function searchFailureText(error: unknown): string {
+  const kind = error instanceof SearchProviderError ? error.kind : undefined;
+  if (kind === "transient") return "Web search is temporarily unavailable (rate limit, server or network error).";
+  if (kind === "timeout") return "Web search timed out.";
+  if (kind === "config") return "Web search is not configured correctly.";
+  if (kind === "cancelled") return "Web search was cancelled.";
+  if (kind === "rejected") return `Web search rejected the request${(error as SearchProviderError).reason ? `: ${(error as SearchProviderError).reason}` : ""}.`;
+  return "Web search failed.";
+}
+
+function withoutDetail(output: unknown): unknown {
+  if (!output || typeof output !== "object" || Array.isArray(output) || !("detail" in output)) return output;
+  const { detail: _detail, ...rest } = output as WebSearchToolOutput;
+  return rest;
 }
 
 function trimText(value: string, maxChars: number): string {

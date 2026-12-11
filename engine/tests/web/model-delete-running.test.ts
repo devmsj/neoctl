@@ -37,7 +37,7 @@ for (const target of ["model", "connection"] as const) test(`confirmed ${target}
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const store = new ModelSettingsStore(); let state = store.initialize(process.env);
-    const c = structuredClone(state.composition); c.image.service = ""; c.image.model = ""; c.search.model = ""; c.search.services = [];
+    const c = structuredClone(state.composition); c.image.service = ""; c.image.model = ""; c.search.model = ""; c.search.service = "";
     state = store.apply(state.revision, c);
     const runtime = await createWebRuntime({ cwd: home, resume: false });
     const repl = new WebRepl(runtime);

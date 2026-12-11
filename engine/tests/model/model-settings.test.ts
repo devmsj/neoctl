@@ -82,14 +82,14 @@ test("protocol/capability validation, reasoning and output constraints", () => {
 test("image and search are independently available with an Anthropic main connection", () => {
   const c = main(); c.main.model = "claude-sonnet-5-5";
   c.image = { service: "openai-images", api: "b", model: "gpt-image-2.5-sunburst" };
-  c.search = { ...c.search, services: ["openai", "exa"], api: "b", model: "gpt-4.1-mini" };
+  c.search = { ...c.search, service: "openai", api: "b", model: "gpt-4.1-mini" };
   const connections = [{ ...api, kind: "anthropic" as const }, { ...api, id: "b" }];
   validateComposition(c, connections);
   const tools = new ToolRegistry(); registerCompositionTools(tools, c, connections);
   assert.ok(tools.get("image_create")); assert.ok(tools.get("web_search"));
   tools.setEnabled("image_create", false); registerCompositionTools(tools, c, connections);
   assert.equal(tools.isEnabled("image_create"), false);
-  c.image.api = ""; c.search.api = ""; c.image.service = ""; c.image.model = ""; c.search.model = ""; c.search.services = [];
+  c.image.api = ""; c.search.api = ""; c.image.service = ""; c.image.model = ""; c.search.model = ""; c.search.service = "";
   registerCompositionTools(tools, c, connections);
   assert.equal(tools.get("image_create"), undefined); assert.equal(tools.get("web_search"), undefined);
 });
@@ -132,14 +132,14 @@ test("search probe requires a real web_search call and sources, independent of m
     res.end(JSON.stringify({ output: [...(real ? [{ type: "web_search_call", status: "completed" }] : []), { type: "message", content: [{ type: "output_text", text: "API docs", annotations: [{ type: "url_citation", url: "https://platform.openai.com/docs", title: "Docs" }] }] }] }));
   });
   try {
-    const c = main(); c.main.model = "unknown"; c.search = { ...c.search, services: ["openai"], api: "a", model: "gpt-4.1-mini" };
+    const c = main(); c.main.model = "unknown"; c.search = { ...c.search, service: "openai", api: "a", model: "gpt-4.1-mini" };
     const connections = [{ ...api, baseUrl: server.url }];
     assert.equal((await testModelComposition(c, connections, ["search"], false))[0]?.ok, false);
     real = true; assert.equal((await testModelComposition(c, connections, ["search"], false))[0]?.ok, true);
-    // Per-service ids; "search" above is the pre-services id of OpenAI search.
+    // "search:<id>" is an older client's id for the same check.
     const [result] = await testModelComposition(c, connections, ["search:openai"], false);
-    assert.deepEqual([result?.id, result?.ok], ["search:openai", true]);
-    await assert.rejects(testModelComposition(c, connections, ["search:bing"], false), /检测项目无效/);
+    assert.deepEqual([result?.id, result?.ok], ["search", true]);
+    await assert.rejects(testModelComposition(c, connections, ["bing"], false), /检测项目无效/);
     await assert.rejects(testModelComposition(c, connections, ["image"], false), /费用/);
   } finally { await server.close(); }
 });

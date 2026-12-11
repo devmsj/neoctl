@@ -62,7 +62,7 @@ test("apply during streaming switches connection/protocol/tools at next API turn
     assert.ok(idle.getActiveModelCatalog().models.find(m => m.id === metadata.id)?.reasoningEfforts?.includes("custom-live"));
     // The connection serves both protocols; listing the Claude model makes its own metadata pick Messages.
     state = store.saveConnection(state.revision, { ...state.connections[0]!, key: "", models: [...(state.connections[0]!.models ?? []), "claude-fable-5-1"] });
-    const c = structuredClone(state.composition); c.main.model = "claude-fable-5-1"; c.image.service = ""; c.image.model = ""; c.search.model = ""; c.search.services = [];
+    const c = structuredClone(state.composition); c.main.model = "claude-fable-5-1"; c.image.service = ""; c.image.model = ""; c.search.model = ""; c.search.service = "";
     state = store.apply(state.revision, c);
     assert.equal(publishModelSettings().deferred, true);
     assert.equal(runtime.engine.getModelSettings().model, "gpt-6.1-sol");

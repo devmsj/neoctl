@@ -56,9 +56,11 @@ for (const theme of ['light', 'dark']) {
       await assertNoNativeControls(p, 'model settings')
       await shot(p, `number-fields-${theme}`)
       // The search parameter dialog: number fields and a disclosure with the app's chevron.
-      await search.locator('[aria-label="搜索服务"]').first().click()
+      await search.getByRole('button', { name: '搜索服务', exact: true }).click()
       await p.getByRole('option', { name: 'OpenAI', exact: true }).click()
-      await search.getByRole('button', { name: '搜索参数', exact: true }).click()
+      // OpenAI search still needs a model: its service dialog opens by itself.
+      await p.getByRole('dialog', { name: 'OpenAI 配置', exact: true }).waitFor()
+      assert.ok(await p.getByRole('combobox', { name: '搜索模型' }).or(p.locator('[aria-label="搜索模型"]')).first().isVisible())
       const details = p.locator('.config-modal details').first()
       await details.locator('summary').click()
       assert.equal(await details.evaluate(el => el.open), true)
