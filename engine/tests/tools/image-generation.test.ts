@@ -20,7 +20,7 @@ const context: ToolUseContext = { agentId: "image-test", tools: new ToolRegistry
 
 for (const model of IMAGE_MODELS) for (const quality of IMAGE_QUALITIES) {
   test(`model/quality contract: ${model} ${quality}`, () => {
-    if (model === "gpt-image-2" && ["xhigh", "max"].includes(quality)) assert.throws(() => normalizeImageInput({ ...base, model, quality }), /only available for 2.5/);
+    if (model === "gpt-image-2" && ["xhigh", "max"].includes(quality)) assert.throws(() => normalizeImageInput({ ...base, model, quality }), /is not available; available: auto, low, medium, high/);
     else assert.equal(normalizeImageInput({ ...base, model, quality }).quality, quality);
   });
 }
@@ -30,7 +30,7 @@ test("defaults, overrides and explicit auto", () => {
   assert.equal(normalizeImageInput({ ...base, model: "gpt-image-2" }).quality, "auto");
   assert.equal(normalizeImageInput(base, "gpt-image-2.5-flare").model, "gpt-image-2.5-flare");
   assert.equal(normalizeImageInput({ ...base, model: "gpt-image-2" }, "gpt-image-2.5-flare").model, "gpt-image-2");
-  assert.throws(() => normalizeImageInput(base, "wrong-model"), /OPENAI_IMAGE_MODEL/);
+  assert.throws(() => normalizeImageInput(base, "wrong-model"), /not configured correctly/);
 });
 for (const size of ["auto", "1024x1024", "1536x1024", "1024x1536", "2048x2048", "3840x2160", "2160x3840", "1024x640", "1440x480", "1040x1024"]) {
   test(`accept size ${size}`, () => assert.equal(validImageSize(size), true));
@@ -46,9 +46,10 @@ const invalid: Record<string, unknown>[] = [
   { outputPath: "a.png", n: 2 }, { outputPath: "" }, { outputDir: "\0bad" }, { useLatestImage: "yes" }, { output_compression: 80 }, { unexpected: true },
 ];
 for (const [i, patch] of invalid.entries()) test(`invalid input ${i}`, () => {
-  assert.throws(() => normalizeImageInput({ ...base, ...patch }), /image_create validation failed for model/);
+  // A caller that passes model itself (not the model-facing schema, which has none) may see model ids.
+  assert.throws(() => normalizeImageInput({ ...base, ...patch }), (e: Error) => /^image_create: /.test(e.message) && ("model" in patch || !/gpt-image/.test(e.message)));
 });
-for (const value of [null, [], 1, "x", undefined]) test(`invalid root ${String(value)}`, () => assert.throws(() => normalizeImageInput(value), /validation failed/));
+for (const value of [null, [], 1, "x", undefined]) test(`invalid root ${String(value)}`, () => assert.throws(() => normalizeImageInput(value), /image_create: /));
 
 test("source validation and references never silently fall back", async () => {
   const tool = createOpenAIImageGenerationTool();
@@ -59,7 +60,7 @@ test("source validation and references never silently fall back", async () => {
   ]) {
     const result = await tool.validateInput!({ ...base, ...patch } as ImageGenerationToolInput, context);
     assert.equal(result.ok, false, JSON.stringify(patch));
-    if (!result.ok) assert.match(result.message, /model gpt-image-2.5-sunburst/);
+    if (!result.ok) { assert.match(result.message, /^image_create: /); assert.doesNotMatch(result.message, /gpt-image/); }
   }
   const valid = await tool.validateInput!({ ...base, mode: "edit", image: source }, context);
   assert.equal(valid.ok, true);
@@ -104,8 +105,8 @@ test("generate verifies bytes, preserves explicit max, warns without failure and
   assert.ok(messages!.blocks.some(b => b.type === "image"));
   const modelText = JSON.stringify(tool.mapResult!(result, { id: "gen", name: tool.name, input: base }));
   assert.ok(modelText.includes("size: requested 1536x1024, got 1x1"), modelText);
-  assert.ok(modelText.includes("not proof of a downgrade"), modelText);
-  for (const omitted of ["MODEL_UNVERIFIED", "\"requested\"", "\"actual\"", "base64"]) assert.ok(!modelText.includes(omitted), omitted);
+  assert.ok(modelText.includes("quality: requested max, got medium (as reported by the generator)"), modelText);
+  for (const omitted of ["MODEL_UNVERIFIED", "\"requested\"", "\"actual\"", "base64", "upstream", "gpt-image", "\"model\""]) assert.ok(!modelText.includes(omitted), omitted);
 });
 
 test("default auto is sent; count and damaged extra images are warnings; repeated labels do not overwrite", async (t) => {
@@ -150,10 +151,10 @@ test("all-invalid output, upstream errors, cancellation and invalid config fail 
   assert.equal((await createOpenAIImageGenerationTool({ apiKey: "test-key", baseUrl: "bad" }).call!(base, ctx, {})).ok, false);
 });
 
-test("runner schema failures include model and field; no network call", async () => {
+test("runner schema failures name the field, not the image model; no network call", async () => {
   const tools = new ToolRegistry(); tools.register(createOpenAIImageGenerationTool());
   const messages = await runToolUseToMessages({ id: "invalid", name: "image_create", input: { description: "Generate the test image", ...base, n: "2" } }, { ...context, tools });
-  const text = JSON.stringify(messages); assert.match(text, /gpt-image-2.5-sunburst/); assert.match(text, /input.n/);
+  const text = JSON.stringify(messages); assert.doesNotMatch(text, /gpt-image/); assert.match(text, /input.n/);
 });
 
 const byteFixtures: { name: string; format: string; transparent: boolean; alphaChannel: boolean; base64: string }[] = JSON.parse(await fs.readFile(new URL("./fixtures/image-bytes.json", import.meta.url), "utf8"));
@@ -316,8 +317,9 @@ for (const model of IMAGE_MODELS) for (const quality of IMAGE_QUALITIES) for (co
   });
 }
 
-test("configured model is identified in early schema errors", async () => {
+test("the configured model stays out of early schema errors", async () => {
   const tools = new ToolRegistry(); tools.register(createOpenAIImageGenerationTool({ model: "gpt-image-2.5-flare" }));
   const result = await runToolUseToMessages({ id: "config", name: "image_create", input: { description: "Generate the test image", ...base, n: "2" } }, { ...context, tools });
-  assert.match(JSON.stringify(result), /gpt-image-2.5-flare/);
+  assert.doesNotMatch(JSON.stringify(result), /gpt-image|flare/);
+  assert.match(JSON.stringify(result), /input.n/);
 });

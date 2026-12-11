@@ -31,9 +31,9 @@ test("image_create tells the model each image's id, actual size/format and path;
   };
   assert.deepEqual(compactImageGenerationOutput(full), {
     images: [{ id: "img_7", label: "cat", size: "1254x1254", format: "png", path: "C:/x/cat.png" }],
-    model: "gpt-image-2.5-sunburst", duration_ms: 52435, warnings: ["size: requested 1536x1024, got 1254x1254"],
-  });
-  assert.deepEqual(compactImageGenerationOutput({ provider: "openai", mode: "edit", model: "m", prompt: "p", requested: {}, duration: 5, warnings: [], error: "HTTP 400" }), { error: "HTTP 400", model: "m", duration_ms: 5 });
+    duration_ms: 52435, warnings: ["size: requested 1536x1024, got 1254x1254"],
+  }, "the image model is not part of what the caller sees");
+  assert.deepEqual(compactImageGenerationOutput({ provider: "openai", mode: "edit", model: "m", prompt: "p", requested: {}, duration: 5, warnings: [], error: "Image generation rejected the request.", detail: "OpenAI image edit HTTP 400: bad" }), { error: "Image generation rejected the request.", duration_ms: 5 });
 });
 
 test("search snippets drop numbering, repeated title/URL lines, labels and citation links; URLs drop tracking", () => {

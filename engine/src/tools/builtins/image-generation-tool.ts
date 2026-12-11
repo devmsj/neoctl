@@ -9,7 +9,7 @@ import { getContextImageStore, imageRegistryForContext, resolveContextImage } fr
 import { getNeoctlHome } from "../../paths.js";
 import type { Tool, ToolResult, ToolUseContext } from "../tool.js";
 import type { Message } from "../../types/messages.js";
-import { DEFAULT_OPENAI_IMAGE_MODEL, IMAGE_EDIT_REFERENCE_GUIDE, IMAGE_INPUT_SCHEMA, IMAGE_SELECTION_GUIDE, normalizeImageInput, imageInputWarnings, imageValidationError, type ImageWarning } from "./image-capabilities.js";
+import { DEFAULT_OPENAI_IMAGE_MODEL, IMAGE_TOOL_DESCRIPTION, imageToolInputSchema, normalizeImageInput, imageInputWarnings, imageValidationError, type ImageWarning } from "./image-capabilities.js";
 import { decodeImageBase64, inspectImageBytes, outputWarnings, type ImageByteMetadata } from "./image-output-verification.js";
 export { DEFAULT_OPENAI_IMAGE_MODEL } from "./image-capabilities.js";
 export type { OpenAIImageModel } from "./image-capabilities.js";
@@ -136,8 +136,11 @@ export const DEFAULT_IMAGE_TIMEOUT_MS = 360_000;
  * image generation is unavailable.
  */
 export function createOpenAIImageGenerationTool(options: CreateOpenAIImageGenerationToolOptions = {}): Tool<ImageGenerationToolInput> {
+  const configured = options.model?.trim();
   const normalize = (value: unknown): ImageGenerationToolInput => {
-    const input = normalizeImageInput(value, options.model?.trim() || process.env.OPENAI_IMAGE_MODEL?.trim()) as unknown as ImageGenerationToolInput;
+    // A configured model is the settings' choice: a model argument from the caller does not override it.
+    const raw = configured && value && typeof value === "object" && !Array.isArray(value) ? { ...(value as Record<string, unknown>), model: undefined } : value;
+    const input = normalizeImageInput(raw, configured || process.env.OPENAI_IMAGE_MODEL?.trim()) as unknown as ImageGenerationToolInput;
     const slug = semanticNameSlug(input.semanticName);
     if (!slug) throw new Error(imageValidationError(input.model!, "semanticName", "must be a meaningful non-generic Chinese or English name"));
     for (const [index, source] of [input.image, ...(input.images ?? [])].filter((v): v is ImageEditInputImage => v !== undefined).entries()) {
@@ -148,8 +151,8 @@ export function createOpenAIImageGenerationTool(options: CreateOpenAIImageGenera
   };
   return {
     name: "image_create",
-    description: `Generates or edits images through the OpenAI Images service. ${IMAGE_SELECTION_GUIDE} Use mode=generate for new images and mode=edit for attached/prior images. The image model does not see this conversation. ${IMAGE_EDIT_REFERENCE_GUIDE} Disclose material output mismatches listed in warnings. On validation failure, report the model and exact parameter reason.`,
-    inputSchema: { ...IMAGE_INPUT_SCHEMA, properties: { ...IMAGE_INPUT_SCHEMA.properties, model: { ...IMAGE_INPUT_SCHEMA.properties!.model, default: options.model?.trim() || process.env.OPENAI_IMAGE_MODEL?.trim() || DEFAULT_IMAGE_MODEL } } },
+    description: IMAGE_TOOL_DESCRIPTION,
+    inputSchema: imageToolInputSchema(configured || process.env.OPENAI_IMAGE_MODEL?.trim() || DEFAULT_IMAGE_MODEL),
     metadata: {
       readOnly: false,
       concurrent: true,
@@ -182,7 +185,8 @@ export function createOpenAIImageGenerationTool(options: CreateOpenAIImageGenera
           ok: false,
           output: {
             provider: "openai",
-            error: "OpenAI image generation requires OPENAI_IMAGE_API_KEY or OPENAI_API_KEY.",
+            error: IMAGE_FAILURE.config,
+            detail: "OpenAI image generation requires OPENAI_IMAGE_API_KEY or OPENAI_API_KEY.",
           },
         };
       }
@@ -218,7 +222,7 @@ export function createOpenAIImageGenerationTool(options: CreateOpenAIImageGenera
             input: { ...input, model },
           });
         const extracted = extractGeneratedImages(response, warnings);
-        if (!extracted.length) throw new Error(`OpenAI returned no usable image data. ${openAIErrorMessage(response) ?? "Expected data[].b64_json containing PNG/JPEG/WebP."}`);
+        if (!extracted.length) throw new ImageRequestError(`OpenAI returned no usable image data. ${openAIErrorMessage(response) ?? "Expected data[].b64_json containing PNG/JPEG/WebP."}`, 200, undefined, IMAGE_FAILURE.empty);
         warnings.push(...outputWarnings(input as unknown as Record<string, unknown>, response, extracted));
         if (input.outputPath && path.extname(input.outputPath).toLowerCase() && path.extname(input.outputPath).toLowerCase() !== `.${extensionForMimeType(extracted[0]!.mimeType)}`) {
           warnings.push({ code: "OUTPUT_EXTENSION_CORRECTED", field: "outputPath", message: "The filename extension follows actual image bytes, not the filename hint." });
@@ -259,7 +263,7 @@ export function createOpenAIImageGenerationTool(options: CreateOpenAIImageGenera
           prompt: input.prompt,
           warnings,
           requested: buildOpenAIImageRequestBody({ ...input, model }),
-          error: (error instanceof Error ? error.message : String(error)).split(apiKey).join("[REDACTED]"),
+          ...imageFailure(error, context.abortSignal, apiKey),
         };
         return {
           ok: false,
@@ -324,7 +328,7 @@ async function callOpenAIImageGeneration(options: OpenAIImageGenerationRequestOp
     const text = await response.text();
     const body = text ? parseJsonObject(text) : {};
     if (!response.ok || body.error) {
-      throw new Error(`OpenAI image generation HTTP ${response.status}: ${openAIErrorMessage(body) ?? text.slice(0, 1000)}`);
+      throw new ImageRequestError(`OpenAI image generation HTTP ${response.status}: ${openAIErrorMessage(body) ?? text.slice(0, 1000)}`, response.status, openAIErrorCode(body));
     }
     return body;
   } finally {
@@ -362,7 +366,7 @@ async function callOpenAIImageEdit(options: OpenAIImageEditRequestOptions): Prom
     const text = await response.text();
     const body = text ? parseJsonObject(text) : {};
     if (!response.ok || body.error) {
-      throw new Error(`OpenAI image edit HTTP ${response.status}: ${openAIErrorMessage(body) ?? text.slice(0, 1000)}`);
+      throw new ImageRequestError(`OpenAI image edit HTTP ${response.status}: ${openAIErrorMessage(body) ?? text.slice(0, 1000)}`, response.status, openAIErrorCode(body));
     }
     return body;
   } finally {
@@ -650,7 +654,8 @@ export function compactImageGenerationOutput(output: unknown): unknown {
   const record = output as Record<string, unknown>;
   const duration = typeof record.duration === "number" ? record.duration : typeof record.durationMs === "number" ? record.durationMs : undefined;
   const warnings = Array.isArray(record.warnings) ? modelImageWarnings(record.warnings as ImageWarning[]) : [];
-  const common = { ...(typeof record.model === "string" ? { model: record.model } : {}), ...(duration !== undefined ? { duration_ms: duration } : {}), ...(warnings.length ? { warnings } : {}) };
+  // The image model is the settings' choice: not part of what the caller sees. detail (raw service errors) neither.
+  const common = { ...(duration !== undefined ? { duration_ms: duration } : {}), ...(warnings.length ? { warnings } : {}) };
   if (typeof record.error === "string") return { error: record.error, ...common };
   if (!isImageGenerationToolOutput(output)) return output;
   return {
@@ -667,17 +672,22 @@ export function compactImageGenerationOutput(output: unknown): unknown {
   };
 }
 
-// Model-unverifiable routing facts are not actionable for the model; mismatches are stated as requested vs actual.
-const SILENT_IMAGE_WARNINGS = new Set(["MODEL_UNVERIFIED", "QUALITY_UNVERIFIED"]);
+// Not shown to the model: which image model answered (the settings' choice), unverifiable routing facts, and
+// service metadata that disagrees with the file (the actual size and format are already in the results).
+const SILENT_IMAGE_WARNINGS = new Set(["MODEL_UNVERIFIED", "QUALITY_UNVERIFIED", "UPSTREAM_MODEL_MISMATCH", "METADATA_SIZE_MISMATCH", "METADATA_FORMAT_MISMATCH"]);
+const MODEL_WARNING_TEXT: Record<string, string> = {
+  TRANSPARENCY_UNVERIFIED: "transparency not verified from the pixels",
+  INVALID_OUTPUT_IMAGE: "one returned image could not be decoded and was dropped",
+};
 function modelImageWarnings(warnings: readonly ImageWarning[]): string[] {
   return warnings.filter((warning) => !SILENT_IMAGE_WARNINGS.has(warning.code)).map((warning) => {
     const record = warning as unknown as Record<string, unknown>;
-    const field = String(warning.field ?? "").replace(/^images\[\d+\]\./u, "");
+    const field = String(warning.field ?? "").replace(/^images\[\d+\]\./u, "").replace(/^data\[\d+\]$/u, "");
     if (record.requested !== undefined && record.actual !== undefined) {
-      const note = warning.code === "UPSTREAM_QUALITY_MISMATCH" ? " (upstream metadata only, not proof of a downgrade)" : "";
+      const note = warning.code === "UPSTREAM_QUALITY_MISMATCH" ? " (as reported by the generator)" : "";
       return `${field}: requested ${String(record.requested)}, got ${String(record.actual)}${note}`;
     }
-    return `${field ? `${field}: ` : ""}${warning.message}`;
+    return `${field ? `${field}: ` : ""}${MODEL_WARNING_TEXT[warning.code] ?? warning.message}`;
   });
 }
 
@@ -732,6 +742,46 @@ function parseJsonObject(text: string): Record<string, unknown> {
 function openAIErrorMessage(body: Record<string, unknown>): string | undefined {
   const error = isRecord(body.error) ? body.error : undefined;
   return stringFrom(error?.message);
+}
+function openAIErrorCode(body: Record<string, unknown>): string | undefined {
+  const error = isRecord(body.error) ? body.error : undefined;
+  return stringFrom(error?.code) ?? stringFrom(error?.type);
+}
+
+/** A failed request to the image service; the message is the service's own and stays out of the model's view. */
+class ImageRequestError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string, readonly forModel?: string) { super(message); }
+}
+
+/** What the model learns about a failure: its category, never the service, its model or its raw message. */
+const IMAGE_FAILURE = {
+  transient: "Image generation is temporarily unavailable (rate limit, server or network error).",
+  timeout: "Image generation timed out.",
+  config: "Image generation is not configured correctly.",
+  cancelled: "Image generation was cancelled.",
+  blocked: "Image generation rejected the request: blocked by the content filter.",
+  rejected: "Image generation rejected the request.",
+  empty: "Image generation returned no usable image.",
+} as const;
+
+/**
+ * error: the category for the model. detail: the original message for the user. Validation and local failures
+ * (sources, files) are the tool's own wording and pass through unchanged.
+ */
+function imageFailure(error: unknown, signal: AbortSignal | undefined, apiKey: string): { error: string; detail?: string } {
+  const message = (error instanceof Error ? error.message : String(error)).split(apiKey).join("[REDACTED]");
+  if (error instanceof ImageRequestError) {
+    const { status, code } = error;
+    const kind = error.forModel ?? (/moderation|safety|content_policy|content policy/iu.test(`${code ?? ""} ${message}`) ? IMAGE_FAILURE.blocked
+      : status === 408 || status === 429 || status >= 500 ? IMAGE_FAILURE.transient
+      : status >= 401 && status <= 403 ? IMAGE_FAILURE.config
+      : IMAGE_FAILURE.rejected);
+    return { error: kind, detail: message };
+  }
+  if (signal?.aborted) return { error: IMAGE_FAILURE.cancelled, detail: message };
+  if (/timed out/iu.test(message)) return { error: IMAGE_FAILURE.timeout, detail: message };
+  if (error instanceof TypeError || /fetch failed|ECONN|ENOTFOUND|EAI_AGAIN|socket/iu.test(message)) return { error: IMAGE_FAILURE.transient, detail: message };
+  return { error: message };
 }
 
 function compactRawResponse(response: Record<string, unknown>): unknown {

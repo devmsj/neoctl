@@ -1,13 +1,18 @@
 # Image generation and editing (`image_create`)
 
-## Defaults and model selection
+## What the model sees
 
-- Default routing model: **`gpt-image-2.5-sunburst`**.
-- Default quality: **`auto`**, not `max`. `auto` lets the upstream choose; it does not promise the highest tier.
-- Prefer Sunburst for finished artwork, typography, complex layouts and precise edits. Prefer `gpt-image-2.5-flare` when speed / interactive iteration is explicitly important.
-- Cost is not a model or quality selection criterion. Never silently switch models or lower a requested tier.
-- Both 2.5 models expose `auto`, `low`, `medium`, `high`, `xhigh`, `max`. Explicit `gpt-image-2` compatibility exposes only `auto`, `low`, `medium`, `high`.
-- The tool schema and system prompt share the same selection guide. Explicit user choices override selection heuristics.
+The calling model sees what the tool does, not which service or image model does it:
+
+- The description states the capability, that the generator does not see the conversation, the edit sources and what results contain. No vendor, model names or selection guidance; facts, not instructions.
+- There is no `model` parameter: the image model is chosen in the image generation settings (service settings dialog). A `model` argument does not override a configured model.
+- `quality` lists only the tiers the configured model accepts: both 2.5 models `auto`, `low`, `medium`, `high`, `xhigh`, `max`; `gpt-image-2` `auto`, `low`, `medium`, `high`. Default `auto`.
+- Results omit the image model. Failures reach the model as a category (temporarily unavailable, timed out, blocked by the content filter, rejected, not configured, no usable image); the service's own message is kept in `detail` for the user. Validation errors name the field, not the model.
+- Warnings omit which image model answered and service metadata that disagrees with the file; quality mismatches are marked "as reported by the generator".
+
+## Defaults
+
+- Default image model: **`gpt-image-2.5-sunburst`**; default quality **`auto`**.
 
 Configuration precedence: tool options > `OPENAI_IMAGE_MODEL` > default model; tool options > `OPENAI_IMAGE_API_KEY` > `OPENAI_API_KEY`; tool options > `OPENAI_IMAGE_BASE_URL` > `OPENAI_BASE_URL` > public OpenAI URL. Existing explicit model configuration remains respected. A base URL may include `/v1` (it is not appended twice). The default request timeout remains 360 seconds.
 
@@ -32,7 +37,7 @@ Configuration precedence: tool options > `OPENAI_IMAGE_MODEL` > default model; t
 
 The runner's common `maxResultChars` field is still supported and stripped before image-specific validation. Unknown image fields are rejected. Compression, mask, input fidelity, streaming and partial-image controls are **not** exposed by this integration; they have not been established as effective on the tested gateway.
 
-Hard errors include wrong types/enums/ranges, unsupported combinations, malformed source payloads, source MIME disagreement and unresolved references. Errors identify the requested/configured model and offending parameter. Validation occurs before network requests, and direct calls also validate rather than relying solely on the runner.
+Hard errors include wrong types/enums/ranges, unsupported combinations, malformed source payloads, source MIME disagreement and unresolved references. Errors identify the offending parameter. Validation occurs before network requests, and direct calls also validate rather than relying solely on the runner.
 
 Valid but potentially unintended inputs (e.g. edit sources supplied to generate mode, or both output destination fields) run with structured warnings. The source payload itself must still be valid.
 
