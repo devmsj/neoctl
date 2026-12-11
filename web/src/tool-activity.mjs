@@ -64,7 +64,6 @@ export function activityContent(line) {
   if(line.toolName==='subagent_message')return {mode:'text',text:p.message||line.toolError||''}
   if(line.toolName==='subagent_report')return {mode:'text',text:p.content||line.toolError||''}
   if(line.toolName==='subagent_stop')return {mode:'tasks',tasks:[{...result,task_id:result.task_id||p.task_id}]}
-  if (line.toolName === 'framework_feedback') return {mode:'text',text:p.body||p.title||result.title||''}
   if (draft) return { mode:'text', text:p.query || p.prompt || p.message || p.content || p.title || p.path || '' }
   // A call line's text is its purpose, already shown on the row; only a finished result's text is content.
   const resultText = !line.toolName || (line.titleStatus && !line.toolName.startsWith('subagent_')) ? line.text || '' : ''

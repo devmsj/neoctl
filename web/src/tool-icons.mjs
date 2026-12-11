@@ -56,10 +56,6 @@ export const toolIcons = {
     "name": "任务计划",
     "body": "<rect x=\"5\" y=\"5\" width=\"19\" height=\"20\" rx=\"1.5\" /><rect x=\"10\" y=\"3\" width=\"9\" height=\"4\" rx=\"1.5\" /><path d=\"M9 11h2 M14 11h6 M9 16h2 M14 16h6 M9 21h2 M14 21h6\" class=\"motion reveal\" /><path d=\"m8 15 2 2 3-4\" class=\"motion tick\" />"
   },
-  "framework_feedback": {
-    "name": "框架改进建议",
-    "body": "<path d=\"M4 4h20v15H12l-6 5v-5H4z\" /><g class=\"motion idea\"><path d=\"M11 12a4 4 0 1 1 6 0l-1 2h-4z M12 16h4\" /></g>"
-  },
   "subagent_run": {
     "name": "子任务",
     "body": "<rect x=\"2\" y=\"10\" width=\"7\" height=\"7\" rx=\"1.5\" /><path d=\"M9 14h6V6h5\" class=\"motion route\" /><path d=\"M9 14h6v8h5\" class=\"motion route delay1\" /><rect x=\"20\" y=\"3\" width=\"6\" height=\"6\" rx=\"1.5\" /><rect x=\"20\" y=\"19\" width=\"6\" height=\"6\" rx=\"1.5\" />"

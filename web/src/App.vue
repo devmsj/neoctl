@@ -22,7 +22,6 @@ import SettingsSaveButton from './components/SettingsSaveButton.vue'
 import RightPanel from './components/RightPanel.vue'
 import { stableComputed } from './stable-view.mjs'
 import ModelSettings from './components/ModelSettings.vue'
-import FrameworkFeedbackList from './components/FrameworkFeedbackList.vue'
 import PromptConfigEditor from './components/PromptConfigEditor.vue'
 // 撒粉暂时停用，组件源码保留以便恢复。
 // import DustStatusText from './components/DustStatusText.vue'
@@ -1069,7 +1068,7 @@ async function deleteSessionBatch() {
 }
 const sessionPageScrolled = ref(false)
 
-const privilegedSettingsTitles = { prompt: '提示词', model: '模型', cpa: 'CPA', tools: '工具', plugins: '插件', feedback: '框架改进建议' }
+const privilegedSettingsTitles = { prompt: '提示词', model: '模型', cpa: 'CPA', tools: '工具', plugins: '插件' }
 const settingsTitles = computed(() => ({ appearance: '外观', ...(canConfigureModel.value ? privilegedSettingsTitles : {}) }))
 async function navigateSettings(page) {
   if (state.settingsPage === 'appearance' && page !== 'appearance' && !await leaveAppearance()) return
@@ -1504,15 +1503,6 @@ provide(SESSION_HOST, createSessionHost({
                 </div>
               </div>
               <PromptConfigEditor :endpoint="appUrl('/api/prompt-config')" :confirm="requestConfirmation" @saved="onPromptConfigSaved" />
-            </template>
-            <template v-else-if="state.settingsPage === 'feedback'">
-              <div class="page-head settings-page-head">
-                <div class="settings-subpage-title">
-                  <button type="button" class="settings-icon-button" data-tooltip="返回全局配置" aria-label="返回全局配置" @click="navigateSettings('')"><ChromeIcon name="back" /></button>
-                  <h2>框架改进建议</h2>
-                </div>
-              </div>
-              <FrameworkFeedbackList :endpoint="runtimeUrl('/api/framework-feedback')" :confirm-delete="requestConfirmation" />
             </template>
             <template v-else-if="['model', 'cpa', 'tools', 'plugins'].includes(state.settingsPage)">
               <div class="page-head settings-page-head">

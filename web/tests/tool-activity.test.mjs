@@ -32,7 +32,7 @@ test('image observation references and terminal live states use exact identities
  assert.equal(terminalObservation(poll,[{kind:'terminal',sessionId:'run1',command:'npm run dev'}]).observation.command,'npm run dev');
 });
 test('all builtins have icon and real argument fallback without decorative separators',()=>{
- const fixtures={file_read:{path:'x',offset:2},file_list:{path:'src'},file_search:{query:'x'},file_write:{path:'x'},file_edit:{path:'x'},terminal_run:{cmd:'echo x'},terminal_control:{session_id:'1'},web_search:{query:'x'},image_create:{semanticName:'x'},image_inspect:{imageRefs:['img_1']},plan_update:{items:[]},framework_feedback:{title:'x'},subagent_run:{name:'x'},subagent_output:{task_id:'1'},subagent_list:{},subagent_get:{task_id:'1'},subagent_stop:{task_id:'1'},subagent_message:{target:'x'},subagent_resume:{task_id:'1'},subagent_report:{status:'completed'}};
+ const fixtures={file_read:{path:'x',offset:2},file_list:{path:'src'},file_search:{query:'x'},file_write:{path:'x'},file_edit:{path:'x'},terminal_run:{cmd:'echo x'},terminal_control:{session_id:'1'},web_search:{query:'x'},image_create:{semanticName:'x'},image_inspect:{imageRefs:['img_1']},plan_update:{items:[]},subagent_run:{name:'x'},subagent_output:{task_id:'1'},subagent_list:{},subagent_get:{task_id:'1'},subagent_stop:{task_id:'1'},subagent_message:{target:'x'},subagent_resume:{task_id:'1'},subagent_report:{status:'completed'}};
  for(const [name,input] of Object.entries(fixtures)){assert.ok(toolIcons[name]);assert.ok(activityPurpose(line(name,input)));assert.ok(!activityPurpose(line(name,input)).includes('·'))}
  assert.ok(toolIcons.plugin);assert.equal(activityPurpose(line('file_read',{description:'真实目的',path:'x'})),'真实目的')
 })

@@ -32,7 +32,6 @@
 | image_create | 按n预留图片卡 | 行下缩略图、原图预览、下载、现有字段详情 |
 | image_inspect | 精确图片引用 | 来源调用ID关联的实际图片；list模式为图片目录 |
 | plan_update | 已解码嵌套节点逐渐出现 | 递归计划，图形状态，自适应文字宽度 |
-| framework_feedback | 标题和正文 | 调用真实状态及提交内容 |
 | subagent_run | 实际委派参数 | 同任务同轮次的获准进展与报告 |
 | subagent_output | 任务ID | 同轮次获准visibleText/result |
 | subagent_list | 当前会话 | 实际任务列表 |

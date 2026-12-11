@@ -41,11 +41,10 @@ try {
   }
   else if(path==='/api/model-settings')json={revision:'1',connections:[{id:'a',name:'Fixture',kind:'openai',protocols:['openai']}],composition:{main:{api:'a',protocol:'responses',model:'fixture',effort:'high'},image:{api:''},search:{api:'',exa:true}},catalog:{models:[{id:'fixture',provider:'openai',modelIds:['fixture'],reasoning:true,reasoningEfforts:['high'],imageInput:true}]}}
   else if(path==='/api/login')json={provider:'openai',providers:['openai','anthropic'],fields:[{key:'baseUrl',label:'Base URL'},{key:'apiKey',label:'API Key',secret:true},{key:'model',label:'模型',options:['gpt-5.6-luna']}],values:{baseUrl:'https://example.invalid/v1',model:'gpt-5.6-luna'}}
-  else if(path==='/api/tools')json={items:[{name:'file_read',source:'builtin',configuredEnabled:true},{name:'framework_feedback',source:'builtin',configuredEnabled:false}]}
+  else if(path==='/api/tools')json={items:[{name:'file_read',source:'builtin',configuredEnabled:true},{name:'plan_update',source:'builtin',configuredEnabled:false}]}
   else if(path==='/api/plugins')json={items:[{id:'sample',name:'工作区插件',tools:['sample_tool'],configuredEnabled:true}],installationSupported:false}
   else if(path==='/api/prompt-library')json={items:[{id:'code-review',title:'代码审查',content:'检查代码正确性与可维护性'}]}
   else if(path==='/api/prompt-config')json={content:'在完成用户任务的前提下，优先使用结构化工具。',defaultContent:'默认提示词'}
-  else if(path==='/api/framework-feedback')json={items:[{id:'feedback-one',title:'结构化工具参数',body:'问题：参数不完整。复现：省略目的。改进：补充结构化描述。',createdAt:now}],page:1,total:1,totalPages:1}
   else if(path==='/api/cpa-quota')json={quotas:[{account:'workspace',remainingPercent:91,usedPercent:9,resetAt:now,updatedAt:now}],config:{url:'',hasPassword:false}}
   else if(path==='/api/memory')json={current:{at:now,rss:104857600,heapUsed:25165824,external:4194304},history:[{at:now,rss:104857600}],sampleMs:60000}
   else if(path==='/api/terminal-output'){const stream=new URL(route.request().url()).searchParams.get('stream');const text=stream==='stdout'?'操作系统  Windows 11\n内存  32 GB\n当前目录  C:\\workspace':'';json={sessionId:session.sessionId,runId:'theme-terminal',stream,offset:0,nextOffset:Buffer.byteLength(text),text,endOfStoredOutput:true,record:{availability:'available',lifecycle:'terminal',exit:{exitCode:1},streams:{stdout:{storedBytes:Buffer.byteLength(text)},stderr:{storedBytes:0}}}}}
@@ -90,18 +89,16 @@ try {
  assert.equal(await page.getByText('历史展示',{exact:true}).count(),0)
  await screenshot('dark-settings')
  await page.getByRole('button',{name:'返回全局配置',exact:true}).click()
- await page.getByRole('button',{name:'框架改进建议',exact:true}).click()
- await page.locator('.feedback-item').waitFor()
- await page.locator('.feedback-item button').click()
+ await page.getByRole('button',{name:'关闭全局配置',exact:true}).click()
+ await openSessionManager(page)
+ await page.locator('.session-card').first().waitFor()
+ // The in-app confirmation dialog, opened from a session delete and cancelled.
+ await page.locator('.session-card').first().getByRole('button',{name:'删除会话',exact:true}).click()
  await page.locator('[role=alertdialog]').waitFor()
  assert.equal((await styleOf('[role=alertdialog]')).background,rgb(surfaces.surface))
  assert.equal((await styleOf('[role=alertdialog]')).border,'1px')
  await screenshot('dark-confirm')
  await page.getByRole('button',{name:'取消',exact:true}).click()
- await page.getByRole('button',{name:'返回全局配置',exact:true}).click()
- await page.getByRole('button',{name:'关闭全局配置',exact:true}).click()
- await openSessionManager(page)
- await page.locator('.session-card').first().waitFor()
  assert.equal((await styleOf('.session-card')).border,'0px')
  assert.equal((await styleOf('.session-card')).shadow,'none')
  await page.locator('.session-search input').fill('工具历史')

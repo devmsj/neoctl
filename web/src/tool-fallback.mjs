@@ -14,7 +14,6 @@ const fallbackMessages = {
   'image.inspect': '查看图片 {ref}', 'image.inspectMany': '查看 {count} 张图片', 'image.list': '列出会话中的图片',
  
   'plan.title': '更新计划“{title}”', 'plan.count': '更新 {count} 项计划',
-  'feedback.title': '提交建议“{title}”',
   'agent.runName': '启动子任务 {name}', 'agent.runPrompt': '启动子任务：{prompt}',
   'agent.output': '读取子任务 {id} 的输出', 'agent.list': '查看当前会话的子任务',
   'agent.get': '查看子任务 {id}', 'agent.stop': '停止子任务 {id}',
@@ -53,7 +52,6 @@ function fallbackDescriptor(tool, input = {}) {
       return refs.length>1 ? d('image.inspectMany',{count:refs.length}) : refs.length ? d('image.inspect',{ref:refs[0]}) : generic();
     }
     case 'plan_update': return text('title')?d('plan.title',{title:p.title}):Array.isArray(p.items)?d('plan.count',{count:p.items.length}):generic();
-    case 'framework_feedback': return text('title')?d('feedback.title',{title:p.title}):generic();
     case 'subagent_run': return text('name')?d('agent.runName',{name:p.name}):text('prompt')?d('agent.runPrompt',{prompt:tidy(p.prompt)}):generic();
     case 'subagent_list': return d('agent.list');
     case 'subagent_output': case 'subagent_get': case 'subagent_stop': case 'subagent_resume':

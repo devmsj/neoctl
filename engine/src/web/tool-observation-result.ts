@@ -32,7 +32,7 @@ export function toolObservationResult(name: string, output: unknown): Projection
   if (name === 'web_search') return searchProjection(record);
   const keys: Record<string, string[]> = {
     plan_update: ['title', 'items', 'progress'],
-    image_inspect: ['images', 'total', 'nextOffset'], framework_feedback: ['saved'],
+    image_inspect: ['images', 'total', 'nextOffset'],
   };
   const fields = keys[name] || (name.startsWith('subagent_') ? ['tasks', 'status', 'task_id', 'agent_id', 'result', 'output', 'report', 'content', 'displaySource', 'run_generation', 'runGeneration', 'taskId', 'message'] : []);
   let budget = 40_000;

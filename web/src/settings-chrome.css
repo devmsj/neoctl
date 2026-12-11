@@ -77,10 +77,6 @@
 :root[data-theme] .config-modal .modal-body > p { margin: 0; font-size: calc(13px * var(--appearance-ui-scale, 1)); line-height: 1.7; }
 :root[data-theme] .config-modal .modal-body details > summary { color: var(--chrome-muted) !important; font-weight: 400 !important; font-size: calc(12px * var(--appearance-ui-scale, 1)); }
 :root[data-theme] .config-modal .modal-body details > summary:hover { color: var(--chrome-text) !important; }
-/* Feedback cards reuse the settings card head: a single divider, same insets. */
-:root[data-theme] .settings-page .feedback-item .settings-card-head { border: 0 !important; border-bottom: var(--appearance-border-width, 1px) solid var(--chrome-line-soft) !important; border-radius: 0 !important; box-shadow: none !important; }
-:root[data-theme] .settings-page .feedback-item p { padding: 14px; }
-:root[data-theme] .settings-page .feedback-item .feedback-item-actions { margin-left: auto; }
 :root[data-theme] .config-modal .test-row button.test-activity-row:disabled { opacity: 1 !important; }
 :root[data-theme] .config-modal button.danger { min-height: 34px; padding: 6px 12px; font-size: calc(12px * var(--appearance-ui-scale, 1)); }
 /* Title row: back, title, page actions. One height on the index and every subpage so the divider never jumps. */
