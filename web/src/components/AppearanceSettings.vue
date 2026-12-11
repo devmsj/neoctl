@@ -13,7 +13,7 @@ const desktopMaterial = isDesktop() && /Windows/.test(navigator.userAgent)
 import { highlightSource } from '../code-highlight.mjs'
 import { DEFAULT_COLORS, NUMBERS, derivePalette } from '../../shared/appearance.mjs'
 
-const codePreview = highlightSource('// A small workspace\nconst theme = { name: "Neo", ready: true };\nfunction openWorkspace(count = 3) {\n  return theme.ready ? count : 0;\n}', 'javascript').html
+const codePreview = highlightSource('async function load(path) {\n  const data = await read(path);\n  const mode = "async";\n  return { data, mode, retries: 3 };\n}', 'javascript').html
 const props = defineProps({ controller: { type: Object, required: true }, confirm: { type: Function, required: true } })
 const emit = defineEmits(['back'])
 const clone = x => JSON.parse(JSON.stringify(x))
@@ -236,7 +236,7 @@ defineExpose({ dirty, beforeLeave })
     <div class="appearance-body">
       <fieldset class="appearance-controls" :disabled="busy || !controller.state.loaded">
         <template v-if="tab === 'background'">
-          <button type="button" class="appearance-background-picker" @click="backgroundInput.click()"><img v-if="scheme.backgroundAsset" :src="controller.assetUrl(scheme.backgroundAsset)" alt="当前背景" /><span>{{ scheme.backgroundAsset ? '更换背景' : '上传背景图' }}</span></button>
+          <button type="button" class="appearance-background-picker" :class="{ 'has-image': scheme.backgroundAsset }" @click="backgroundInput.click()"><img v-if="scheme.backgroundAsset" :src="controller.assetUrl(scheme.backgroundAsset)" alt="当前背景" /><span><ChromeIcon name="image" />{{ scheme.backgroundAsset ? '更换背景' : '上传背景图' }}</span><small v-if="!scheme.backgroundAsset">PNG、JPG、WebP 或 GIF</small></button>
           <div class="appearance-row"><label for="appearance-bg-color">背景色</label><NeoColorPicker id="appearance-bg-color" :model-value="scheme.background || DEFAULT_COLORS[editing].background" aria-label="背景色" :presets="COLOR_PRESETS[editing].neutral" @update:model-value="scheme.background = $event" /><button type="button" class="appearance-reset" data-tooltip="恢复背景色" @click="reset('background')">↺</button></div>
           <template v-if="desktopMaterial">
             <div class="appearance-slider"><label for="appearance-windowTransparency">窗口透明度</label><input id="appearance-windowTransparency" type="range" min="0" max="100" :value="value('windowTransparency')" :style="fill('windowTransparency', 0, 100)" @input="number('windowTransparency',$event)" /><output>{{ value('windowTransparency') }}%</output><button type="button" class="appearance-reset" aria-label="恢复窗口透明度" @click="reset('windowTransparency')">↺</button></div>
@@ -260,13 +260,26 @@ defineExpose({ dirty, beforeLeave })
           <div v-for="[key,label] in typeControls" :key="key" class="appearance-slider"><label :for="'appearance-'+key">{{label}}</label><input :id="'appearance-'+key" type="range" :min="NUMBERS[key][0]" :max="NUMBERS[key][1]" :style="fill(key)" :step="key==='lineHeight'?.05:key==='letterSpacing'?.1:key==='textWeight'?100:1" :value="value(key)" @input="number(key,$event)"/><output>{{value(key)}}</output><button type="button" class="appearance-reset" :aria-label="'恢复'+label" @click="reset(key)">↺</button></div>
         </template>
         <template v-if="tab === 'layout'"><div v-for="[key,label] in layoutControls" :key="key" class="appearance-slider"><label :for="'appearance-'+key">{{label}}</label><input :id="'appearance-'+key" type="range" :min="NUMBERS[key][0]" :max="NUMBERS[key][1]" :style="fill(key)" :step="key==='borderWidth'?.5:1" :value="value(key)" @input="number(key,$event)"/><output>{{value(key)}}</output><button type="button" class="appearance-reset" :aria-label="'恢复'+label" @click="reset(key)">↺</button></div></template>
-        <button type="button" class="appearance-restore" @click="draft[editing] = {}">恢复{{editing==='light'?'日间':'夜间'}}默认</button>
+        <button type="button" class="appearance-restore" @click="draft[editing] = {}"><ChromeIcon name="undo" />恢复{{editing==='light'?'日间':'夜间'}}默认</button>
       </fieldset>
       <aside class="appearance-preview" aria-label="外观实时预览">
-        <div class="appearance-preview-top"><span>Neo Desktop</span><LoadingRing /></div>
-        <div class="appearance-preview-user">让工作台更像你。<br/>保持清晰，也保留个性。</div>
-        <div class="appearance-preview-answer"><strong>你的工作空间</strong><p>文字、颜色和背景，一起恰到好处。</p><a href="#" @click.prevent>查看内容 ↗</a><div class="markdown appearance-code-preview"><pre data-lang="javascript"><code class="hljs" v-html="codePreview"></code></pre><table><thead><tr><th>名称</th><th>状态</th></tr></thead><tbody><tr><td>Workspace</td><td>Ready</td></tr></tbody></table></div></div>
-        <div class="appearance-preview-input"><span>有什么想做的？</span><button type="button" tabindex="-1" aria-label="预览发送按钮">↑</button></div>
+        <div class="apv-side" aria-hidden="true">
+          <div class="apv-tabs"><b>会话</b><span>管家</span></div>
+          <span class="apv-day">今天</span>
+          <span class="apv-session is-active">配置异步化</span>
+          <span class="apv-session">登录跳转修复</span>
+          <span class="apv-day">昨天</span>
+          <span class="apv-session">本周周报</span>
+        </div>
+        <div class="apv-chat">
+          <div class="appearance-preview-user">把配置读取改成异步</div>
+          <div class="apv-activity" aria-hidden="true"><span class="apv-check">✓</span>已编辑 1 个文件</div>
+          <div class="appearance-preview-answer">
+            <p><code>load()</code> 已改为异步读取，调用方无需改动，见 <a href="#" @click.prevent>config.ts</a>。</p>
+            <div class="markdown appearance-code-preview"><pre data-lang="javascript"><code class="hljs" v-html="codePreview"></code></pre><table><thead><tr><th>文件</th><th>改动</th></tr></thead><tbody><tr><td>config.ts</td><td>+4 −2</td></tr></tbody></table></div>
+          </div>
+          <div class="appearance-preview-input"><span>有什么想做的？</span><button type="button" tabindex="-1" aria-label="预览发送按钮">↑</button></div>
+        </div>
       </aside>
     </div>
     </template>
