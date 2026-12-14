@@ -162,6 +162,31 @@ test("fresh instances restore terminal output before and after the former TTL wi
   assert.deepEqual(restored.records[0]!.record.exit, f.exit());
 });
 
+test("async preload restores like the synchronous path, then restoreSession answers from memory", async (t) => {
+  const f = fixture(t);
+  f.start("A", "done"); ok(f.store.append("A", "done", chunk("stdout", 0, "kept"))); ok(f.store.finalize("A", "done", f.exit()));
+  f.start("A", "live");
+  f.start("A", "bad"); fs.writeFileSync(path.join(f.dir("A", "bad"), "metadata.json"), "{broken");
+  f.time(9000);
+  const sync = ok(f.make().restoreSession("A", path.join(f.root, "A")));
+  const pre = f.make();
+  await pre.preloadSession("A", path.join(f.root, "A"));
+  assert.equal(pre.isRestored("A"), true);
+  // From memory: the files are no longer needed for the listing.
+  fs.renameSync(path.join(f.root, "A", "terminal-output"), path.join(f.root, "A", "moved"));
+  const restored = ok(pre.restoreSession("A", path.join(f.root, "A")));
+  fs.renameSync(path.join(f.root, "A", "moved"), path.join(f.root, "A", "terminal-output"));
+  const byRun = (views: typeof restored.records) => Object.fromEntries(views.map(({ record }) => [record.runId, [record.lifecycle, record.availability, record.lostAt]]));
+  assert.deepEqual(byRun(restored.records), byRun(sync.records));
+  assert.deepEqual(byRun(restored.records), { done: ["terminal", "available", null], live: ["lost", "lost", 9000] });
+  assert.equal(restored.rejected, 1); assert.equal(sync.rejected, 1);
+  assert.equal(ok(pre.read("A", "done", { stream: "stdout" })).text, "kept");
+  // A missing owner directory leaves the owner to the synchronous path, which reports it.
+  const missing = f.make();
+  await missing.preloadSession("C", path.join(f.root, "C"));
+  assert.equal(missing.isRestored("C"), false);
+});
+
 test("restart running becomes lost without fabricated exit facts or destructive output cleanup", (t) => {
   const f = fixture(t); f.start(); ok(f.store.append("A", "r", chunk("stdout", 0, "uncheckpointed")));
   f.time(9000);

@@ -179,27 +179,47 @@ export class ExecProcessManager {
   /** Bind only an authorized runtime session's actual directory. Never accept an HTTP path. */
   registerOwnerSession(ownerSessionId: string, sessionDir: string): StoreResult<{ records: RunView[]; rejected: number }> {
     return this.storeGuard(() => {
-      if (!ownerSessionId || !path.isAbsolute(sessionDir)) return { ok: false, reason: "invalid-input" };
-      const dir = path.resolve(sessionDir);
-      const existing = this.ownerBindings.get(ownerSessionId);
-      const equal = (a: string, b: string) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
-      if (existing && !equal(existing.dir, dir)) return { ok: false, reason: "conflict" };
-      for (const [id, binding] of this.ownerBindings) {
-        if (id !== ownerSessionId && equal(binding.dir, dir)) return { ok: false, reason: "conflict" };
-      }
-      const root = path.resolve(this.options.sessionsRoot ?? path.dirname(dir));
-      const key = process.platform === "win32" ? root.toLowerCase() : root;
-      let store = existing?.store ?? this.options.outputStore ?? this.stores.get(key);
-      if (!store) {
-        store = new TerminalOutputStore({ sessionsRoot: root,
-          resolveOwnerSessionDir: (id) => this.ownerBindings.get(id)?.dir });
-        this.stores.set(key, store);
-      }
-      this.ownerBindings.set(ownerSessionId, { dir, store });
-      const restored = store.restoreSession(ownerSessionId, dir);
-      if (!restored.ok && !existing) this.ownerBindings.delete(ownerSessionId);
+      const bound = this.bindOwner(ownerSessionId, sessionDir);
+      if (!bound.ok) return bound;
+      const restored = bound.value.store.restoreSession(ownerSessionId, bound.value.dir);
+      if (!restored.ok && !bound.value.existed) this.ownerBindings.delete(ownerSessionId);
       return restored;
     });
+  }
+
+  /**
+   * Reads the owner's saved terminal runs asynchronously, so its first registerOwnerSession (every view snapshot
+   * calls it) answers from memory instead of blocking the event loop on each run's files. Never fails: an
+   * unreadable owner is left to the synchronous registration, which reports the reason.
+   */
+  async preloadOwnerSession(ownerSessionId: string, sessionDir: string): Promise<void> {
+    const bound = this.bindOwner(ownerSessionId, sessionDir);
+    if (!bound.ok) return;
+    const { store, dir, existed } = bound.value;
+    await store.preloadSession(ownerSessionId, dir);
+    // Like a failed registration: an owner that could not be restored is not left bound.
+    if (!existed && !store.isRestored(ownerSessionId) && this.ownerBindings.get(ownerSessionId)?.store === store) this.ownerBindings.delete(ownerSessionId);
+  }
+
+  private bindOwner(ownerSessionId: string, sessionDir: string): StoreResult<{ dir: string; store: TerminalOutputStore; existed: boolean }> {
+    if (!ownerSessionId || !path.isAbsolute(sessionDir)) return { ok: false, reason: "invalid-input" };
+    const dir = path.resolve(sessionDir);
+    const existing = this.ownerBindings.get(ownerSessionId);
+    const equal = (a: string, b: string) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+    if (existing && !equal(existing.dir, dir)) return { ok: false, reason: "conflict" };
+    for (const [id, binding] of this.ownerBindings) {
+      if (id !== ownerSessionId && equal(binding.dir, dir)) return { ok: false, reason: "conflict" };
+    }
+    const root = path.resolve(this.options.sessionsRoot ?? path.dirname(dir));
+    const key = process.platform === "win32" ? root.toLowerCase() : root;
+    let store = existing?.store ?? this.options.outputStore ?? this.stores.get(key);
+    if (!store) {
+      store = new TerminalOutputStore({ sessionsRoot: root,
+        resolveOwnerSessionDir: (id) => this.ownerBindings.get(id)?.dir });
+      this.stores.set(key, store);
+    }
+    this.ownerBindings.set(ownerSessionId, { dir, store });
+    return { ok: true, value: { dir, store, existed: Boolean(existing) } };
   }
 
   /** Trusted host adapters (including simulations) share the normal owner-bound output store. */

@@ -62,6 +62,7 @@ export class TaskStore {
       if (loaded.changed.has(task)) try { persistTask(task); } catch { summary.errors.push("Unable to persist recovered task state"); }
     }
     this.loadedSessions.add(sessionDir);
+    this.activeOwners = undefined;
     return summary;
   }
 
@@ -98,6 +99,8 @@ export class TaskStore {
   }
 
   upsert(task: LocalAgentTask, options: { persist?: boolean } = {}): void {
+    // Callers mutate the task before upserting; invalidate first so a failed write cannot leave the index stale.
+    this.activeOwners = undefined;
     const existing = this.tasks.get(task.id);
     if (existing && existing !== task && existing.ownerSessionDir !== task.ownerSessionDir) throw new Error("Conflicting task owner");
     if (!existing && task.ownerSessionDir === undefined && !this.explicitlyOwnedTasks.has(task)) task.ownerSessionDir = this.sessionDir;
@@ -147,6 +150,13 @@ export class TaskStore {
 
   activeCount(): number {
     return this.list().filter((task) => !this.isTerminal(task)).length;
+  }
+
+  /** Owner sessions with an unfinished task; rebuilt only after a change, so frequent status reads stay O(1). */
+  private activeOwners?: Set<string | undefined>;
+  hasActiveTasks(sessionDir?: string): boolean {
+    this.activeOwners ??= new Set([...this.tasks.values()].filter((task) => !this.isTerminal(task)).map((task) => task.ownerSessionDir));
+    return this.activeOwners.has(sessionDir ? resolve(sessionDir) : undefined);
   }
 
   subscribe(listener: () => void): () => void {

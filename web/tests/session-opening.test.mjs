@@ -38,10 +38,12 @@ test('a shown loader stays for its minimum time, then leaves and hands over to t
   const { c, state, open } = opening()
   open.start('cold', { keep: true })
   assert.equal(state.phase, 'waiting'); assert.equal(state.keep, true)
-  c.advance(100); assert.equal(state.phase, 'shown')
+  const cold = OPENING_POLICY.cold
+  c.advance(cold.showDelay - 1); assert.equal(state.phase, 'waiting')
+  c.advance(1); assert.equal(state.phase, 'shown')
   c.advance(50); open.finish()
   assert.equal(state.arrived, true)
-  c.advance(549); assert.equal(state.phase, 'shown')
+  c.advance(cold.minVisible - 51); assert.equal(state.phase, 'shown')
   c.advance(1); assert.equal(state.phase, 'leaving'); assert.equal(state.entering, false)
   c.advance(Math.round(OPENING_POLICY.cold.exit * .55)); assert.equal(state.entering, true)
   c.advance(OPENING_POLICY.cold.exit + 40); assert.equal(state.phase, 'idle')
@@ -61,7 +63,7 @@ test('a hot open still loading at 1000ms turns cold and then stays at least the 
   c.advance(999); assert.equal(state.kind, 'hot')
   c.advance(1); assert.equal(state.kind, 'cold'); assert.equal(state.escalated, true)
   c.advance(100); open.finish()
-  c.advance(499); assert.equal(state.phase, 'shown')
+  c.advance(OPENING_POLICY.cold.minVisible - 101); assert.equal(state.phase, 'shown')
   c.advance(1); assert.equal(state.phase, 'leaving')
 })
 

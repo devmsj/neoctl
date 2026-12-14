@@ -205,3 +205,30 @@ test("observing a subagent exposes its own background terminals; terminal output
     client.response.emit("close");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("an idle session counts as running while one of its subagents works", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "neo-running-"));
+  try {
+    const sessionDir = path.join(root, "main-session");
+    await mkdir(sessionDir, { recursive: true });
+    const taskStore = new TaskStore();
+    taskStore.bindSession(sessionDir);
+    const repl = new WebRepl({
+      engine: { getTimingRecords: () => [], getDisplayEntries: () => [], snapshot: () => ({ session: { sessionId: "main", sessionDir }, messages: 0 }), isFastMode: () => false,
+        getAppPrompt: () => ({ hasActivePrompt: false }), onSessionTitleChange: () => () => undefined, redactDisplayValue: <T,>(value: T) => value },
+      usage: { snapshot: () => ({}), add: () => undefined, reset: () => undefined },
+      taskStore, agentRuntime: { agentActivityStore: new AgentActivityStore() },
+      execProcessManager: { subscribe: () => () => undefined, subscribeOutput: () => () => undefined, list: () => [] },
+      initialMetrics: { model: "main-model", estimatedInputTokens: 1, estimatedChars: 1, messageCount: 0, toolCount: 0 },
+    } as never);
+    assert.deepEqual(repl.runningSessionIds(), []);
+    const task = createLocalAgentTask({ taskId: "task_run", agentId: "worker_run", agentType: "general-purpose", description: "work", prompt: "p", abortController: new AbortController() });
+    taskStore.attachTask(task, sessionDir);
+    taskStore.markRunning(task.taskId, task.runGeneration);
+    assert.deepEqual(repl.runningSessionIds(), ["main"]);
+    assert.deepEqual(repl.snapshot().runningSessionIds, ["main"], "pushed state carries it too");
+    taskStore.kill(task.taskId, "stopped");
+    assert.deepEqual(repl.runningSessionIds(), []);
+    taskStore.flush();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

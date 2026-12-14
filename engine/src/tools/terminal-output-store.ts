@@ -105,6 +105,30 @@ function fileStat(file: string): fs.BigIntStats {
   return stat;
 }
 function optionalFile(file: string): void { try { fileStat(file); } catch (error) { if (!missing(error)) throw error; } }
+// Asynchronous twins of the checks above, for reads done off the event loop.
+async function directoryAsync(dir: string): Promise<void> {
+  const stat = await fs.promises.lstat(dir);
+  if (!stat.isDirectory() || stat.isSymbolicLink() || !samePath(await fs.promises.realpath(dir), dir)) fail("unsafe-path");
+}
+async function fileStatAsync(file: string): Promise<fs.BigIntStats> {
+  const stat = await fs.promises.lstat(file, { bigint: true });
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n || !samePath(await fs.promises.realpath(file), file)) fail("unsafe-path");
+  return stat;
+}
+/** Same identity checks as withFile("read"), without blocking: path stat, open, handle stat, read, path stat again. */
+async function readFileAsync(file: string, max: number): Promise<Buffer> {
+  const before = await fileStatAsync(file);
+  const handle = await fs.promises.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n || (process.platform !== "win32" && before.dev !== stat.dev) || before.ino !== stat.ino) fail("unsafe-path");
+    if (stat.size > BigInt(max)) fail("invalid-input");
+    const data = await handle.readFile();
+    const after = await fileStatAsync(file);
+    if ((process.platform !== "win32" && after.dev !== stat.dev) || after.ino !== stat.ino) fail("unsafe-path");
+    return data;
+  } finally { await handle.close(); }
+}
 function runFolder(runId: string): string { return `r-${createHash("sha256").update(runId).digest("hex")}`; }
 const textLimits = { command: 4096, cwd: 2048, shell: 256, description: 2048, status: 120, sessionId: 160 } as const;
 function metadataDTO(value: TerminalRunMetadata): TerminalRunMetadata {
@@ -179,6 +203,7 @@ export class TerminalOutputStore {
       }
       const owner = this.bind(ownerSessionId, ownerSessionDir);
       let rejected = 0;
+      const records: TerminalRunRecord[] = [];
       let names: string[] = [];
       try { names = fs.readdirSync(this.storageDir(owner, false)); }
       catch (error) { if (!missing(error)) throw error; }
@@ -188,23 +213,85 @@ export class TerminalOutputStore {
           const dir = path.join(this.storageDir(owner, false), name);
           directory(dir);
           const raw = JSON.parse(this.readFile(path.join(dir, "metadata.json"), MAX_METADATA_BYTES).toString("utf8"));
-          const record = this.decode(raw, ownerSessionId, name);
-          if (owner.entries.has(record.runId)) continue;
-          const entry = { record, persisted: true };
-          owner.entries.set(record.runId, entry);
-          if (record.lifecycle === "running") {
-            record.lifecycle = "lost";
-            record.lostAt = this.clock();
-            // No actual exit is known. Recovered output is immediately revoked, not renewed.
-            record.availability = "lost";
-            this.save(owner, entry);
-          }
-          this.maintain(owner, entry);
+          records.push(this.decode(raw, ownerSessionId, name));
         } catch { rejected++; }
       }
-      owner.restored = { rejected };
-      return { records: [...owner.entries.values()].map((entry) => this.view(entry)), rejected };
+      return this.commitRestore(owner, records, rejected);
     });
+  }
+
+  private readonly preloading = new Map<string, Promise<void>>();
+  isRestored(ownerSessionId: string): boolean { return Boolean(this.owners.get(ownerSessionId)?.restored); }
+  /**
+   * Reads an owner's run records off the event loop (same path and identity checks, asynchronously) and commits
+   * them, so the first restoreSession of an opened session answers from memory. A session with hundreds of runs
+   * otherwise blocks every other session on their files. Failure leaves the owner to the synchronous restore.
+   */
+  preloadSession(ownerSessionId: string, ownerSessionDir: string): Promise<void> {
+    if (this.owners.get(ownerSessionId)?.restored) return Promise.resolve();
+    let pending = this.preloading.get(ownerSessionId);
+    if (!pending) {
+      pending = this.readRecords(ownerSessionId, ownerSessionDir).then(({ records, rejected }) => {
+        this.guard(() => {
+          const owner = this.bind(ownerSessionId, ownerSessionDir);
+          // A synchronous restore may have run meanwhile; never register twice.
+          if (!owner.restored) this.commitRestore(owner, records, rejected);
+        });
+      }, () => undefined).finally(() => this.preloading.delete(ownerSessionId));
+      this.preloading.set(ownerSessionId, pending);
+    }
+    return pending;
+  }
+
+  private async readRecords(ownerSessionId: string, ownerSessionDir: string): Promise<{ records: TerminalRunRecord[]; rejected: number }> {
+    if (!identifier(ownerSessionId) || !path.isAbsolute(ownerSessionDir)) fail("invalid-input");
+    const ownerDir = path.resolve(ownerSessionDir);
+    const expected = this.resolveOwnerDir(ownerSessionId);
+    if (!expected || !samePath(ownerDir, path.resolve(expected))) fail("invalid-input");
+    const relative = path.relative(this.root, ownerDir);
+    if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) fail("unsafe-path");
+    await directoryAsync(this.root);
+    let current = this.root;
+    for (const part of relative.split(path.sep)) { current = path.join(current, part); await directoryAsync(current); }
+    const storage = path.join(ownerDir, "terminal-output");
+    let names: string[] = [];
+    try { await directoryAsync(storage); names = (await fs.promises.readdir(storage)).filter((name) => /^r-[a-f0-9]{64}$/.test(name)); }
+    catch (error) { if (!missing(error)) throw error; }
+    const records: TerminalRunRecord[] = [];
+    let rejected = 0, cursor = 0;
+    // Bounded parallel reads: fast on disk, never a burst of hundreds of open handles.
+    await Promise.all(Array.from({ length: Math.min(8, names.length) }, async () => {
+      while (cursor < names.length) {
+        const name = names[cursor++]!;
+        try {
+          const dir = path.join(storage, name);
+          await directoryAsync(dir);
+          const raw = JSON.parse((await readFileAsync(path.join(dir, "metadata.json"), MAX_METADATA_BYTES)).toString("utf8"));
+          records.push(this.decode(raw, ownerSessionId, name));
+        } catch { rejected++; }
+      }
+    }));
+    return { records, rejected };
+  }
+
+  private commitRestore(owner: Owner, records: TerminalRunRecord[], rejected: number): { records: RunView[]; rejected: number } {
+    for (const record of records) {
+      try {
+        if (owner.entries.has(record.runId)) continue;
+        const entry = { record, persisted: true };
+        owner.entries.set(record.runId, entry);
+        if (record.lifecycle === "running") {
+          record.lifecycle = "lost";
+          record.lostAt = this.clock();
+          // No actual exit is known. Recovered output is immediately revoked, not renewed.
+          record.availability = "lost";
+          this.save(owner, entry);
+        }
+        this.maintain(owner, entry);
+      } catch { rejected++; }
+    }
+    owner.restored = { rejected };
+    return { records: [...owner.entries.values()].map((entry) => this.view(entry)), rejected };
   }
 
   start(ownerSessionId: string, ownerSessionDir: string, runId: string, metadata: TerminalRunMetadata): StoreResult<RunView> {

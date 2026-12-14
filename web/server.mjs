@@ -2,6 +2,7 @@ import { createAppearanceStore, createAppearanceRoute } from './appearance-store
 import http from 'node:http';
 import { createChunkUploadHandler } from './chunk-uploads.mjs';
 import { createLocalResourceHeaders } from './local-resources.mjs';
+import { compressResponse } from './http-compression.mjs';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -102,6 +103,7 @@ function shouldProxy(pathname) {
 }
 
 const server = http.createServer((req, res) => {
+  compressResponse(req, res);
   void routeRequest(req, res);
 });
 

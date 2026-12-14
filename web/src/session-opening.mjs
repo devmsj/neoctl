@@ -2,9 +2,11 @@
 // Hot = the session's hub is already loaded on the server (fast); cold = it is restored from disk.
 // A hot open that is still loading after escalateAt was mispredicted: it turns cold.
 
+// The loader only covers real waits: an open finishing within showDelay never shows it, and a shown loader holds
+// arrived content back for minVisible at most (enough to read as a deliberate state, not a flicker).
 export const OPENING_POLICY = {
-  hot: { showDelay: 180, minVisible: 360, escalateAt: 1000, exit: 150 },
-  cold: { showDelay: 100, minVisible: 600, exit: 340 },
+  hot: { showDelay: 250, minVisible: 240, escalateAt: 1000, exit: 150 },
+  cold: { showDelay: 250, minVisible: 300, exit: 220 },
 }
 /** Exit with reduced motion: a plain fade. */
 export const REDUCED_EXIT_MS = 140

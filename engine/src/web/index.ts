@@ -733,8 +733,13 @@ export async function createWebRuntime(options: CreateWebRuntimeOptions = {}): P
     },
   });
   await engine.initialize();
-  // Task records are read asynchronously first; activation then binds them without synchronous file reads.
-  await taskStore.preloadSession(engine.snapshot().session?.sessionDir);
+  // Task and terminal records are read asynchronously first; activation and the first snapshot then use
+  // them without synchronous file reads.
+  const opened = engine.snapshot().session;
+  await Promise.all([
+    taskStore.preloadSession(opened?.sessionDir),
+    opened?.sessionId && opened.sessionDir ? execProcessManager.preloadOwnerSession(opened.sessionId, opened.sessionDir) : undefined,
+  ]);
   activateSession({ engine, taskStore });
   // Counting a long context takes ~100 ms even in a worker: the session opens with the window and the
   // estimate follows (WebRepl pushes it), instead of every open waiting for the count.
@@ -1539,6 +1544,7 @@ export class WebRepl {
       this.parentWake.poke();
     });
     runtime.execProcessManager.subscribe(() => {
+      this.terminalHistoryCache.clear();
       this.dropInactiveTerminalOutput();
       this.broadcastSync();
     });
@@ -1900,8 +1906,10 @@ export class WebRepl {
   }
 
   runningSessionIds(): string[] {
-    const id = this.runtime.engine.snapshot().session?.sessionId;
-    return [...new Set([...this.backgroundSessionRuns.keys(), ...(this.busy && !this.runControl().canResume && id ? [id] : [])])];
+    const session = this.runtime.engine.snapshot().session;
+    // A session is working while its main run or any of its subagents is.
+    const working = (this.busy && !this.runControl().canResume) || this.runtime.taskStore.hasActiveTasks?.(session?.sessionDir);
+    return [...new Set([...this.backgroundSessionRuns.keys(), ...(working && session?.sessionId ? [session.sessionId] : [])])];
   }
 
   queuedImage(imageId: string): { body: Buffer; mimeType: string } | undefined {
@@ -3122,10 +3130,25 @@ export class WebRepl {
     return this.terminalTaskHistoryFor(session.sessionId, session.sessionDir);
   }
 
-  /** Backgrounded terminal history of one owner: the session itself or one of its subagents. */
+  /**
+   * Every snapshot shows this history, and a session can hold hundreds of runs: it is built once and kept until
+   * the process manager reports a change (start, background, exit, cleanup), not rebuilt on every sync.
+   */
+  private readonly terminalHistoryCache = new Map<string, NonNullable<ReturnType<WebRepl["buildTerminalTaskHistory"]>>>();
   private terminalTaskHistoryFor(ownerId: string, sessionDir: string) {
+    const key = `${ownerId}\0${sessionDir}`;
+    let history = this.terminalHistoryCache.get(key);
+    if (!history) {
+      history = this.buildTerminalTaskHistory(ownerId, sessionDir);
+      if (history) this.terminalHistoryCache.set(key, history);
+    }
+    return history ?? [];
+  }
+
+  /** Backgrounded terminal history of one owner: the session itself or one of its subagents. Undefined: not registered. */
+  private buildTerminalTaskHistory(ownerId: string, sessionDir: string) {
     const manager = this.runtime.execProcessManager;
-    if (!manager.registerOwnerSession?.(ownerId, sessionDir).ok) return [];
+    if (!manager.registerOwnerSession?.(ownerId, sessionDir).ok) return undefined;
     const records = [];
     let offset = 0;
     do {

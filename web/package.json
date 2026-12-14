@@ -61,6 +61,7 @@
     "dist-sdk",
     "plugins",
     "server.mjs",
+    "http-compression.mjs",
     "appearance-store.mjs",
     "shared",
     "core-runtime.mjs",

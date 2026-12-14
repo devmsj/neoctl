@@ -22,6 +22,7 @@ const files = [
   'session-client.test.mjs',
   'artifacts.test.mjs',
   'chunk-uploads.test.mjs',
+  'http-compression.test.mjs',
   'composer-presentation.test.mjs',
   'composer-drafts.test.mjs',
   'session-flag-filter.test.mjs',
