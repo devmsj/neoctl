@@ -26,6 +26,34 @@ test("a late writer (e.g. title work of a switched-away engine) never resurrects
   assert.equal((await SessionStore.list({ rootDir, agentId: "main" }))[0]?.title, "ok");
 }));
 
+test("opening a new session or butler writes nothing until its first record", () => fixture(async rootDir => {
+  const normal = await SessionStore.open({ rootDir, agentId: "main", sessionId: "n" });
+  const butler = await SessionStore.open({ rootDir, agentId: "main", sessionId: "b", mode: "butler" });
+  const resumedUnknown = await SessionStore.open({ rootDir, agentId: "main", sessionId: "u", resume: true });
+  for (const store of [normal, butler, resumedUnknown]) await assert.rejects(fs.stat(store.sessionDir), { code: "ENOENT" });
+  assert.ok(normal.snapshot().createdAt);
+  butler.recordMessage(createTextMessage("user", "hi"));
+  const lines = (await fs.readFile(butler.transcriptPath, "utf8")).trim().split("\n").map(line => JSON.parse(line).type);
+  assert.deepEqual(lines, ["session-created", "message"], "a butler's mode is still its first record");
+  assert.equal((await SessionStore.list({ rootDir, agentId: "main", mode: "butler" }))[0]?.mode, "butler");
+  // A butler id written by someone else in the meantime is never adopted.
+  const twin = await SessionStore.open({ rootDir, agentId: "main", sessionId: "t", mode: "butler" });
+  const first = await SessionStore.open({ rootDir, agentId: "main", sessionId: "t", mode: "butler" });
+  first.recordTitle("first");
+  assert.throws(() => twin.recordTitle("second"), /already exists/);
+}));
+
+test("a session nothing was sent in holds no place in agent lists, butlers included", () => fixture(async rootDir => {
+  const empty = await SessionStore.open({ rootDir, agentId: "main", sessionId: "empty" });
+  empty.recordSessionModel({ model: "m" }); empty.recordProviderEpoch({ id: "e", key: "k" });
+  const butler = await SessionStore.open({ rootDir, agentId: "main", sessionId: "butler", mode: "butler" });
+  assert.deepEqual(await SessionStore.list({ rootDir, agentId: "main" }), []);
+  assert.deepEqual(await SessionStore.list({ rootDir, agentId: "main", mode: "butler" }), []);
+  empty.recordMessage(createTextMessage("user", "hi")); butler.recordMessage(createTextMessage("user", "hi"));
+  assert.deepEqual((await SessionStore.list({ rootDir, agentId: "main" })).map(s => s.sessionId), ["empty"]);
+  assert.deepEqual((await SessionStore.list({ rootDir, agentId: "main", mode: "butler" })).map(s => s.sessionId), ["butler"]);
+}));
+
 test("incremental list summaries equal a full rescan across appends, partial tails, resets and replacement", () => fixture(async rootDir => {
   const store = await SessionStore.open({ rootDir, agentId: "main", sessionId: "s" });
   const other = await SessionStore.open({ rootDir, agentId: "other", sessionId: "s", resume: true });

@@ -216,3 +216,32 @@ test('keyboard scrolling cancels queued follow; form controls do not', () => {
   assert.equal(f.controller.following, false)
   assert.equal(f.frames.size, 0)
 })
+
+test('jump to bottom lands within 500ms even as the bottom moves, then follows; a user scroll cancels it', () => {
+  const f = fixture()
+  f.emit('wheel', { deltaY: -300 }); f.scroll(0); f.advance(200)
+  assert.equal(f.controller.following, false)
+  f.el.scrollHeight = 20000
+  f.controller.jumpToBottom(500)
+  let elapsed = 0, previous = 0
+  while (elapsed < 480) { f.advance(16); elapsed += 16; assert.ok(f.el.scrollTop >= previous, 'only moves down'); previous = f.el.scrollTop; if (elapsed === 240) f.el.scrollHeight = 26000 }
+  assert.ok(f.el.scrollTop < 25600, 'still on its way before 500ms')
+  f.advance(32)
+  assert.equal(f.el.scrollTop, 25600, 'at the (moved) bottom by 500ms')
+  assert.equal(f.controller.following, true, 'and follows new content again')
+  // A wheel during the jump stops it where it is.
+  f.emit('wheel', { deltaY: -100 }); f.scroll(1000); f.advance(200)
+  f.controller.jumpToBottom(500); f.advance(100)
+  const stopped = f.el.scrollTop
+  f.emit('wheel', { deltaY: -50 }); f.advance(600)
+  assert.equal(f.el.scrollTop, stopped)
+  assert.equal(f.controller.following, false)
+})
+
+test('jump to bottom is immediate with reduced motion', () => {
+  const f = fixture(true)
+  f.emit('wheel', { deltaY: -300 }); f.scroll(0); f.advance(200)
+  f.controller.jumpToBottom(500)
+  assert.equal(f.el.scrollTop, 600)
+  assert.equal(f.controller.following, true)
+})

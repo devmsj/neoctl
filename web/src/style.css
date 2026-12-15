@@ -55,7 +55,8 @@
   --shadow: 0 24px 80px rgba(0, 0, 0, 0.42);
 }
 
-* { box-sizing: border-box; }
+/* No system tap highlight: controls show their own pressed state, never a box over their container. */
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body, #app { width: 100%; min-height: 100%; margin: 0; }
 body { overflow: hidden; background: var(--bg); color: var(--text); }
 button, input, textarea, select { font: inherit; color: inherit; }

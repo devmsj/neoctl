@@ -29,18 +29,6 @@ export default {
 <template>
 <div class="transcript-pane">
 <div ref="transcript" @scroll.passive="onTranscriptHistoryScroll" class="transcript" :class="{'rows-transcript':historyView==='rows','agent-view-switching':agentView.switching,'agent-view-entering':agentView.entering,'mode-leaving':modeMotion==='leave','mode-entering':modeMotion==='enter','is-opening-dimmed':openingContent==='dimmed','is-opening-hidden':openingContent==='hidden','is-entering':state.opening.entering}" tabindex="0" :aria-label="state.observing ? `子代理对话记录（只读）：${agentDisplayName(state.observing)}` : '对话记录'" :aria-busy="agentView.switching">
-  <section v-if="state.runtimeContext || state.runtimeContextLoading || state.runtimeContextError" class="runtime-context-bar">
-    <div class="runtime-context-bar-title">
-      <ChromeIcon name="context" /><strong data-demo-trigger role="button" tabindex="0" @click="onRuntimeContextClick" @keydown.enter.prevent="onRuntimeContextClick" @keydown.space.prevent="onRuntimeContextClick">运行上下文</strong>
-    </div>
-    <div v-if="state.runtimeContext" class="runtime-context-bar-actions">
-      <button v-if="!env.access.isolated()" type="button" :data-tooltip="'系统提示词 ' + runtimePromptSections.length" :aria-label="'系统提示词 ' + runtimePromptSections.length" @click="openRuntimeContextModal('prompt')"><ChromeIcon name="prompts" /><strong>{{ runtimePromptSections.length }}</strong></button>
-      <button type="button" :data-tooltip="'工具 ' + runtimeTools.length" :aria-label="'工具 ' + runtimeTools.length" @click="openRuntimeContextModal('tools')"><ChromeIcon name="tools" /><strong>{{ runtimeTools.length }}</strong></button>
-      <button type="button" :data-tooltip="'插件 ' + effectiveSessionPluginCount" :aria-label="'插件 ' + effectiveSessionPluginCount" @click="openRuntimeContextModal('plugins')"><ChromeIcon name="plugins" /><strong>{{ effectiveSessionPluginCount }}</strong></button>
-    </div>
-    <button v-else-if="state.runtimeContextError" type="button" class="runtime-context-retry" data-tooltip="重新加载上下文" aria-label="重新加载上下文" @click="fetchRuntimeContext"><ChromeIcon name="refresh" /></button>
-    <span v-else class="runtime-context-syncing" role="status" aria-label="同步运行上下文" data-tooltip="同步运行上下文"><LoadingRing /></span>
-  </section>
   <section v-if="runtimeProjectDocuments.length" class="runtime-context-bar project-context-bar">
     <div class="runtime-context-bar-title"><ChromeIcon name="document" /><strong>项目上下文</strong></div>
     <div class="runtime-context-bar-actions">
@@ -341,6 +329,11 @@ export default {
     -->
   </div>
 </div>
+<Transition name="jump-bottom">
+  <button v-if="farFromBottom" type="button" class="jump-bottom" aria-label="回到底部" data-tooltip="回到底部" @click="jumpToBottom">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v11m-4.5-4.5L10 15l4.5-4.5" /></svg>
+  </button>
+</Transition>
 <SessionOpening v-if="state.opening.phase !== 'idle'" :phase="state.opening.phase" :kind="state.opening.kind" :backdrop="state.opening.keep" :shifting="state.opening.escalated" />
 </div>
 </template>

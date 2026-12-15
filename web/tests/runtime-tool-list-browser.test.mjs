@@ -4,50 +4,78 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createObservabilityBrowser, observabilitySnapshot } from './observability-browser-fixture.mjs'
 
-test('runtime tool list: unboxed names, single-border selects, spacing, long names and themes', async () => {
-  const names = ['file_edit', 'file_write', 'terminal_run', 'terminal_control', 'file_list', 'file_read', 'file_search', 'web_search', 'image_inspect', 'plugin_with_an_unusually_long_name_to_check_narrow_layout']
-  const tools = names.map((name, i) => ({ name, description: 'Tool details', inputSchema: { type: 'object' }, mode: 'inherit', available: i !== 9, effectiveEnabled: i !== 9, source: i === 9 ? 'plugin' : 'builtin', pluginName: i === 9 ? '测试插件' : undefined }))
+const GROUPS = { file: ['filesystem', '文件'], terminal: ['terminal', '终端'], web: ['web', '网络'], image: ['image', '图片'] }
+test('runtime tools: grouped toggles, group switch, single toggles, reset, detail and themes', async () => {
+  const names = ['file_edit', 'file_read', 'file_search', 'terminal_run', 'terminal_control', 'web_search', 'image_inspect', 'plugin_with_an_unusually_long_name_to_check_narrow_layout']
+  let tools = names.map((name, i) => {
+    const plugin = i === 7, [key, label] = plugin ? ['plugin:p', '测试插件'] : GROUPS[name.split('_')[0]]
+    return { name, presentation: { label: name }, group: { key, label }, mode: 'inherit', available: !plugin, globallyEnabled: true, effectiveEnabled: !plugin, source: plugin ? 'plugin' : 'builtin' }
+  })
+  const posts = []
   const fixture = await createObservabilityBrowser(observabilitySnapshot(), async route => {
-    const path = new URL(route.request().url()).pathname
-    const payload = path === '/api/runtime-context' ? { protocolVersion: 2, revision: 1, prompt: { sections: [] }, tools: tools.slice(0,9) }
+    const request = route.request(), path = new URL(request.url()).pathname
+    if (path === '/api/session-tools' && request.method() === 'POST') {
+      const { overrides } = request.postDataJSON(); posts.push(overrides)
+      tools = tools.map(tool => { const mode = overrides[tool.name]; return { ...tool, mode, effectiveEnabled: tool.available && (mode === 'inherit' ? tool.globallyEnabled : mode === 'enabled') } })
+      await route.fulfill({ json: { ok: true, state: { items: tools } } }); return true
+    }
+    const payload = path === '/api/runtime-context' ? { protocolVersion: 2, revision: 1, prompt: { sections: [] }, tools: tools.slice(0, 7).map(t => ({ name: t.name, description: 'Tool details', inputSchema: { type: 'object' } })) }
       : path === '/api/session-tools' ? { items: tools } : null
     if (payload) { await route.fulfill({ json: payload }); return true }
   })
   try {
     const { page } = fixture
-    await page.getByRole('button', { name: '工具 9', exact: true }).click()
+    await page.locator('.composer .runtime-chip', { hasText: '7' }).click()
     const modal = page.getByRole('dialog', { name: '运行上下文', exact: true })
-    await modal.locator('.runtime-tool-detail-button').last().waitFor()
+    const board = modal.locator('.tool-board')
+    await board.waitFor()
+    assert.deepEqual(await board.locator('.tool-group-head strong').allTextContents(), ['文件', '终端', '网络', '图片', '测试插件'])
+    assert.equal(await modal.getByRole('tab', { name: '工具' }).getAttribute('aria-selected'), 'true')
     for (const theme of ['dark', 'light']) for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 950 })
       await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme)
-      await page.mouse.move(0, 0)
-      await page.waitForTimeout(200)
-      const rows = await modal.locator('.runtime-plugin-row').evaluateAll(els => els.map(el => {
-        const button = el.querySelector('.runtime-tool-detail-button'), select = el.querySelector('.neo-select'), trigger = select.querySelector('button')
-        const b = getComputedStyle(button), s = getComputedStyle(select), t = getComputedStyle(trigger)
-        const r = el.getBoundingClientRect(), br = button.getBoundingClientRect(), sr = select.getBoundingClientRect()
-        return { border: b.borderTopWidth, background: b.backgroundColor, padding: parseFloat(b.paddingLeft), shadow: b.boxShadow, selectBorder: s.borderTopWidth, selectColor: s.borderTopColor, expectedColor: s.getPropertyValue('--chrome-line-soft').trim(), triggerBorder: t.borderTopWidth, triggerShadow: t.boxShadow, gap: sr.left - br.right, aligned: Math.abs((br.top + br.bottom - sr.top - sr.bottom) / 2) < 1, inside: br.left >= r.left && sr.right <= r.right + 1, overflow: el.scrollWidth > el.clientWidth + 1 }
-      }))
-      for (const row of rows) {
-        assert.equal(row.border, '0px'); assert.equal(row.background, 'rgba(0, 0, 0, 0)'); assert.ok(row.padding >= 8)
-        assert.equal(row.shadow, 'none'); assert.equal(row.selectBorder, '1px'); assert.equal(row.triggerBorder, '0px'); assert.equal(row.triggerShadow, 'none')
-        assert.ok(row.gap >= 16); assert.ok(row.aligned); assert.ok(row.inside); assert.equal(row.overflow, false)
-      }
+      await page.mouse.move(0, 0); await page.waitForTimeout(200)
       assert.ok(await modal.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+      assert.ok(await board.locator('.tool-toggle').evaluateAll(els => els.every(el => getComputedStyle(el).boxShadow === 'none' && el.getBoundingClientRect().right <= el.closest('.tool-group').getBoundingClientRect().right + 1)))
       assert.doesNotMatch(await modal.innerText(), /·/)
-      await modal.locator('.runtime-context-modal-content').evaluate(el => el.scrollTop = 0)
       await page.screenshot({ path: join(tmpdir(), `neo-runtime-tools-${theme}-${width}.png`) })
-      const trigger = modal.getByRole('button', { name: 'file_edit状态', exact: true })
-      await trigger.click()
-      const options = modal.getByRole('listbox')
-      assert.equal(await options.getByRole('option').count(), 3)
-      assert.ok((await options.getByRole('option').evaluateAll(els => els.every(el => getComputedStyle(el).borderTopWidth === '0px'))))
-      await page.keyboard.press('Escape')
-      assert.ok(await trigger.evaluate(el => document.activeElement === el))
     }
-    assert.ok(await modal.locator('.runtime-tool-detail-button').last().isDisabled())
+    const fileSwitch = modal.getByRole('switch', { name: '文件：全部开关' })
+    // Group switch: all three file tools off in one request.
+    await fileSwitch.click()
+    await page.waitForFunction(() => document.querySelector('[role=switch][aria-label="文件：全部开关"]')?.getAttribute('aria-checked') === 'false')
+    assert.deepEqual(posts.at(-1), { file_edit: 'disabled', file_read: 'disabled', file_search: 'disabled', terminal_run: 'inherit', terminal_control: 'inherit', web_search: 'inherit', image_inspect: 'inherit', plugin_with_an_unusually_long_name_to_check_narrow_layout: 'inherit' })
+    // One back on: it follows the global setting again, and the group is mixed.
+    const read = board.locator('.tool-toggle', { hasText: 'file_read' })
+    await read.click()
+    await page.waitForFunction(() => document.querySelector('[role=switch][aria-label="文件：全部开关"]')?.getAttribute('aria-checked') === 'mixed')
+    assert.equal(posts.at(-1).file_read, 'inherit')
+    assert.equal(await read.getAttribute('aria-pressed'), 'true')
+    assert.equal(await board.locator('.tool-board-count').innerText(), '5 / 7 已启用')
+    // Reset returns everything to the global settings.
+    await modal.getByRole('button', { name: '恢复全局设置' }).click()
+    await page.waitForFunction(() => document.querySelector('[role=switch][aria-label="文件：全部开关"]')?.getAttribute('aria-checked') === 'true')
+    assert.ok(Object.values(posts.at(-1)).every(mode => mode === 'inherit'))
+    assert.equal(await modal.getByRole('button', { name: '恢复全局设置' }).count(), 0)
+    // An inactive plugin's tools cannot be switched.
+    assert.equal(await board.locator('.tool-group[data-state="unavailable"] .tool-toggle').isDisabled(), true)
+    assert.equal(await modal.getByRole('switch', { name: '测试插件：全部开关' }).isDisabled(), true)
+    // Hover names the tool; a session setting is mentioned only when there is one.
+    assert.equal(await read.getAttribute('data-tooltip'), 'file_read')
+    // Right click opens the tool's menu (styled like every other context menu); Escape closes only the menu.
+    await read.click({ button: 'right' })
+    const menu = page.getByRole('menu', { name: 'file_read' })
+    await menu.waitFor()
+    assert.equal(await menu.evaluate(el => el.classList.contains('session-context-menu')), true)
+    assert.deepEqual(await menu.getByRole('menuitem').allInnerTexts(), ['查看说明'])
+    assert.equal(posts.length, 3, 'opening the menu does not switch the tool')
+    await page.keyboard.press('Escape')
+    assert.equal(await menu.count(), 0); assert.equal(await modal.count(), 1)
+    assert.equal(await read.evaluate(el => el === document.activeElement), true)
+    await read.click({ button: 'right' })
+    await menu.getByRole('menuitem', { name: '查看说明' }).click()
+    await page.getByRole('dialog', { name: 'file_read', exact: true }).waitFor()
+    await page.keyboard.press('Escape')
     assert.deepEqual(fixture.errors, [])
-    assert.ok(fixture.requests.every(r => r.method === 'GET'))
   } finally { await fixture.close() }
 })

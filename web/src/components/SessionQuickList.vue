@@ -8,6 +8,8 @@ import { sessionKey as key, sessionDateGroup, mergeSessionActivity, sortSessionA
 import { SESSION_FLAGS, flagColor, flagName } from '../session-flags.mjs'
 import { FLAG_FILTER_ANY, flagFilterLabel, matchesFlagFilter } from '../session-flag-filter.mjs'
 import { formatSessionTime } from '../app-actions.mjs'
+import { PROJECT_NONE, PROJECT_PREVIEW, projectDropTarget } from '../session-projects.mjs'
+import { useProjectFolders } from './useProjectFolders.mjs'
 const props = defineProps({
   /** ({ page, pageSize, q, flag, mode, signal }) -> list page; mode 'butler' lists butlers. */
   loadPage: Function,
@@ -26,12 +28,21 @@ const props = defineProps({
   pendingDraft: { type: Object, default: null },
   /** '' for every session, a flag id, or 'any' (any flag): the pages come filtered from the server. */
   flagFilter: { type: String, default: '' },
+  /**
+   * Project folders above the sessions in no project ([{ path, name, sessionCount }] by recent activity); null when
+   * there are none to show (a runtime without projects, administrator viewing). current.project, when known, places
+   * the open session.
+   */
+  projects: { type: Array, default: null },
+  /** sessionId -> pinned, set in this window before the next list refresh. */
+  pins: { type: Object, default: () => ({}) },
 })
-const emit = defineEmits(['open', 'context', 'new', 'new-butler', 'manage', 'split', 'flag', 'press', 'filter'])
+const emit = defineEmits(['open', 'context', 'new', 'new-butler', 'manage', 'split', 'flag', 'press', 'filter',
+  'new-project', 'new-in-project', 'project-context', 'rename-project', 'move', 'projects-stale'])
 const query = ref(''), searchOpen = ref(false), searchInput = ref(null), searchArea = ref(null), searchToggle = ref(null)
 const viewport = ref(null), butlerViewport = ref(null), sentinels = [null, null]
 const id = useId(), labels = ['会话', '管家']
-const { root, pager, active, settle, pointerDown, touchStart, clickCapture, onWheel } = useQuickPager(beginSplit)
+const { root, pager, active, settle, pointerDown, touchStart, clickCapture, onWheel, cancelGesture } = useQuickPager(beginSplit)
 const butlerQuery = ref('')
 const searchQuery = computed({ get: () => active.value ? butlerQuery.value : query.value, set: q => { (active.value ? butlerQuery : query).value = q } })
 const flagOf = item => props.flags[item.sessionId] !== undefined ? props.flags[item.sessionId] : item.flag
@@ -42,10 +53,21 @@ const currentButler = computed(() => isButler(props.current) ? props.current : n
 // Both pages load the same way: a page at a time as the end comes into view, refreshed in place.
 const sessions = reactive(useSessionPages({
   load: options => props.loadPage(options),
-  params: () => ({ q: query.value.trim(), flag: props.flagFilter }),
+  // Below the folders: the sessions in no project (an administrator's list is not grouped).
+  params: () => ({ q: query.value.trim(), flag: props.flagFilter, project: props.admin ? '' : PROJECT_NONE }),
   merge: mergeCurrent,
   viewport,
 }))
+const editable = computed(() => props.actions && !props.admin)
+const projectsShown = computed(() => Array.isArray(props.projects) && !props.admin)
+const filtering = () => !!(query.value.trim() || props.flagFilter)
+const folders = useProjectFolders({
+  load: options => props.loadPage(options),
+  params: () => ({ q: query.value.trim(), flag: props.flagFilter }),
+  projects: () => props.projects || [],
+  enabled: () => projectsShown.value,
+  filtering,
+})
 const butlers = reactive(useSessionPages({
   load: options => props.loadPage({ ...options, mode: 'butler' }),
   params: () => ({ q: butlerQuery.value.trim(), flag: props.flagFilter }),
@@ -57,14 +79,31 @@ let observer, resizeObserver
 const calendarDay = ref(new Date().toDateString())
 let calendarTimer, refreshTimer
 // Retain newly persisted sessions when switching away; do not inject unrelated search or filter results.
-function mergeList(items, current, search, live = false) {
-  const insert = !!current && !search.trim() && matchesFlagFilter(flagOf(current), props.flagFilter) && (live || !!current.updatedAt)
+// A session nothing was sent in (blank) holds no row, live or retained.
+// The open session joins the list it belongs to: its project's folder, or the sessions in no project.
+function mergeList(items, current, search, live = false, belongs = true) {
+  const insert = !!current && belongs && !current.blank && !search.trim() && matchesFlagFilter(flagOf(current), props.flagFilter) && (live || !!current.updatedAt)
   const merged = mergeSessionActivity(items, current, { insert })
   return live && props.flagFilter ? merged.filter(item => matchesFlagFilter(flagOf(item), props.flagFilter)) : merged
 }
-function mergeCurrent(items, live) { return mergeList(items, currentSession.value, query.value, live) }
+function mergeCurrent(items, live) { return mergeList(items, currentSession.value, query.value, live, !currentProject.value) }
 function mergeButler(items, live) { return mergeList(items, currentButler.value, butlerQuery.value, live) }
-watch(() => [key(props.current), props.current?.updatedAt, props.current?.title, props.current?.mode], () => {
+/** The open session's project: a path, null for none, undefined while unknown (treated as none). */
+const currentProject = computed(() => {
+  const current = currentSession.value
+  if (!current) return undefined
+  if (current.project !== undefined) return current.project
+  const id = key(current)
+  for (const [path, state] of Object.entries(folders.bodies)) if (state.rows.some(item => key(item) === id)) return path
+  const row = sessions.rows.find(item => key(item) === id)
+  return row ? row.project ?? null : undefined
+})
+// The folder holding the open session opens by itself.
+watch(() => [currentProject.value, props.projects], () => {
+  const path = currentProject.value
+  if (path && projectsShown.value && props.projects.some(project => project.path === path)) folders.expand(path)
+}, { immediate: true })
+watch(() => [key(props.current), props.current?.updatedAt, props.current?.title, props.current?.mode, props.current?.blank, currentProject.value], () => {
   sessions.rows = mergeCurrent(sessions.rows)
   butlers.rows = mergeButler(butlers.rows)
 }, { immediate: true })
@@ -89,6 +128,68 @@ const listRows = computed(() => {
 const pendingDraftText = draft => draft.text || `${draft.attachments} 个附件`
 const pages = computed(() => [listRows.value, visibleButlers.value])
 function setViewport(i, el) { (i ? butlerViewport : viewport).value = el }
+
+// Project folders: open ones list their sessions (the open session joins its own). Under a filter only folders
+// with matches show, all open.
+// Pinned sessions (会话 only) come first: under 置顶 in the ungrouped list, at the top of their folder.
+const isPinned = item => props.pins[item.sessionId] !== undefined ? props.pins[item.sessionId] : item.pinned === true
+const pinnedFirst = rows => rows.some(isPinned) ? [...rows.filter(isPinned), ...rows.filter(item => !isPinned(item))] : rows
+/** The label a row of the list sits under: 置顶 for pinned sessions on the session page, else its date. */
+function rowGroup(i, item) { return !i && isPinned(item) ? '置顶' : group(item) }
+function folderRows(path, state) {
+  return pinnedFirst(mergeList(state?.rows || [], currentSession.value, query.value, true, currentProject.value === path)).slice(0, Math.max(state?.wanted || 0, PROJECT_PREVIEW))
+}
+const folderSections = computed(() => {
+  if (!projectsShown.value) return []
+  const filtered = filtering()
+  return props.projects.flatMap(project => {
+    const state = folders.bodies[project.path]
+    if (filtered && !(state?.loaded && state.total > 0)) return []
+    const open = folders.isOpen(project.path)
+    const rows = open ? folderRows(project.path, state) : []
+    return [{
+      kind: 'project', key: `project:${project.path}`, project, open, rows,
+      count: filtered ? state.total : project.sessionCount,
+      more: open && state?.loaded ? Math.max(0, state.total - rows.length) : 0,
+      empty: open && !!state?.loaded && !rows.length && !state.loading,
+      current: !!project.path && currentProject.value === project.path,
+    }]
+  })
+})
+/** Page 0: the folders, then the sessions in no project; the butler page is one list. */
+function sectionsOf(i, items) {
+  const loose = { kind: 'loose', key: 'loose', rows: i ? items : pinnedFirst(items) }
+  return i ? [loose] : [...folderSections.value, loose]
+}
+const findRow = rowKey => [...visibleRows.value, ...visibleButlers.value, ...folderSections.value.flatMap(section => section.rows)].find(item => key(item) === rowKey)
+
+// Renaming a folder in place (from its menu): Enter or leaving keeps the name, Escape leaves it.
+const renamingProject = ref(null)
+let projectRenameInput = null
+const setProjectRenameInput = el => { projectRenameInput = el }
+async function startProjectRename(path) {
+  const project = props.projects?.find(item => item.path === path)
+  if (!project || !editable.value) return
+  renamingProject.value = { path, value: project.name, original: project.name }
+  await nextTick()
+  projectRenameInput?.focus({ preventScroll: true }); projectRenameInput?.select()
+}
+function focusFolder(path) {
+  void nextTick(() => viewport.value?.querySelector(`.quick-project-head[data-project="${CSS.escape(path)}"]`)?.focus({ preventScroll: true }))
+}
+function finishProjectRename(save) {
+  const edit = renamingProject.value
+  if (!edit) return
+  renamingProject.value = null
+  focusFolder(edit.path)
+  const name = edit.value.trim()
+  if (save && name && name !== edit.original) emit('rename-project', edit.path, name)
+}
+function projectRenameKeydown(event) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Enter') { event.preventDefault(); finishProjectRename(true) }
+  else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finishProjectRename(false) }
+}
 function group(item) {
   calendarDay.value // Midnight invalidates grouping even without incoming activity.
   return sessionDateGroup(item)
@@ -140,20 +241,33 @@ function startButlers() { if (!butlersStarted) { butlersStarted = true; butlers.
 watch(active, i => { if (i === 1) startButlers() })
 watch(currentButler, butler => { if (butler) startButlers() }, { immediate: true })
 const startedLists = () => butlersStarted ? lists : [sessions]
-function refresh() { for (const list of startedLists()) void list.refresh() }
+function refresh() {
+  for (const list of startedLists()) void list.refresh()
+  if (projectsShown.value && !document.hidden) { folders.refresh(); emit('projects-stale') }
+}
 /** A session is gone (deleted here): drop its row now; the next refresh confirms or restores it. */
 function forget(sessionId) {
   for (const list of lists) list.forget(sessionId)
+  folders.forget(sessionId)
   if (heldRows.value) heldRows.value = heldRows.value.map(rows => rows.filter(item => item.sessionId !== sessionId))
 }
-defineExpose({ mode: computed(() => active.value ? 'butler' : 'normal'), refresh: () => { for (const list of startedLists()) void list.refresh({ force: true }) }, forget })
+defineExpose({
+  mode: computed(() => active.value ? 'butler' : 'normal'),
+  refresh: () => { for (const list of startedLists()) void list.refresh({ force: true }); folders.refresh() },
+  forget, startProjectRename, expandProject: path => folders.expand(path),
+})
 watch(query, () => sessions.search())
 watch(butlerQuery, () => { if (butlersStarted) butlers.search() })
 // Another view of the data changed (new session, deletion, replacement): update in place, keep the scroll.
 // A different owner list (administrator) is a different list and starts over.
-watch(() => props.revision, () => { for (const list of startedLists()) list.changed() })
+watch(() => props.revision, () => { for (const list of startedLists()) list.changed(); folders.refresh() })
 watch(() => props.admin, () => { for (const list of startedLists()) list.reset() })
-watch(() => props.flagFilter, () => { for (const list of startedLists()) list.reset() })
+watch(() => props.flagFilter, () => { for (const list of startedLists()) list.reset(); folders.reset() })
+// Folders follow the search once typing pauses, like the list.
+let folderSearchTimer
+watch(query, () => { clearTimeout(folderSearchTimer); folderSearchTimer = setTimeout(() => folders.reset(), 250) })
+watch(folderSections, () => placeSelection(0), { flush: 'post' })
+watch(() => ({ ...props.pins }), () => placeSelection(0), { flush: 'post' })
 
 // Filtering by flag: a small menu under the head's flag button. The list's own '会话管理' entry moved here.
 const FILTER_OPTIONS = [{ id: '', name: '全部' }, { id: FLAG_FILTER_ANY, name: '已标记' }, ...SESSION_FLAGS]
@@ -207,10 +321,71 @@ function clearSearch() { if (!searchOpen.value) { query.value = ''; butlerQuery.
 function beginSplit(event) {
   if (props.admin || !props.splittable || event.pointerType === 'touch' || event.target.closest('.quick-acts')) return false
   const rowKey = event.target.closest('.quick-session')?.dataset.key
-  const item = rowKey && (active.value ? visibleButlers : visibleRows).value.find(item => key(item) === rowKey)
+  const item = rowKey && findRow(rowKey)
   if (!item) return false
   emit('press', event, item)
   return true
+}
+// Dragging a session into a project folder, or out of its project into the ungrouped area, with a mouse or pen
+// (touch long-presses for the context menu instead). A press moving past 6px starts it, unless it goes sideways:
+// that stays the page swipe or the drag out to open beside. Escape or any other place cancels.
+const projectDrag = ref(null)
+let dragPress = null, dropped = false
+function rowPointerDown(event, item, fromProject) {
+  dropped = false
+  stopDrag()
+  if (!projectsShown.value || !editable.value || event.pointerType === 'touch' || event.button !== 0 || !event.isPrimary || event.target.closest('.quick-acts')) return
+  dragPress = { id: event.pointerId, x: event.clientX, y: event.clientY, item, from: fromProject || null }
+  window.addEventListener('pointermove', dragMove, true)
+  window.addEventListener('pointerup', dragEnd, true)
+  window.addEventListener('pointercancel', stopDrag, true)
+  window.addEventListener('keydown', dragKeydown, true)
+  window.addEventListener('blur', stopDrag)
+}
+function dragMove(event) {
+  if (event.pointerId !== dragPress?.id) return
+  const dx = event.clientX - dragPress.x, dy = event.clientY - dragPress.y
+  if (!projectDrag.value) {
+    if (Math.abs(dx) > 8 && Math.abs(dx) > 1.2 * Math.abs(dy)) { stopDrag(); return }
+    if (Math.hypot(dx, dy) <= 6 || Math.abs(dy) < Math.abs(dx)) return
+    cancelGesture()
+    const { item, from } = dragPress
+    projectDrag.value = { session: { ...item, project: from }, from, key: key(item), title: titleState(item).text, x: 0, y: 0, target: '' }
+    document.documentElement.classList.add('neo-session-dragging')
+  }
+  const drag = projectDrag.value
+  drag.x = event.clientX; drag.y = event.clientY
+  drag.target = projectDropTarget(document.elementFromPoint(event.clientX, event.clientY), drag.from)
+}
+function dragEnd(event) {
+  if (event.pointerId !== dragPress?.id) return
+  const drag = projectDrag.value
+  stopDrag()
+  if (!drag) return
+  dropped = true
+  if (drag.target) emit('move', drag.session, drag.target === PROJECT_NONE ? null : drag.target)
+}
+function dragKeydown(event) {
+  if (event.key !== 'Escape' || !projectDrag.value) return
+  event.preventDefault(); event.stopPropagation()
+  dropped = true
+  stopDrag()
+}
+function stopDrag() {
+  window.removeEventListener('pointermove', dragMove, true)
+  window.removeEventListener('pointerup', dragEnd, true)
+  window.removeEventListener('pointercancel', stopDrag, true)
+  window.removeEventListener('keydown', dragKeydown, true)
+  window.removeEventListener('blur', stopDrag)
+  dragPress = null
+  projectDrag.value = null
+  document.documentElement.classList.remove('neo-session-dragging')
+}
+// The click that ends a drag does not open the session.
+function rowClick(item, event) {
+  if (dropped && event.detail) { dropped = false; return }
+  dropped = false
+  emit('open', item, event)
 }
 onMounted(() => {
   calendarTimer = setInterval(() => { calendarDay.value = new Date().toDateString() }, 30000)
@@ -231,7 +406,7 @@ onMounted(() => {
   resizeObserver.observe(viewport.value); resizeObserver.observe(butlerViewport.value)
   void sessions.more()
 })
-onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer); clearTimeout(revealTimer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); document.removeEventListener('click', closeSearch); document.removeEventListener('pointerdown', filterOutside, true); window.removeEventListener('resize', closeFilterQuietly); window.removeEventListener('blur', closeFilterQuietly); for (const list of lists) list.dispose(); for (const watcher of observer || []) watcher.disconnect(); resizeObserver?.disconnect() })
+onBeforeUnmount(() => { stopDrag(); clearTimeout(folderSearchTimer); clearInterval(calendarTimer); clearInterval(refreshTimer); clearTimeout(revealTimer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); document.removeEventListener('click', closeSearch); document.removeEventListener('pointerdown', filterOutside, true); window.removeEventListener('resize', closeFilterQuietly); window.removeEventListener('blur', closeFilterQuietly); for (const list of lists) list.dispose(); for (const watcher of observer || []) watcher.disconnect(); resizeObserver?.disconnect() })
 </script>
 
 <template>
@@ -253,16 +428,45 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
     <div ref="pager" class="quick-pager" @pointerdown="pointerDown" @wheel="onWheel" @click.capture="clickCapture" @touchstart.passive="touchStart">
       <div class="quick-track">
         <div v-for="(items, i) in pages" :key="i" :ref="el => setViewport(i, el)" :id="`${id}-page-${i}`" class="quick-page" :class="i ? 'butler-scroll' : 'quick-scroll'" role="tabpanel" :aria-labelledby="`${id}-tab-${i}`" :inert="active !== i" tabindex="0" :aria-busy="lists[i].loading" @scroll.passive="startedLists().includes(lists[i]) && lists[i].checkEnd()">
-          <template v-for="(item, index) in items" :key="key(item)">
-            <div v-if="index === 0 || group(item) !== group(items[index - 1])" class="quick-group">{{ group(item) }}</div>
+          <template v-if="!i && projectsShown && (projects.length || editable)">
+            <div class="quick-projects-label"><span>项目</span><button v-if="editable && projects.length" type="button" class="quick-label-act" aria-label="新建项目" data-tooltip="新建项目" @click="emit('new-project', $event.currentTarget)"><ChromeIcon name="plus" /></button></div>
+            <button v-if="editable && !projects.length" type="button" class="quick-project-new" @click="emit('new-project', $event.currentTarget)"><ChromeIcon name="folderPlus" /><span>新建项目</span></button>
+          </template>
+          <div
+            v-for="section in sectionsOf(i, items)" :key="section.key"
+            :class="section.kind === 'project'
+              ? ['quick-project', { 'is-open': section.open, 'has-current': section.current, 'is-drop-target': projectDrag?.target === section.project.path }]
+              : ['quick-loose', { 'is-drop-target': !i && projectDrag?.target === PROJECT_NONE }]"
+            :data-drop-project="section.kind === 'project' && editable ? section.project.path : undefined"
+            :data-drop-loose="!i && section.kind === 'loose' && projectsShown && editable ? '' : undefined"
+          >
+            <template v-if="section.kind === 'project'">
+              <div v-if="renamingProject?.path === section.project.path" class="quick-project-head is-renaming">
+                <ChromeIcon name="chevron" class="quick-project-chevron" /><ChromeIcon name="folder" class="quick-project-folder" />
+                <input :ref="setProjectRenameInput" v-model="renamingProject.value" class="quick-project-rename" type="text" spellcheck="false" autocomplete="off" aria-label="项目名称" @keydown="projectRenameKeydown" @blur="finishProjectRename(true)" />
+              </div>
+              <button
+                v-else type="button" class="quick-project-head" :data-project="section.project.path" :aria-expanded="section.open" :data-tooltip="section.project.path"
+                @click="folders.toggle(section.project.path)" @contextmenu.prevent.stop="emit('project-context', $event, section.project)" @keydown.shift.f10.prevent.stop="emit('project-context', $event, section.project)"
+              >
+                <ChromeIcon name="chevron" class="quick-project-chevron" /><ChromeIcon name="folder" class="quick-project-folder" /><span class="quick-project-name">{{ section.project.name }}</span>
+                <span class="quick-project-count">{{ section.count }}</span>
+                <span v-if="editable" role="button" tabindex="-1" class="quick-act quick-project-add" :aria-label="`在 ${section.project.name} 中新建会话`" :data-tooltip="`在 ${section.project.name} 中新建会话`" @click.stop="emit('new-in-project', section.project.path)"><ChromeIcon name="plus" /></span>
+              </button>
+            </template>
+            <div v-else-if="!i && projectDrag?.from" class="quick-drop-out">移出项目</div>
+            <template v-if="section.kind === 'loose' || section.open">
+          <template v-for="(item, index) in section.rows" :key="key(item)">
+            <div v-if="section.kind === 'loose' && (index === 0 || rowGroup(i, item) !== rowGroup(i, section.rows[index - 1]))" class="quick-group">{{ rowGroup(i, item) }}</div>
             <button v-if="!i && item.pendingDraft" type="button" class="quick-session" data-state="pending-draft" :data-key="key(item)" :aria-label="`新会话草稿：${pendingDraftText(item.pendingDraft)}`" :data-tooltip="pendingDraftText(item.pendingDraft)" @click="emit('new')">
               <span class="quick-draft-mark" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M4 16h3.2l8.3-8.3a2 2 0 0 0-2.9-2.9L4.3 13.1z"/><path d="m11.5 5.9 2.6 2.6"/></svg></span>
               <span class="quick-title" data-state="pending"><span>{{ pendingDraftText(item.pendingDraft) }}</span></span>
             </button>
-            <button v-else type="button" class="quick-session" :data-key="key(item)" :aria-current="key(item) === currentKey ? 'true' : undefined" :aria-busy="pendingKey === key(item)" :data-tooltip="`${titleState(item).text || `新${labels[i]}`}${admin ? ' / ' + item.ownerUsername : ''}`" @click="emit('open', item, $event)" @contextmenu.prevent.stop="emit('context', $event, item)" @keydown.shift.f10.prevent.stop="emit('context', $event, item)">
+            <button v-else type="button" class="quick-session" :class="{ 'is-dragging': !i && projectDrag?.key === key(item) }" :data-key="key(item)" :aria-current="key(item) === currentKey ? 'true' : undefined" :aria-busy="pendingKey === key(item)" :data-tooltip="`${titleState(item).text || `新${labels[i]}`}${admin ? ' / ' + item.ownerUsername : ''}`" @pointerdown="!i && rowPointerDown($event, item, section.kind === 'project' ? section.project.path : null)" @click="rowClick(item, $event)" @contextmenu.prevent.stop="emit('context', $event, item)" @keydown.shift.f10.prevent.stop="emit('context', $event, item)">
               <span v-if="flagOf(item)" class="quick-flag" :style="{ '--flag': flagColor(flagOf(item)) }" :aria-label="`标记：${flagName(flagOf(item))}`" role="img"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 17V3.5"/><path d="M5.5 4h9l-2.2 3.5 2.2 3.5h-9z"/></svg></span>
               <span class="quick-title" :data-state="titleState(item).kind"><span :class="{ 'quick-title-reveal': revealKey === key(item) }">{{ titleState(item).text }}</span></span>
               <span v-if="admin" class="quick-owner">{{ item.ownerUsername }}</span>
+              <span v-if="section.kind === 'project' && isPinned(item)" class="quick-pin" role="img" aria-label="已置顶"><ChromeIcon name="pin" /></span>
               <span v-if="panelNumbers[item.sessionId]" class="quick-panel-number" :aria-label="`显示在面板 ${panelNumbers[item.sessionId]}`">{{ panelNumbers[item.sessionId] }}</span>
               <span v-if="runningIds.includes(item.sessionId)" class="quick-running" role="img" aria-label="运行中" data-tooltip="运行中"><i/><i/></span>
               <span v-if="actions && !admin" class="quick-acts">
@@ -271,7 +475,11 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
               </span>
             </button>
           </template>
-          <div v-if="!items.length && !lists[i].loading && !lists[i].error" class="quick-empty">
+              <div v-if="section.empty" class="quick-project-note">还没有会话</div>
+              <button v-if="section.more" type="button" class="quick-project-more" @click="folders.showAll(section.project.path)">更多 {{ section.more }} 个</button>
+            </template>
+          </div>
+          <div v-if="!items.length && !(i === 0 && folderSections.length) && !lists[i].loading && !lists[i].error" class="quick-empty">
             <span>{{ ((i ? butlerQuery : query).trim() || flagFilter) ? `没有匹配的${labels[i]}` : `暂无${labels[i]}` }}</span>
             <button v-if="active === i && flagFilter && !(i ? butlerQuery : query).trim()" type="button" class="quick-empty-action" @click="emit('filter', '')">显示全部</button>
           </div>
@@ -284,6 +492,9 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
         </div>
       </div>
     </div>
+    <Teleport to="body">
+      <div v-if="projectDrag" class="quick-drag-chip" :style="{ transform: `translate(${projectDrag.x + 12}px, ${projectDrag.y + 10}px)` }" aria-hidden="true">{{ projectDrag.title }}</div>
+    </Teleport>
     <Teleport to="body">
       <div v-if="filterOpen" ref="filterMenu" class="session-context-menu quick-filter-menu" role="menu" aria-label="按旗帜筛选" :style="{ left: `${filterAt.left}px`, top: `${filterAt.top}px` }" @keydown="filterKeydown" @contextmenu.prevent>
         <template v-for="option in FILTER_OPTIONS" :key="option.id || 'all'">
@@ -348,6 +559,48 @@ onBeforeUnmount(() => { clearInterval(calendarTimer); clearInterval(refreshTimer
 .quick-title{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0;flex:1;font-size:calc(12px * var(--appearance-ui-scale, 1));line-height:18px;font-weight:400}
 .quick-title>span{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:top}
 .quick-owner{max-width:48px;overflow:hidden;text-overflow:ellipsis;font-size:calc(10px * var(--appearance-ui-scale, 1));opacity:.6}
+/* Project folders: the 项目 label reads like the date labels; folders and their sessions use the row vocabulary.
+   Every accent follows the user's theme accent. */
+.quick-projects-label{display:flex;align-items:center;justify-content:space-between;height:18px;margin:1px 4px 6px 10px;color:var(--chrome-muted,var(--muted));font-size:calc(10px * var(--appearance-ui-scale, 1));line-height:18px;letter-spacing:.06em}
+.quick-projects-label>span{opacity:.7}
+:root[data-theme] .quick-sessions .quick-label-act{display:grid;place-items:center;width:20px;height:20px;min-height:0;padding:0!important;border:0!important;border-radius:var(--appearance-radius,5px)!important;background:transparent!important;box-shadow:none!important;color:var(--chrome-muted,var(--muted))!important;transition:opacity .12s!important}
+:root[data-theme] .quick-sessions .quick-label-act:hover{color:var(--chrome-accent)!important;background:var(--chrome-accent-soft)!important}
+.quick-label-act{opacity:0}
+.quick-projects-label:hover .quick-label-act,.quick-projects-label .quick-label-act:focus-visible{opacity:1}
+@media(hover:none){.quick-projects-label .quick-label-act{opacity:1}}
+.quick-label-act .chrome-icon{width:13px;height:13px;flex-basis:13px}
+:root[data-theme] .quick-sessions :is(.quick-project-new,.quick-project-head,.quick-project-more){display:flex;align-items:center;width:100%;min-height:0;border:0!important;border-radius:var(--appearance-radius,5px)!important;background:transparent!important;box-shadow:none!important;transform:none!important;color:var(--chrome-muted,var(--muted))!important;text-align:left;font-size:calc(12px * var(--appearance-ui-scale, 1));line-height:18px;cursor:pointer}
+:root[data-theme] .quick-sessions .quick-project-new{gap:9px;height:42px;padding:0 11px!important}
+:root[data-theme] .quick-sessions .quick-project-head{position:relative;z-index:1;gap:6px;height:38px;padding:0 6px 0 9px!important}
+:root[data-theme] .quick-sessions :is(.quick-project-new,.quick-project-head,.quick-project-more):hover{color:var(--chrome-text,var(--text))!important;background:color-mix(in srgb,var(--pink) 5%,transparent)!important}
+.quick-project-new .chrome-icon,.quick-project-folder{width:14px;height:14px;flex:0 0 14px}
+.quick-project-head:focus-visible,.quick-project-new:focus-visible,.quick-project-more:focus-visible{outline:1px solid var(--chrome-accent);outline-offset:-1px}
+.quick-project-head .quick-project-chevron{width:12px;height:12px;flex:0 0 12px;color:var(--chrome-faint,var(--muted));transition:transform .15s ease}
+.quick-project.is-open .quick-project-chevron{transform:rotate(90deg)}
+.quick-project.has-current .quick-project-folder{color:var(--chrome-accent)}
+.quick-project-name{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.quick-project-count{flex:0 0 auto;min-width:16px;margin-right:4px;text-align:right;color:var(--chrome-faint,var(--muted));font-size:calc(10.5px * var(--appearance-ui-scale, 1));font-variant-numeric:tabular-nums}
+.quick-project-head .quick-project-add{display:none;width:22px;height:22px}
+.quick-project-add .chrome-icon{width:13px;height:13px;flex-basis:13px}
+.quick-project-head:is(:hover,:focus-visible) .quick-project-add{display:grid}
+.quick-project-head:is(:hover,:focus-visible):has(.quick-project-add) .quick-project-count{display:none}
+.quick-project-head.is-renaming{cursor:default}
+:root[data-theme] .quick-sessions .quick-project-rename{flex:1;min-width:0;height:26px;min-height:0;padding:0 6px!important;border:1px solid var(--chrome-accent)!important;border-radius:var(--appearance-radius,4px)!important;background:var(--chrome-surface,var(--panel))!important;box-shadow:none!important;color:var(--chrome-text,var(--text))!important;font:inherit;outline:none}
+.quick-sessions .quick-project .quick-session{padding-left:29px!important}
+:root[data-theme] .quick-sessions .quick-project-more{height:30px;padding:0 0 0 29px!important;color:var(--chrome-faint,var(--muted))!important;font-size:calc(11px * var(--appearance-ui-scale, 1))}
+.quick-project-note{height:30px;padding-left:29px;color:var(--chrome-faint,var(--muted));font-size:calc(11px * var(--appearance-ui-scale, 1));line-height:30px}
+.quick-project,.quick-loose{border-radius:var(--appearance-radius,5px)}
+.quick-loose{min-height:40px}
+.quick-project+.quick-loose>.quick-group:first-child,.quick-drop-out+.quick-group{margin-top:10px}
+/* Dragging: the target takes the accent wash with a thin accent edge; leaving a project shows a dashed zone. */
+.quick-project.is-drop-target,.quick-loose.is-drop-target{background:var(--chrome-accent-soft);outline:1px solid color-mix(in srgb,var(--chrome-accent) 45%,transparent);outline-offset:-1px}
+.quick-drop-out{display:flex;align-items:center;justify-content:center;height:32px;margin:6px 0 0;border:1px dashed color-mix(in srgb,var(--chrome-accent) 50%,transparent);border-radius:var(--appearance-radius,5px);color:var(--chrome-accent);font-size:calc(11px * var(--appearance-ui-scale, 1))}
+.quick-sessions .quick-session.is-dragging{opacity:.4}
+.quick-pin{display:grid;place-items:center;flex:0 0 12px;width:12px;height:12px;color:var(--chrome-faint,var(--muted))}
+.quick-pin .chrome-icon{width:12px;height:12px;flex-basis:12px}
+.quick-session:is(:hover,:focus-visible) .quick-pin{display:none}
+:global(.neo-session-dragging),:global(.neo-session-dragging *){cursor:grabbing!important}
+.quick-drag-chip{position:fixed;left:0;top:0;z-index:10001;max-width:220px;padding:4px 10px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border:var(--appearance-border-width,1px) solid var(--chrome-line,var(--line));border-left:2px solid var(--chrome-accent);border-radius:var(--appearance-radius,5px);background:var(--chrome-surface,var(--panel));box-shadow:0 4px 14px #0002;color:var(--chrome-text,var(--text));font:12px/18px var(--chrome-sans,sans-serif);pointer-events:none}
 
 /* Untitled stages: every color derives from the accent and text roles. */
 .quick-title[data-state='blank']>span{width:1px;height:13px;margin-top:2px;background:var(--chrome-accent);animation:quick-caret 1.1s steps(1) infinite}

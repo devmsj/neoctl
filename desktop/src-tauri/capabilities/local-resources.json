@@ -18,6 +18,7 @@
     "local-resources:allow-watch-file-drops",
     "local-resources:allow-unwatch-file-drops",
     "local-resources:allow-take-file-drop",
-    "local-resources:allow-open-external"
+    "local-resources:allow-open-external",
+    "local-resources:allow-pick-directory"
   ]
 }

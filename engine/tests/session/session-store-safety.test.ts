@@ -46,6 +46,7 @@ for (const kind of ["hardlink", "symlink"] as const) {
     const store = await SessionStore.open({ rootDir, sessionId: "child", agentId: "main" });
     const target = path.join(root, "target.txt");
     fs.writeFileSync(target, "unterminated sensitive data");
+    fs.mkdirSync(store.sessionDir, { recursive: true }); // A new store creates its folder only on its first write.
     try {
       if (kind === "hardlink") fs.linkSync(target, store.transcriptPath);
       else fs.symlinkSync(target, store.transcriptPath, "file");

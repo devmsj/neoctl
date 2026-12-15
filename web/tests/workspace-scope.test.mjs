@@ -17,6 +17,8 @@ test('scope add/remove preserves engine, settings, disk directories and per-sess
   const tools=new ToolRegistry(), taskStore=new TaskStore();
   const engine=new QueryEngine({ tools, cwd:a, workspacePaths:[a], model:'test', modelGateway:{ async *stream(){ throw Error('No real requests'); } }, session:{rootDir:path.join(root,'sessions'),resume:false} });
   await engine.initialize(); taskStore.bindSession(engine.snapshot().session.sessionDir);
+  // Registry writes wait for a session's first write: this one is written.
+  await engine.recordDisplayMessage({ id:'note', role:'assistant', blocks:[{type:'text',text:'note'}], createdAt:new Date().toISOString() });
   const manager=createWorkspaceRuntimeManager({projectRoot:root,workspaceRoot:path.join(root,'workspaces'),registryFile});
   const runtime={engine,tools,taskStore,execProcessManager:new ExecProcessManager(),usage:new SessionUsageTracker(),initialMetrics:await engine.contextMetrics(),envPath:path.join(root,'.env')};
   const repl=manager.createRepl(runtime);
@@ -58,14 +60,14 @@ test('scope and project documents stay dynamic without changing the cache prefix
   const one=applyRuntimeContextForPromptCache([message],first.userContext,first.systemContext),two=applyRuntimeContextForPromptCache([message],second.userContext,second.systemContext);
   assert.equal(first.systemPrompt,second.systemPrompt);assert.deepEqual(one[0].blocks,two[0].blocks);
   const dynamic=JSON.stringify(two.filter(m=>m.metadata?.cacheStableRuntimeContext===false));
-  assert.match(dynamic,/Workspace scope changed/);assert.match(dynamic,/SECOND MEMORY/);assert.doesNotMatch(dynamic,/FIRST MEMORY/);
+  assert.match(dynamic,/Workspace paths/);assert.match(dynamic,/SECOND MEMORY/);assert.doesNotMatch(dynamic,/FIRST MEMORY/);
   assert.equal(two.find(m=>JSON.stringify(m.blocks).includes('SECOND MEMORY'))?.role,'user');
-  assert.equal(two.find(m=>JSON.stringify(m.blocks).includes('Workspace scope changed'))?.role,'system');
-  assert.deepEqual(second.systemContext['Workspace scope changed'],[b]);assert.equal(second.userContext.projectMemory,undefined);
-  engine.setWorkspacePaths([]);const empty=await engine.buildWorkspaceContext(input);assert.equal(empty.systemContext.workspaceMemory,undefined);assert.deepEqual(empty.systemContext['Workspace scope changed'],[]);
+  assert.equal(two.find(m=>JSON.stringify(m.blocks).includes('Workspace paths'))?.role,'system');
+  assert.deepEqual(second.systemContext['Workspace paths'],[b]);assert.equal(second.userContext.projectMemory,undefined);
+  engine.setWorkspacePaths([]);const empty=await engine.buildWorkspaceContext(input);assert.equal(empty.systemContext.workspaceMemory,undefined);assert.deepEqual(empty.systemContext['Workspace paths'],[]);
   await assert.rejects(engine.updateWorkspacePaths([a],async()=>{throw Error('disk failure')}));assert.deepEqual(engine.getWorkspacePaths(),[]);
   const exported = await engine.promptExportSnapshot();
-  assert.deepEqual(exported.systemContext['Workspace scope changed'], []);
+  assert.deepEqual(exported.systemContext['Workspace paths'], []);
   assert.deepEqual(exported.projectDocuments, []);
 });
 
@@ -78,5 +80,5 @@ test('accepted scope persistence completes before the next model request and rem
   await new Promise(r=>setTimeout(r,30));assert.equal(requests.length,0);release();await update;await send;
   for await(const event of engine.sendUserText('next')){}
   assert.equal(requests.length,2);
-  for(const req of requests){const rendered=JSON.stringify(req.messages);assert.match(rendered,/Workspace scope changed/);assert.ok(rendered.includes(JSON.stringify(root).slice(1,-1)));assert.doesNotMatch(rendered,/cwdTransition/);}
+  for(const req of requests){const rendered=JSON.stringify(req.messages);assert.match(rendered,/Workspace paths/);assert.ok(rendered.includes(JSON.stringify(root).slice(1,-1)));assert.doesNotMatch(rendered,/cwdTransition/);}
 });

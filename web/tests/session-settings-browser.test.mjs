@@ -216,6 +216,8 @@ test('model and context dialogs stay minimal, keyboard-operable and within mobil
       assert.equal(await dialog.evaluate(el => el.scrollWidth > el.clientWidth + 1), false)
       await dialog.getByRole('button', { name: '取消' }).click()
       assert.equal(await page.locator('.composer').evaluate(el => el.scrollWidth > el.clientWidth + 1), false)
+      // A narrow folded composer keeps its status line whole; writing brings the actions back.
+      await page.locator('.composer textarea').focus()
       assert.equal(await page.locator('.compact-button:visible').isEnabled(), true)
     }
     assert.deepEqual(fixture.errors, [])

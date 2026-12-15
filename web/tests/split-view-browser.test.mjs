@@ -286,19 +286,20 @@ test('flags can be set again after clearing, across sessions; fast toggles land 
   } finally { await slow.close() }
 })
 
-test('a new session shows a caret, then its draft, instead of a placeholder title', async () => {
+test('a new session holds no row in the list, not even while a draft is typed, and never a placeholder title', async () => {
   const f = await open()
   try {
     const { page } = f
-    await page.evaluate(() => {})
     await page.route('**/api/state**', route => route.fulfill({ json: observabilitySnapshot({ session: { sessionId: 'fresh', createdAt: new Date().toISOString() }, lines: [] }) }))
     await page.getByRole('button', { name: '新建会话', exact: true }).first().click()
-    const current = page.locator('.quick-session[aria-current="true"] .quick-title')
-    await page.waitForFunction(() => document.querySelector('.quick-session[aria-current="true"] .quick-title')?.dataset.state === 'blank')
-    assert.equal((await current.innerText()).trim(), '')
+    // The new session is open (empty transcript), the list keeps the earlier sessions and marks none current.
+    await page.waitForFunction(() => !document.querySelector('.quick-session[aria-current="true"]') && !document.querySelector('.transcript [data-line-id]'))
+    assert.equal(await page.locator('.quick-session').count(), 5)
+    assert.equal(await page.locator('.quick-title[data-state="blank"], .quick-title[data-state="draft"]').count(), 0)
     await page.locator('.composer textarea').fill('Find why cold sessions open slowly')
-    await page.waitForFunction(() => document.querySelector('.quick-session[aria-current="true"] .quick-title')?.dataset.state === 'draft')
-    assert.equal(await current.innerText(), 'Find why cold sessions open slowly')
+    await page.waitForTimeout(300)
+    assert.equal(await page.locator('.quick-session[aria-current="true"]').count(), 0)
+    assert.equal(await page.locator('.quick-session').filter({ hasText: 'Find why cold sessions open slowly' }).count(), 0)
     assert.equal(await page.getByText('未命名会话').count(), 0)
     assert.deepEqual(f.errors, [])
   } finally { await f.close() }

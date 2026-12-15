@@ -26,10 +26,51 @@
     let target, timer, closeTimer, observer, suppressed;
     // Icon controls without an explicit hint fall back to their accessible name.
     const text = el => el?.matches?.('[aria-haspopup="menu"][aria-expanded="true"]') ? '' : el?.getAttribute?.('data-tooltip') || (el?.matches?.(CONTROL) && iconOnly(el) ? (el.getAttribute('aria-label') || '').trim() : '');
+    // The hint anchors to what the target visibly draws, not its layout box: a full-width row
+    // (or one with a deep icon inset) whose icons and label sit at its left edge would otherwise
+    // get its hint centred hundreds of pixels away. A target that paints its own box (background,
+    // border, shadow, outline, hover fill) is its visible box; a transparent one is the union of
+    // its painted leaves (text runs, icons, images), clipped to the target. Vertically the hint
+    // keeps clear of the whole target, so it never covers what is being hovered. Runs once per show.
+    const clear=c=>!c||c==='transparent'||/(?:,|\/)\s*0(?:\.0+)?%?\s*\)$/.test(c);
+    function paintsBox(el) {
+      const s=getComputedStyle(el);
+      if(!clear(s.backgroundColor)||s.backgroundImage!=='none'||s.boxShadow!=='none')return true;
+      if(s.outlineStyle!=='none'&&parseFloat(s.outlineWidth)>0&&!clear(s.outlineColor))return true;
+      return ['Top','Right','Bottom','Left'].some(side=>s[`border${side}Style`]!=='none'&&parseFloat(s[`border${side}Width`])>0&&!clear(s[`border${side}Color`]));
+    }
+    const SVG='http://www.w3.org/2000/svg', LEAF='img,canvas,video,picture,iframe,input,select,textarea,progress,meter';
+    function visibleSpan(el,r) {
+      if(!el.firstChild||el.namespaceURI===SVG||el.matches(LEAF)||paintsBox(el))return r;
+      let left=Infinity,right=-Infinity,count=0;
+      const add=q=>{if(q.width<2||q.height<2)return;left=Math.min(left,q.left);right=Math.max(right,q.right);};
+      const range=document.createRange();
+      const walker=document.createTreeWalker(el,NodeFilter.SHOW_ELEMENT|NodeFilter.SHOW_TEXT,{acceptNode:node=>{
+        // An icon is measured whole, never by its inner shapes or <title>.
+        if(node.parentNode?.namespaceURI===SVG)return NodeFilter.FILTER_REJECT;
+        if(node.nodeType===3)return /\S/.test(node.data)?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT;
+        if(node.namespaceURI===SVG||node.matches(LEAF))return NodeFilter.FILTER_ACCEPT;
+        // An empty element counts only when it draws a shape (dot, bar), not as a spacer.
+        if(!node.firstChild)return paintsBox(node)?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_SKIP;
+      }});
+      for(let node;(node=walker.nextNode());) {
+        if(++count>400)return r;
+        const owner=node.nodeType===3?node.parentElement:node;
+        if(owner?.checkVisibility&&!owner.checkVisibility({visibilityProperty:true}))continue;
+        if(node.nodeType===3){range.selectNodeContents(node);for(const q of range.getClientRects())add(q);}
+        else add(node.getBoundingClientRect());
+      }
+      left=Math.max(left,r.left);right=Math.min(right,r.right);
+      return right>left?{left,right}:r;
+    }
     function position() {
       if (!target?.isConnected) { hide(); return; }
-      const r=target.getBoundingClientRect(), w=tip.offsetWidth,h=tip.offsetHeight;
-      const x=Math.max(8,Math.min(r.left+(r.width-w)/2,innerWidth-w-8));
+      // Measure at the origin: left where the previous hint was, the box would be squeezed
+      // against the viewport edge (wrapped, narrower) and centred from the wrong width.
+      tip.style.left=tip.style.top='0px';
+      const r=target.getBoundingClientRect(), span=visibleSpan(target,r), w=tip.offsetWidth,h=tip.offsetHeight;
+      const x=Math.max(8,Math.min((span.left+span.right-w)/2,innerWidth-w-8));
       const y=r.top>=h+14?r.top-h-7:Math.min(r.bottom+7,innerHeight-h-8);
       tip.style.left=x+'px';tip.style.top=Math.max(8,y)+'px';
     }

@@ -207,11 +207,14 @@ export function appendSystemContext<T extends object>(systemPrompt: string, syst
   return `${systemPrompt}\n\n## System Context\n${rendered}`;
 }
 
+/** Facts that change during a session: never part of the cached stable prefix, only appended as updates. */
+const DYNAMIC_SYSTEM_CONTEXT_KEYS = ["cwd", "Workspace paths", "Scratch directory", "workspaceMemory"];
+
 function splitSystemContextForPromptCache<TSystem extends object>(systemContext: TSystem): { stableSystemContext: Record<string, unknown>; dynamicSystemContext: Record<string, unknown> } {
   const entries = Object.entries(systemContext).filter(([key, value]) => key !== "currentDate" && value !== undefined);
   return {
-    stableSystemContext: Object.fromEntries(entries.filter(([key]) => !["cwd", "Workspace scope changed", "workspaceMemory"].includes(key))),
-    dynamicSystemContext: Object.fromEntries(entries.filter(([key]) => ["cwd", "Workspace scope changed", "workspaceMemory"].includes(key))),
+    stableSystemContext: Object.fromEntries(entries.filter(([key]) => !DYNAMIC_SYSTEM_CONTEXT_KEYS.includes(key))),
+    dynamicSystemContext: Object.fromEntries(entries.filter(([key]) => DYNAMIC_SYSTEM_CONTEXT_KEYS.includes(key))),
   };
 }
 

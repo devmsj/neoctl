@@ -19,7 +19,7 @@ test('composer keeps model ID and usage in one compact row', async () => {
           separator: getComputedStyle(item, '::before').content,
         })),
       }))
-      assert.equal(layout.items.length, 4)
+      assert.equal(layout.items.length, 5, 'model, runtime context, context share, input, output')
       assert.ok(layout.fits, `row overflows at ${width}px`)
       assert.ok(layout.items.every(item => item.width > 0 && Math.abs(item.y - layout.items[0].y) < 1))
       assert.ok(layout.items.every(item => item.separator === 'none'), 'spacing, not separators')

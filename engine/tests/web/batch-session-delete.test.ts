@@ -42,6 +42,8 @@ const exists = (dir: string) => stat(dir).then(() => true, () => false);
 
 test('time range counts matches first, then deletes them and skips running, open and current sessions', async t => {
   const f = await fixture(t);
+  // The current session is on disk only once something is written to it.
+  await f.engine.recordDisplayMessage({ id: 'note', role: 'assistant', blocks: [{ type: 'text', text: 'note' }], createdAt: new Date().toISOString() });
   f.internals.backgroundSessionRuns.set('old-run', {});
   const before = new Date(Date.now() - 30 * DAY).toISOString();
   const preview = await f.router.deleteSessions(f.scope, { before, protectSessionIds: ['old-open'], dryRun: true });
@@ -85,6 +87,17 @@ test('a session a connected view shows is skipped; an idle hub is retired like a
   result = await f.router.deleteSessions(f.scope, { sessionIds: ['old-a'] });
   assert.equal(result.ok && result.results![0]!.status, 'deleted'); assert.equal(await exists(f.dirs['old-a']!), false);
   assert.equal((f.router as any).repls.has('session:old-a'), false, 'the deleted runtime alias is retired');
+});
+
+test('new session requests while the tab shows a session nothing was sent in reuse it and write nothing', async t => {
+  const f = await fixture(t);
+  const hubs = (f.router as any).repls.size;
+  for (let i = 0; i < 3; i++) assert.deepEqual(await f.router.selectSession(f.scope), { ok: true, sessionId: f.current.sessionId });
+  assert.equal((f.router as any).repls.size, hubs, 'no new hub');
+  await assert.rejects(stat(path.join(f.current.sessionDir, 'transcript.jsonl')), { code: 'ENOENT' });
+  // A normal session is never reused as a butler, and a running one is never reused.
+  assert.deepEqual(f.repl.unstartedSession(), { sessionId: f.current.sessionId, mode: undefined });
+  f.internals.busy = true; assert.equal(f.repl.unstartedSession(), undefined); f.internals.busy = false;
 });
 
 test('ownership checks wrapped around the runtime apply to every session and invalid requests are rejected', async t => {

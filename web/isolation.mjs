@@ -6,8 +6,35 @@ import { randomUUID } from 'node:crypto';
 import { createIsolationAuth, createIsolationAccounts, publicUser, loadIsolationConfig, jsonReply, readBoundedJson, httpError } from './isolation-auth.mjs';
 
 const SESSION_ID = /^(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,220}$/;
-const GET_ROUTES = new Set(['/api/client-info', '/api/state', '/api/history', '/api/runtime-context', '/api/sessions', '/api/sessions/running', '/api/cwd', '/api/cwd/scope', '/api/tools', '/api/session-tools', '/api/session-plugins', '/api/session-wakes', '/api/butler/overview', '/api/butler/events', '/api/tool-call-detail', '/api/terminal-output', '/events']);
-const POST_ROUTES = new Set(['/api/submit', '/api/submit-now', '/api/interrupt', '/api/run/pause', '/api/run/continue', '/api/run/stop-all', '/api/queue/cancel', '/api/queue/send-now', '/api/sessions/resume', '/api/sessions/new', '/api/butler/cancel', '/api/sessions/delete', '/api/sessions/delete-batch', '/api/sessions/flag', '/api/sessions/rename', '/api/cwd/change', '/api/cwd/add', '/api/cwd/remove', '/api/cwd/create', '/api/cwd/delete', '/api/session-model', '/api/session-tools', '/api/session-plugins', '/api/compact', '/api/fast-mode', '/api/context-window']);
+const GET_ROUTES = new Set(['/api/client-info', '/api/state', '/api/history', '/api/runtime-context', '/api/sessions', '/api/sessions/running', '/api/cwd', '/api/cwd/scope', '/api/tools', '/api/session-tools', '/api/session-plugins', '/api/session-wakes', '/api/butler/overview', '/api/butler/events', '/api/tool-call-detail', '/api/terminal-output', '/api/projects', '/events']);
+const POST_ROUTES = new Set(['/api/submit', '/api/submit-now', '/api/interrupt', '/api/run/pause', '/api/run/continue', '/api/run/stop-all', '/api/queue/cancel', '/api/queue/send-now', '/api/sessions/resume', '/api/sessions/new', '/api/butler/cancel', '/api/sessions/delete', '/api/sessions/delete-batch', '/api/sessions/flag', '/api/sessions/rename', '/api/cwd/change', '/api/cwd/add', '/api/cwd/remove', '/api/cwd/create', '/api/cwd/delete', '/api/session-model', '/api/session-tools', '/api/session-plugins', '/api/compact', '/api/fast-mode', '/api/context-window', '/api/sessions/move', '/api/sessions/pin', '/api/projects', '/api/projects/rename', '/api/projects/remove']);
+/**
+ * Reads run together; a write waits for the reads already running, then runs alone; reads that arrive
+ * meanwhile start after it. Writes run in arrival order.
+ */
+export function createReadWriteGate() {
+  let writes = Promise.resolve();
+  const reads = new Set();
+  return {
+    read(operation) {
+      const result = writes.then(operation);
+      const settled = result.then(() => {}, () => {});
+      reads.add(settled); void settled.then(() => reads.delete(settled));
+      return result;
+    },
+    write(operation) {
+      const running = [...reads];
+      const result = writes.then(() => Promise.all(running)).then(operation);
+      writes = result.then(() => {}, () => {});
+      return result;
+    },
+  };
+}
+
+/** Routes that do not read the view's bound session: a missing binding falls back to the view's tab. */
+const BINDING_FREE_ROUTES = new Set(['/api/client-info', '/api/sessions', '/api/sessions/running', '/api/sessions/new', '/api/sessions/resume', '/api/sessions/delete', '/api/sessions/delete-batch', '/api/sessions/flag', '/api/sessions/rename', '/api/sessions/move', '/api/sessions/pin', '/api/projects', '/api/projects/rename', '/api/projects/remove', '/api/tools', '/api/plugins', '/api/memory', '/api/cpa-quota']);
+/** Writes that change a user's sessions or projects: only that user makes them (an admin view of another user is read-only). */
+const OWNER_ONLY_WRITES = new Set(['/api/sessions/rename', '/api/sessions/move', '/api/sessions/pin', '/api/projects', '/api/projects/rename', '/api/projects/remove']);
 const inside = (root, target) => { const relative = path.relative(root, target); return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative)); };
 
 export async function assertOwnedSession(root, sessionId) {
@@ -64,12 +91,11 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
   const globalTools = toolSettings || await createWebToolSettings(path.join(dataRoot, 'tools.json'));
   const users = new Map();
   const appearanceRoutes = new Map();
-  let modelConfigQueue = Promise.resolve();
-  const withModelConfigLock = operation => {
-    const result = modelConfigQueue.then(operation);
-    modelConfigQueue = result.catch(() => {});
-    return result;
-  };
+  // Global settings (model, CPA, tools, plugins) never change while a runtime is being created. Creating runtimes
+  // happens on every request of every user and runs concurrently; a settings change waits for those in flight and
+  // then runs alone. A single queue would make one user's cold session open hold up every other user.
+  const configGate = createReadWriteGate();
+  const withModelConfigLock = operation => configGate.write(operation);
   const accounts = createIsolationAccounts(config, { dataRoot, onDelete: username => { auth.revokeUser(username); void users.get(username)?.then(ctx => ctx.router.closeAlarmDelivery?.()); } });
   const auth = createIsolationAuth(config, accounts);
   const allOwners = () => [...config.users, ...config.retiredUsernames.map(username => ({ username, role: 'user', deleted: true }))];
@@ -137,11 +163,11 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
         repl.snapshot = includeCatalog => sanitizeIsolatedSnapshot(snapshot(includeCatalog));
         // These are public extension methods; no changes to the model/query loop.
         const resume = repl.resumeSession.bind(repl), remove = repl.deleteSession.bind(repl);
-        repl.resumeSession = async id => { await assertOwnedSession(sessionsRoot, id); return resume(id); };
-        repl.deleteSession = async id => { await assertOwnedSession(sessionsRoot, id); return remove(id); };
+        repl.resumeSession = async id => { await assertOwned(id); return resume(id); };
+        repl.deleteSession = async id => { await assertOwned(id); return remove(id); };
         if (typeof repl.renameSession === 'function') {
           const rename = repl.renameSession.bind(repl);
-          repl.renameSession = async (id, title) => { await assertOwnedSession(sessionsRoot, id); return rename(id, title); };
+          repl.renameSession = async (id, title) => { await assertOwned(id); return rename(id, title); };
         }
         const browse = repl.browseWorkspace.bind(repl);
         repl.browseWorkspace = async value => {
@@ -153,8 +179,13 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
         return repl;
       },
     });
+    /** On disk in this user's roots, or live in this user's router (a new session is written only with its first record). */
+    async function assertOwned(id) {
+      if (typeof id === 'string' && router.liveSessionIds?.().includes(id)) return;
+      await assertOwnedSession(sessionsRoot, id);
+    }
     const getRuntime = router.get.bind(router);
-    router.get = scope => withModelConfigLock(() => getRuntime(scope));
+    router.get = scope => configGate.read(() => getRuntime(scope));
     if (!user.deleted && config.users.some(owner => owner.username === user.username)) router.enableAlarmDelivery?.(sessionsRoot);
     async function checkedWorkspace(target, allowMissing = false) {
       const absolute = path.resolve(target);
@@ -183,7 +214,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
       return deliverUploadToWorkspace(file, destination);
     }
     const chunks = createChunkUploadHandler({ uploadsDir: uploadsRoot, baseDir: root, finalize });
-    return { root, sessionsRoot, uploadsRoot, workRoot, router, pluginHost, checkedWorkspace, scopeFor, finalize, chunks };
+    return { root, sessionsRoot, uploadsRoot, workRoot, router, pluginHost, checkedWorkspace, scopeFor, finalize, chunks, assertOwned };
   }
   function userContext(user) {
     if (!users.has(user.username)) {
@@ -335,6 +366,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
           if (!owner) throw httpError(404, '用户不存在');
           // Viewing another user's sessions is read-only for their names: only the owner renames a session.
           if (url.pathname === '/api/sessions/rename' && owner.username !== session.user.username) throw httpError(403, '只读查看时不能重命名会话');
+          if (req.method === 'POST' && OWNER_ONLY_WRITES.has(url.pathname) && owner.username !== session.user.username) throw httpError(403, '只读查看时不能修改会话或项目');
         }
         if (ownerUsernames.length) url.searchParams.delete('butlerEvents'); // No duty notifications in admin views.
         url.searchParams.delete('ownerUsername');
@@ -343,7 +375,18 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
           const values = url.searchParams.getAll(name);
           if (values.length > 1 || (values.length && (!values[0] || !SESSION_ID.test(values[0])))) throw httpError(400, '会话参数无效');
         }
-        if (url.searchParams.has('sessionId')) await assertOwnedSession(user.sessionsRoot, url.searchParams.get('sessionId'));
+        if (url.searchParams.has('sessionId')) {
+          // A view bound to a session that no longer exists is a small, recoverable error: requests that do not
+          // read that session (the list, creating or opening another, running state) go to the view's tab;
+          // the session's own requests say exactly what happened, so the page rebinds instead of failing.
+          // A new session lives only in its owner's router until its first write, so a loaded one is owned too.
+          const requested = url.searchParams.get('sessionId');
+          try { if (!user.router.liveSessionIds?.().includes(requested)) await assertOwnedSession(user.sessionsRoot, requested); }
+          catch (error) {
+            if (BINDING_FREE_ROUTES.has(url.pathname) && url.searchParams.has('tabId')) url.searchParams.delete('sessionId');
+            else throw Object.assign(error, { errorCode: 'SESSION_NOT_FOUND', message: '会话不存在或已被删除' });
+          }
+        }
         if (!url.searchParams.has('sessionId') && !url.searchParams.has('tabId')) url.searchParams.set('tabId', 'default');
         const scope = user.scopeFor(url);
         if (/^\/api\/(?:prompt-library|prompt-config|session-prompt|app-prompt|login|client-reload|cpa-config|tools\/global)(?:\/|$)/.test(url.pathname)) throw httpError(403, '隔离模式不允许访问此接口');
@@ -380,7 +423,15 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
         if (req.method === 'POST') {
           body = await readBoundedJson(req, 32 * 1024 * 1024);
           if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, '请求无效');
-          if (['/api/sessions/resume', '/api/sessions/delete', '/api/sessions/flag', '/api/sessions/rename'].includes(url.pathname)) await assertOwnedSession(user.sessionsRoot, body.sessionId);
+          // A new session lives only in its owner's router until its first write: a loaded one is owned too.
+          if (['/api/sessions/resume', '/api/sessions/delete', '/api/sessions/flag', '/api/sessions/rename', '/api/sessions/move', '/api/sessions/pin'].includes(url.pathname)) await user.assertOwned(body.sessionId);
+          // Project directories follow the workspace picker's rules: inside the user's workspace only.
+          const projectPath = url.pathname === '/api/sessions/move' || url.pathname === '/api/sessions/new' ? body.project
+            : ['/api/projects', '/api/projects/rename', '/api/projects/remove'].includes(url.pathname) ? body.path : undefined;
+          if (projectPath !== undefined && projectPath !== null) {
+            if (typeof projectPath !== 'string' || !path.isAbsolute(projectPath.trim())) throw httpError(400, '项目路径无效');
+            await user.checkedWorkspace(projectPath.trim(), url.pathname === '/api/projects/rename' || url.pathname === '/api/projects/remove');
+          }
           // Batch ids are shape-checked here; each deletion is ownership-checked by the wrapped runtime deleteSession,
           // and a time range only ever lists this user's own sessions.
           if (url.pathname === '/api/sessions/delete-batch') {
@@ -423,7 +474,7 @@ export async function createIsolationMode({ dataRoot, workspaceRoot, pluginDir, 
       } catch (error) {
         if (res.headersSent) { res.end(); return true; }
         const status = error.status || (error.code === 'ENOENT' ? 404 : 500);
-        jsonReply(res, { error: status === 500 ? '请求处理失败' : error.message }, status);
+        jsonReply(res, { ...(error.errorCode ? { errorCode: error.errorCode } : {}), error: status === 500 ? '请求处理失败' : error.message }, status);
         return true;
       }
     },

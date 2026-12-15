@@ -13,6 +13,14 @@ process.env.NEO_CORE_SOURCE = 'local';
 process.env.NEO_WEB_PLUGINS = 'none';
 process.env.NEO_EXECUTION_BACKEND = 'local';
 
+/** What a butler's first message leaves on disk (a new butler is written only then). */
+async function writeButlerMessage(root, owner, sessionId) {
+  const folder = path.join(root, 'isolated-users', owner, 'butlers', sessionId);
+  await fs.mkdir(folder, { recursive: true });
+  const line = entry => JSON.stringify({ sessionId, agentId: 'main', ...entry }) + '\n';
+  await fs.writeFile(path.join(folder, 'transcript.jsonl'), line({ type: 'session-created', mode: 'butler' }) + line({ type: 'message', message: { id: 'm1', role: 'user', blocks: [{ type: 'text', text: 'hi' }] } }));
+}
+
 async function fixture(t, enabled = true, configOverrides = {}, plugins = false) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'neo-isolation-'));
   const previousModelDir = process.env.NEO_MODEL_CONFIG_DIR;
@@ -150,6 +158,8 @@ test('admin manages regular accounts and reads all owners without an extra write
   for (const [username, cookie] of [['Alice', alice], ['Bob', bob]]) {
     const state = await (await f.request('/api/state?tabId=shared', cookie)).json();
     ids[username] = state.session.sessionId;
+    // A session's folder appears with its first record (opening one writes nothing).
+    await fs.mkdir(path.join(f.root, 'isolated-users', username, 'sessions', ids[username]), { recursive: true });
     await fs.appendFile(path.join(f.root, 'isolated-users', username, 'sessions', ids[username], 'transcript.jsonl'), JSON.stringify({ type: 'title', sessionId: ids[username], agentId: 'main', title: username, createdAt: new Date().toISOString() }) + '\n');
   }
   const listing = await (await f.request('/api/admin/sessions', admin)).json();
@@ -259,6 +269,7 @@ test('users cannot list, resume, delete or subscribe to another user session, ev
   assert.notEqual(idA, idB);
   // Empty sessions are intentionally absent from the existing core history list.
   for (const [user, id] of [['Alice', idA], ['Bob', idB]]) {
+    await fs.mkdir(path.join(f.root, 'isolated-users', user, 'sessions', id), { recursive: true });
     await fs.writeFile(path.join(f.root, 'isolated-users', user, 'sessions', id, 'transcript.jsonl'), JSON.stringify({ type: 'title', sessionId: id, agentId: 'main', title: user, createdAt: new Date().toISOString() }) + '\n');
   }
   const listA = await (await f.request('/api/sessions?tabId=shared', a)).json();
@@ -469,6 +480,27 @@ test('running status and queued image routes retain account authentication and o
  assert.equal((await f.request(route+'?sessionId='+a.session.sessionId,bob)).status,404)
 })
 
+test('a view bound to a missing session keeps working: list, new and running go to its tab; its own routes say why', async t => {
+  const f = await fixture(t), alice = await f.login('Alice'), bob = await f.login('Bob')
+  const own = (await (await f.request('/api/state?tabId=owner', bob)).json()).session.sessionId
+  for (const missing of ['gone-session-0001', own]) { // never existed, or belongs to someone else
+    const q = `tabId=stale-tab&sessionId=${missing}`
+    for (const path of ['/api/state', '/api/runtime-context', '/api/session-tools']) {
+      const res = await f.request(`${path}?${q}`, alice)
+      assert.equal(res.status, 404, path)
+      assert.deepEqual(await res.json(), { errorCode: 'SESSION_NOT_FOUND', error: '会话不存在或已被删除' })
+    }
+    assert.equal((await f.request(`/api/sessions?page=1&pageSize=5&${q}`, alice)).status, 200)
+    assert.equal((await f.request(`/api/sessions/running?${q}`, alice)).status, 200)
+    const created = await f.request(`/api/sessions/new?${q}`, alice, {})
+    assert.equal(created.status, 200)
+    assert.notEqual((await created.json()).sessionId, missing)
+  }
+  // Another user's session is still invisible through the list: the fallback never crosses accounts.
+  const list = await (await f.request(`/api/sessions?page=1&pageSize=50&tabId=stale-tab&sessionId=${own}`, alice)).json()
+  assert.ok(!list.sessions.some(session => session.sessionId === own))
+})
+
 
 test('history paging uses the authenticated session ownership boundary', async t => {
   const f = await fixture(t), alice = await f.login('Alice'), bob = await f.login('Bob');
@@ -487,6 +519,7 @@ test('users rename only their own sessions; an administrator viewing another own
   const ids = {};
   for (const [username, cookie] of [['Alice', alice], ['Bob', bob]]) {
     ids[username] = (await (await f.request('/api/state?tabId=rename', cookie)).json()).session.sessionId;
+    await fs.mkdir(path.join(f.root, 'isolated-users', username, 'sessions', ids[username]), { recursive: true });
     await fs.writeFile(path.join(f.root, 'isolated-users', username, 'sessions', ids[username], 'transcript.jsonl'), JSON.stringify({ type: 'title', sessionId: ids[username], agentId: 'main', title: `${username} auto`, createdAt: new Date().toISOString() }) + '\n');
   }
   const renamed = await f.request('/api/sessions/rename?tabId=rename', alice, { sessionId: ids.Alice, title: ' Alice  named ' });
@@ -513,6 +546,7 @@ test('users rename only their own sessions; an administrator viewing another own
 test('a second panel opens a cold butler by id, receives its duty changes and manages it from the owning root', async t => {
   const f = await fixture(t), cookie = await f.login('Alice');
   const { sessionId } = await (await f.request('/api/sessions/new', cookie, { mode: 'butler' })).json();
+  await writeButlerMessage(f.root, 'Alice', sessionId); // Only a butler something was sent to outlives a restart.
   await f.restart();
   const alice = await f.login('Alice'), bob = await f.login('Bob');
   const query = `?tabId=beside&sessionId=${sessionId}`;
@@ -556,6 +590,9 @@ test('butler creation, filtered lists and alarm inspection stay inside the ownin
   const result = await f.request('/api/sessions/new?tabId=main', alice, { mode: 'butler' });
   assert.equal(result.status, 200); const { sessionId, mode } = await result.json(); assert.equal(mode, 'butler'); assert.ok(sessionId);
   assert.equal((await (await f.request('/api/state?tabId=main', alice)).json()).session.sessionId, before);
+  // Nothing sent yet: the butler holds no place in the list; its first message lists it.
+  assert.deepEqual((await (await f.request('/api/sessions?mode=butler', alice)).json()).sessions, []);
+  await writeButlerMessage(f.root, 'Alice', sessionId);
   const listed = await (await f.request('/api/sessions?mode=butler', alice)).json(); assert.deepEqual(listed.sessions.map(s => s.sessionId), [sessionId]);
   assert.deepEqual((await (await f.request('/api/sessions?mode=butler', bob)).json()).sessions, []);
   const alarms = '/api/session-wakes?sessionId=' + sessionId;

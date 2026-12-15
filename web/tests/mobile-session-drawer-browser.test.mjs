@@ -23,7 +23,15 @@ async function open(width) {
     await touch(end, x1, y1)
     await f.page.waitForTimeout(450)
   }
-  return { ...f, swipe, listRequests: () => listRequests }
+  /** Finger down, held still (or drifting by `drift` px), then lifted. */
+  async function hold(x, y, ms, drift = 0) {
+    await touch('touchStart', x, y)
+    if (drift) for (let i = 1; i <= 4; i++) { await touch('touchMove', x, y + drift * i / 4); await f.page.waitForTimeout(20) }
+    await f.page.waitForTimeout(ms)
+    await touch('touchEnd', x, y + drift)
+    await f.page.waitForTimeout(150)
+  }
+  return { ...f, swipe, hold, listRequests: () => listRequests }
 }
 const drawer = page => page.evaluate(() => {
   const box = el => el.getBoundingClientRect()
@@ -64,6 +72,19 @@ for (const width of [390, 320]) test(`phone session list is a drawer that pushes
     assert.equal((await drawer(page)).open, false)
     assert.equal(page.url().startsWith('http'), true, 'a sideways swipe never navigates back')
     assert.equal(f.listRequests(), requests, 'opening and closing reuses the loaded list')
+    // A long press on a row opens its menu, like a right click, and does not open the session.
+    await page.getByRole('button', { name: '会话列表' }).tap(); await page.waitForTimeout(450)
+    const beta = await page.locator('.quick-session').filter({ hasText: 'Beta' }).boundingBox()
+    await f.hold(beta.x + 40, beta.y + beta.height / 2, 650)
+    const menu = page.getByRole('menu', { name: '会话操作' })
+    await menu.waitFor()
+    await page.waitForTimeout(200)
+    assert.equal(await page.locator('.mobile-session-title').textContent(), 'Alpha', 'the press did not open the row')
+    await page.keyboard.press('Escape'); await menu.waitFor({ state: 'detached' })
+    // A press that moves is a scroll, and a short one is a tap: neither opens the menu.
+    await f.hold(beta.x + 40, beta.y + beta.height / 2, 650, 40)
+    assert.equal(await menu.count(), 0)
+    await page.locator('.drawer-scrim').tap({ position: { x: 12, y: 400 } }); await page.waitForTimeout(450)
     // Escape closes it and returns focus to the button.
     await page.getByRole('button', { name: '会话列表' }).click(); await page.waitForTimeout(450)
     await page.keyboard.press('Escape'); await page.waitForTimeout(450)

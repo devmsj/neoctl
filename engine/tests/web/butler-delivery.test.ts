@@ -34,7 +34,8 @@ async function host(t: import("node:test").TestContext, respond?: (id: string) =
     return repl;
   } });
   t.after(async () => { router.closeAlarmDelivery(); await rm(sessionRoots(root).butler, { recursive: true, force: true, maxRetries: 5 }); await rm(root, { recursive: true, force: true, maxRetries: 5 }); });
-  const create = (id: string) => SessionStore.open({ sessionId: id, agentId: "main", mode: "butler", rootDir: root });
+  // A butler with alarms has been written to (a new one exists on disk only from its first record).
+  const create = async (id: string) => { const store = await SessionStore.open({ sessionId: id, agentId: "main", mode: "butler", rootDir: root }); store.recordTitle(id); return store; };
   return { root, router, requests, loads, create };
 }
 

@@ -213,6 +213,8 @@ defineExpose({ dirty, beforeLeave })
       <button v-if="designing" type="button" aria-label="撤销修改" data-tooltip="撤销修改" :disabled="busy || !dirty" @click="cancel"><ChromeIcon name="undo" /></button>
       <button v-if="designing" type="button" aria-label="完成设计" data-tooltip="完成设计" class="appearance-apply" :disabled="busy || !controller.state.loaded || !presetName.trim() || !!validationError" @click="finishDesign"><ChromeIcon name="save" /></button>
     </header>
+    <!-- The head stays put; everything below scrolls in one body. -->
+    <div class="page-body appearance-scroll">
     <div v-if="validationError || error || controller.state.error" class="appearance-error" role="alert">{{ validationError || error || controller.state.error }}<button type="button" :disabled="busy" @click="reload">重新载入</button></div>
     <span v-if="message" role="status" class="appearance-status">{{ message }}</span>
     <div class="appearance-topline">
@@ -283,6 +285,7 @@ defineExpose({ dirty, beforeLeave })
       </aside>
     </div>
     </template>
+    </div>
     <input ref="backgroundInput" class="appearance-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="上传背景文件" @change="upload($event,'background')"/>
     <input ref="fontInput" class="appearance-file" type="file" accept=".woff,.woff2,.ttf,.otf" aria-label="上传字体文件" @change="upload($event,'font')"/>
   </section>

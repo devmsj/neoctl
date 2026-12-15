@@ -1,15 +1,36 @@
 import path from 'node:path';
-import { mkdir as localMkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir as localMkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { workspaceFs, workspaceHome, containerMode } from './execution-backend.mjs';
 const { mkdir, readdir, rmdir, stat } = workspaceFs;
 import os from 'node:os';
 import { QueryEngine, WebRepl } from './core-runtime.mjs';
+import { ProjectsStore, projectKey, summarizeProjects } from './projects-store.mjs';
 
 export function createWorkspaceRuntimeManager(options) {
   const projectRoot = path.resolve(options.projectRoot || process.cwd());
   const workspaceRoot = path.resolve(options.workspaceRoot || path.join(projectRoot, 'workspace'));
   const registryFile = path.resolve(options.registryFile || path.join(projectRoot, '.neoctl-web', 'session-workspaces.json'));
   const registry = new SessionWorkspaceRegistry(registryFile, workspaceRoot);
+  // Per user in isolation mode (beside that user's registry), per data root otherwise.
+  const projects = new ProjectsStore(path.resolve(options.projectsFile || path.join(path.dirname(registryFile), 'projects.json')));
+  /** A default timestamp directory directly under workspaceRoot (reserveWorkspace): the model's scratch space, no project. */
+  const isScratchDirectory = (dir) => {
+    const resolved = path.resolve(String(dir || ''));
+    return projectKey(path.dirname(resolved)) === projectKey(workspaceRoot) && /^\d{12}$/.test(path.basename(resolved));
+  };
+  // Registry writes for a new session wait for its first write: a session nobody sends anything to leaves nothing.
+  const onSessionMaterialized = ({ sessionId, cwd, workspacePaths }) => {
+    if (!sessionId || !cwd) return;
+    const resolved = path.resolve(cwd);
+    void registry.set(sessionId, resolved, { materialized: !pendingWorkspacePaths.has(resolved), workspacePaths }).catch(() => undefined);
+  };
+  const isWritten = (engine) => engine?.isSessionWritten?.() !== false;
+  const projectFailure = (error) => workspaceFailure('PROJECT_INVALID', error);
+  const resolveProjectInput = async (value, current) => {
+    const raw = String(value ?? '').trim().replace(/^["']|["']$/g, '');
+    if (!raw || !path.isAbsolute(raw)) throw new Error('project must be an absolute directory');
+    return validateWorkspaceDirectory(resolveWorkspaceInput(raw, current));
+  };
   const maxSubscribers = positiveNumber(process.env.NEO_SESSION_MAX_SUBSCRIBERS, 32);
   const claimedWorkspacePaths = new Set();
   const pendingWorkspacePaths = new Set();
@@ -102,7 +123,7 @@ export function createWorkspaceRuntimeManager(options) {
           if (this.busy || engine !== this.runtime.engine) throw new Error('当前无法修改工作区范围');
           const id = engine.snapshot().session?.sessionId;
           if (!id) throw new Error('session transcripts are disabled');
-          await engine.updateWorkspacePaths(paths, normalized => registry.set(id, currentEngineCwd(engine, projectRoot), { workspacePaths: normalized }));
+          await engine.updateWorkspacePaths(paths, async normalized => { if (isWritten(engine)) await registry.set(id, currentEngineCwd(engine, projectRoot), { workspacePaths: normalized }); });
           await this.refreshSessionView();
           return { ok: true, paths, cwd: currentEngineCwd(engine, projectRoot) };
         } catch (error) { return workspaceFailure('CWD_UPDATE_FAILED', error); }
@@ -151,29 +172,135 @@ export function createWorkspaceRuntimeManager(options) {
         if (cwd === previous) return { ok: true, cwd, unchanged: true };
         const snapshot = this.runtime.engine.snapshot().session;
         if (!snapshot) throw new Error('session transcripts are disabled');
-        const stored = await registry.entry(snapshot.sessionId);
-        const history = normalizeCwdHistory(stored?.cwdHistory, previous);
-        if (history.at(-1) !== previous) history.push(previous);
-        if (history.at(-1) !== cwd) history.push(cwd);
-        await registry.set(snapshot.sessionId, cwd, {
-          materialized: true,
-          cwdHistory: history,
-          workspacePaths: [cwd],
-          cwdNoticePending: false,
-        });
-        this.runtime.engine = createWorkspaceEngine(this.runtime.engine, cwd, snapshot.sessionId, true, {
-          workspacePaths: [cwd],
-          cwdTransitionPaths: undefined,
-          onCwdTransitionConsumed: () => markCwdNoticeConsumed(snapshot.sessionId),
-        });
-        await this.runtime.engine.initialize();
-        registerEngineSync(this);
-        await Promise.all([this.loadSessionPlugins(snapshot.sessionId), this.loadSessionTools(snapshot.sessionId)]);
-        await this.refreshSessionView();
+        const history = await this.switchPrimaryWorkspace(snapshot.sessionId, previous, cwd, [cwd]);
         return { ok: true, cwd, history };
       } catch (error) {
         return workspaceFailure('CWD_UPDATE_FAILED', error);
       }
+    }
+
+    /**
+     * Gives the current session another primary directory: a written session records it at once (registry and a
+     * new transcript record; the latest record wins), a new one when it is first written. Returns the cwd history.
+     */
+    async switchPrimaryWorkspace(sessionId, previous, cwd, workspacePaths) {
+      const stored = await registry.entry(sessionId);
+      const history = normalizeCwdHistory(stored?.cwdHistory, previous);
+      if (history.at(-1) !== previous) history.push(previous);
+      if (history.at(-1) !== cwd) history.push(cwd);
+      if (isWritten(this.runtime.engine)) {
+        // A reserved scratch directory is created when first needed (materializeCurrentWorkspace).
+        await registry.set(sessionId, cwd, { materialized: !pendingWorkspacePaths.has(cwd), cwdHistory: history, workspacePaths, cwdNoticePending: false });
+      }
+      this.runtime.engine = createWorkspaceEngine(this.runtime.engine, cwd, sessionId, true, {
+        workspacePaths,
+        cwdTransitionPaths: undefined,
+        onCwdTransitionConsumed: () => markCwdNoticeConsumed(sessionId),
+      });
+      await this.runtime.engine.initialize();
+      this.runtime.engine.persistWorkspace?.();
+      registerEngineSync(this);
+      await Promise.all([this.loadSessionPlugins(sessionId), this.loadSessionTools(sessionId)]);
+      await this.refreshSessionView();
+      return history;
+    }
+
+    /** Validates a project directory chosen by the user; choosing a hidden project shows it again. */
+    async resolveProjectDirectory(value) {
+      const project = await resolveProjectInput(value, currentEngineCwd(this.runtime.engine, projectRoot));
+      await projects.unhide(project);
+      return project;
+    }
+
+    /**
+     * Moves the current session into a project (it becomes the primary directory, other paths stay), or with `null`
+     * out of its project into a fresh scratch directory, reserved like a new session's and created only when needed.
+     */
+    async moveSessionToProject(value) {
+      if (this.isProcessing() || this.backgroundTaskCount) return { ok: false, errorCode: 'SESSION_RUNNING', error: '运行中的会话不能移动' };
+      const operation = this.scopeMutation.then(async () => {
+        const engine = this.runtime.engine;
+        if (this.isProcessing() || this.backgroundTaskCount) return { ok: false, errorCode: 'SESSION_RUNNING', error: '运行中的会话不能移动' };
+        const previous = currentEngineCwd(engine, projectRoot);
+        if (value === null && isScratchDirectory(previous)) return { ok: true, project: null, unchanged: true };
+        let project;
+        try { project = value === null ? await reserveWorkspacePath() : await this.resolveProjectDirectory(value); } catch (error) { return projectFailure(error); }
+        try {
+          const sessionId = engine.snapshot().session?.sessionId;
+          if (!sessionId) throw new Error('session transcripts are disabled');
+          const seen = new Set([projectKey(project)]);
+          const paths = [project];
+          for (const item of engine.getWorkspacePaths()) {
+            const key = projectKey(item);
+            if (key === projectKey(previous) || seen.has(key)) continue;
+            seen.add(key); paths.push(path.resolve(item));
+          }
+          const current = engine.getWorkspacePaths();
+          if (projectKey(previous) === projectKey(project) && current.length === paths.length && current.every((item, index) => projectKey(item) === projectKey(paths[index]))) {
+            return { ok: true, project, unchanged: true };
+          }
+          if (this.isProcessing() || engine !== this.runtime.engine) return { ok: false, errorCode: 'SESSION_RUNNING', error: '运行中的会话不能移动' };
+          await this.switchPrimaryWorkspace(sessionId, previous, project, paths);
+          return { ok: true, project: value === null ? null : project };
+        } catch (error) { return workspaceFailure('SESSION_MOVE_FAILED', error); }
+      });
+      this.scopeMutation = operation.catch(() => undefined);
+      return operation;
+    }
+
+    /** Normal sessions gain `workspace` (primary dir: latest transcript record, else the registry) and `project`. */
+    async decorateSessionList(sessions, mode) {
+      if (mode === 'butler') return sessions;
+      const [items, saved] = await Promise.all([registry.load(), projects.load()]);
+      return sessions.map((session) => {
+        const mapped = items[session.sessionId];
+        const recorded = session.workspace || (typeof mapped === 'string' ? mapped : mapped?.cwd);
+        const { workspace: _workspace, ...rest } = session;
+        const workspace = recorded ? path.resolve(recorded) : undefined;
+        const project = workspace && !isScratchDirectory(workspace) && !saved.get(projectKey(workspace))?.hidden ? workspace : null;
+        return { ...rest, ...(workspace ? { workspace } : {}), project };
+      });
+    }
+
+    async listProjects() {
+      const [{ sessions }, saved] = await Promise.all([this.listSessions(undefined, 'normal'), projects.load()]);
+      return summarizeProjects(sessions, saved);
+    }
+
+    async projectView(dir) {
+      const { projects: listed } = await this.listProjects();
+      const entry = await projects.get(dir);
+      return listed.find(item => projectKey(item.path) === projectKey(dir))
+        ?? { path: entry?.path || dir, name: entry?.name || path.basename(dir) || dir, sessionCount: 0, updatedAt: entry?.addedAt ?? null };
+    }
+
+    async saveProject(value, name) {
+      try {
+        if (name !== undefined && name !== null && typeof name !== 'string') throw new Error('name must be a string');
+        const dir = await resolveProjectInput(value, currentEngineCwd(this.runtime.engine, projectRoot));
+        await projects.save(dir, name ?? undefined);
+        return { ok: true, project: await this.projectView(dir) };
+      } catch (error) { return projectFailure(error); }
+    }
+
+    async renameProject(value, name) {
+      try {
+        if (name !== undefined && name !== null && typeof name !== 'string') throw new Error('name must be a string');
+        const raw = String(value ?? '').trim();
+        if (!raw || !path.isAbsolute(raw)) throw new Error('project must be an absolute directory');
+        const dir = path.resolve(raw);
+        await projects.rename(dir, name ?? '');
+        return { ok: true, project: await this.projectView(dir) };
+      } catch (error) { return projectFailure(error); }
+    }
+
+    async removeProject(value) {
+      try {
+        const raw = String(value ?? '').trim();
+        if (!raw || !path.isAbsolute(raw)) throw new Error('project must be an absolute directory');
+        await projects.hide(path.resolve(raw));
+        return { ok: true };
+      } catch (error) { return projectFailure(error); }
     }
 
     async materializeCurrentWorkspace() {
@@ -210,7 +337,6 @@ export function createWorkspaceRuntimeManager(options) {
         const snapshot = this.runtime.engine.snapshot().session;
         if (!snapshot) throw new Error('session transcripts are disabled');
         await Promise.all([this.loadSessionPlugins(snapshot.sessionId), this.loadSessionTools(snapshot.sessionId)]);
-        await registry.set(snapshot.sessionId, cwd, { materialized: false, cwdHistory: [cwd] });
         await this.refreshSessionView();
         return { ok: true, cwd };
       } catch (error) {
@@ -238,7 +364,7 @@ export function createWorkspaceRuntimeManager(options) {
         const snapshot = this.runtime.engine.snapshot().session;
         if (!snapshot) throw new Error('session transcripts are disabled');
         await Promise.all([this.loadSessionPlugins(snapshot.sessionId), this.loadSessionTools(snapshot.sessionId)]);
-        if (!workspace) await registry.set(snapshot.sessionId, cwd, { materialized: false, cwdHistory: [cwd] });
+        if (!workspace && isWritten(this.runtime.engine)) await registry.set(snapshot.sessionId, cwd, { materialized: false, cwdHistory: [cwd] });
         await this.refreshSessionView();
         return { ok: true, cwd };
       } catch (error) {
@@ -260,7 +386,7 @@ export function createWorkspaceRuntimeManager(options) {
       await this.runtime.engine.initialize();
       registerEngineSync(this);
       await Promise.all([this.loadSessionPlugins(replacementId), this.loadSessionTools(replacementId)]);
-      await registry.set(replacementId, cwd, { materialized: false, cwdHistory: [cwd] });
+      if (isWritten(this.runtime.engine)) await registry.set(replacementId, cwd, { materialized: false, cwdHistory: [cwd] });
       await this.refreshSessionView();
       return result;
     }
@@ -284,16 +410,19 @@ export function createWorkspaceRuntimeManager(options) {
 
   return {
     workspaceRoot,
-    async createRuntime(runtimeOptions = {}) {
-      const mappedWorkspace = runtimeOptions.sessionId
+    async createRuntime(requestedOptions = {}) {
+      const { project: requestedProject, ...runtimeOptions } = requestedOptions;
+      // A new session in a project works in the project directory itself: no scratch directory is reserved.
+      const project = requestedProject && runtimeOptions.resume === false ? path.resolve(requestedProject) : undefined;
+      const mappedWorkspace = runtimeOptions.sessionId && !project
         ? await registry.entry(runtimeOptions.sessionId)
         : undefined;
-      const mappedCwd = mappedWorkspace?.cwd;
+      const mappedCwd = project || mappedWorkspace?.cwd;
       // A cold start for a known session id without a mapping must reserve a workspace too; only the
       // bare scope (no session, no tab) keeps projectRoot.
       const shouldAllocate = !mappedCwd && (runtimeOptions.resume === false || Boolean(runtimeOptions.sessionId));
       const cwd = mappedCwd || (shouldAllocate ? await reserveWorkspacePath() : projectRoot);
-      if (mappedCwd && (!mappedWorkspace.materialized || !await pathExists(mappedCwd))) {
+      if (mappedWorkspace && (!mappedWorkspace.materialized || !await pathExists(mappedCwd))) {
         claimedWorkspacePaths.add(mappedCwd);
         pendingWorkspacePaths.add(mappedCwd);
       }
@@ -305,9 +434,11 @@ export function createWorkspaceRuntimeManager(options) {
         onCwdTransitionConsumed: runtimeOptions.sessionId
           ? () => markCwdNoticeConsumed(runtimeOptions.sessionId)
           : undefined,
+        isScratchDirectory,
+        onSessionMaterialized,
       });
       const sessionId = runtime.engine.snapshot().session?.sessionId;
-      if (sessionId && cwd !== projectRoot) {
+      if (sessionId && cwd !== projectRoot && isWritten(runtime.engine)) {
         await registry.set(sessionId, cwd, { materialized: !pendingWorkspacePaths.has(cwd) });
       }
       return runtime;
@@ -315,6 +446,9 @@ export function createWorkspaceRuntimeManager(options) {
     createRepl(runtime) {
       return new WorkspaceWebRepl(runtime);
     },
+    projects,
+    registry,
+    isScratchDirectory,
   };
 }
 
@@ -442,7 +576,12 @@ export class SessionWorkspaceRegistry {
     };
     this.writeQueue = this.writeQueue.then(async () => {
       await localMkdir(path.dirname(this.file), { recursive: true });
-      await writeFile(this.file, `${JSON.stringify(items, null, 2)}\n`, 'utf8');
+      // Atomic: a reader (or a crash) never sees a half-written registry.
+      const temp = `${this.file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+      try {
+        await writeFile(temp, `${JSON.stringify(items, null, 2)}\n`, 'utf8');
+        await rename(temp, this.file);
+      } finally { await rm(temp, { force: true }).catch(() => undefined); }
     });
     await this.writeQueue;
   }

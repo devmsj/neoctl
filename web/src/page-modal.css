@@ -12,6 +12,8 @@
 /* The desktop title bar stays usable above the dialog. */
 :root[data-neo-desktop] .page-modal-backdrop { padding-top: calc(var(--neo-window-inset, 36px) + var(--page-modal-gap) / 2); }
 .page-modal {
+  /* One rhythm for every page: horizontal inset, head top inset, head row height, close button metrics. */
+  --page-x: 28px; --page-head-top: 20px; --page-head-row: 34px; --page-close-size: 32px; --page-close-right: 18px;
   position: relative; display: flex; flex-direction: column; overflow: hidden;
   width: min(880px, 100%); height: min(780px, 100%);
   border: var(--appearance-border-width, 1px) solid var(--chrome-line);
@@ -25,26 +27,60 @@
 }
 /* Settings hold wider pages (model catalogue, appearance gallery). */
 .page-modal.is-settings { width: min(960px, 100%); }
-:root[data-theme] .page-modal > .panel-page {
-  flex: 1 1 auto; width: 100%; min-height: 0; max-width: none; margin: 0; overflow: auto; overscroll-behavior: contain;
+/* Every page is a column: the head (title, back, actions) and the paginator stay put; only .page-body between
+   them scrolls, so its scrollbar runs from under the head to above the paginator. */
+:root[data-theme] .page-modal > .panel-page,
+:root[data-theme] .page-modal > .panel-page > .appearance-editor {
+  display: flex; flex-direction: column; flex: 1 1 auto; width: 100%; min-width: 0; min-height: 0; max-width: none;
+  margin: 0; padding: 0; overflow: hidden;
   border-radius: 0 !important;
 }
-/* The close button sits on the title row; heads keep clear of it. */
+:root[data-theme] .page-modal :is(.panel-page > .page-head, .sessions-page-top, .appearance-head) {
+  flex: none; box-sizing: content-box; margin: 0 var(--page-x);
+  padding: var(--page-head-top) calc(var(--page-close-right) + var(--page-close-size) + 10px - var(--page-x)) 14px 0;
+}
+:root[data-theme] .page-modal :is(.page-head, .appearance-head) { min-height: var(--page-head-row); align-items: center; }
+:root[data-theme] .page-modal :is(.page-head, .appearance-head) h2 {
+  margin: 0; font-family: inherit; font-size: calc(20px * var(--appearance-ui-scale, 1)); font-weight: 600; line-height: 32px;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* The session head also holds search and batch controls under the title row. */
+:root[data-theme] .page-modal > .panel-page > .sessions-page-top { padding: var(--page-head-top) 0 0; }
+:root[data-theme] .page-modal .sessions-page-top > .page-head {
+  margin: 0 0 14px; padding: 0 calc(var(--page-close-right) + var(--page-close-size) + 10px - var(--page-x)) 14px 0;
+}
+:root[data-theme] .page-modal .page-body {
+  flex: 1 1 auto; min-width: 0; min-height: 0; margin: 0; overflow: auto; overscroll-behavior: contain;
+  padding: 18px var(--page-x) 24px;
+  align-content: start;
+}
+/* The prompt editor fills the body and scrolls inside its text area. */
+:root[data-theme] .page-modal .settings-page.is-fill > .prompt-config-editor {
+  flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 18px var(--page-x) 20px;
+}
+/* Pagination is the page footer. */
+:root[data-theme] .page-modal > .panel-page > .session-pagination {
+  flex: none; justify-content: center; margin: 0 var(--page-x); padding: 10px 0;
+  border-top: var(--appearance-border-width, 1px) solid var(--chrome-line-soft);
+}
+/* Fallback page without a head row. */
+:root[data-theme] .page-modal > .panel-page > h2 { flex: none; margin: 0; padding: var(--page-head-top) var(--page-x) 0; }
+:root[data-theme] .page-modal > .panel-page > .capability-grid { flex: 1 1 auto; min-height: 0; overflow: auto; align-content: start; margin: 0; padding: 18px var(--page-x) 24px; }
+/* The close button sits centred on the title row. */
 :root[data-theme] .page-modal .page-modal-close {
-  position: absolute; z-index: 2; top: 22px; right: 18px;
-  display: grid; place-items: center; width: 32px; height: 32px; min-height: 0; padding: 0;
+  position: absolute; z-index: 5; top: calc(var(--page-head-top) + (var(--page-head-row) - var(--page-close-size)) / 2); right: var(--page-close-right);
+  display: grid; place-items: center; width: var(--page-close-size); height: var(--page-close-size); min-height: 0; padding: 0;
   border: 0 !important; border-radius: var(--appearance-radius, 5px) !important; background: transparent !important; box-shadow: none !important;
   color: var(--chrome-faint) !important; cursor: pointer;
 }
 :root[data-theme] .page-modal .page-modal-close:hover { color: var(--chrome-text) !important; background: var(--chrome-hover) !important; }
 :root[data-theme] .page-modal .page-modal-close .chrome-icon { width: 15px; height: 15px; flex-basis: 15px; }
-:root[data-theme] .page-modal :is(.page-head, .appearance-head) { padding-right: 46px; }
 :root[data-theme][data-window-material='on'] .page-modal { background: var(--chrome-raised); backdrop-filter: blur(28px) saturate(1.15); }
 
 /* Short windows (landscape phones, small laptop windows): use the height, keep a thin margin. */
 @media (max-height: 640px) and (min-width: 821px) {
   .page-modal-backdrop { --page-modal-gap: 12px; }
-  .page-modal { height: 100%; }
+  .page-modal { height: 100%; --page-head-top: 14px; }
 }
 /* Phones: a full sheet under the top bar, which stays usable (session list, menu, new session). */
 @media (max-width: 820px) {
@@ -56,8 +92,11 @@
     padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
     animation-name: page-modal-rise;
   }
-  :root[data-theme] .page-modal .page-modal-close { top: 12px; right: calc(8px + env(safe-area-inset-right, 0px)); width: 40px; height: 40px; }
-  :root[data-theme] .page-modal :is(.page-head, .appearance-head) { padding-right: 44px; }
+  .page-modal { --page-x: 16px; --page-head-top: 12px; --page-close-size: 40px; --page-close-right: 8px; }
+  :root[data-theme] .page-modal .page-modal-close { right: calc(var(--page-close-right) + env(safe-area-inset-right, 0px)); }
+  :root[data-theme] .page-modal .page-body { padding-top: 14px; padding-bottom: 20px; }
+  :root[data-theme] .page-modal > .panel-page > .session-pagination { padding-block: 8px; }
+  :root[data-theme] .page-modal :is(.page-head, .appearance-head) h2 { font-size: calc(18px * var(--appearance-ui-scale, 1)); }
 }
 /* Notices raised from a page stay visible above it. */
 .shell > .toast { z-index: 200; }

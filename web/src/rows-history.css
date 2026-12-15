@@ -130,12 +130,41 @@
   .transcript.mode-entering .virtual-message-row > *, .virtual-message-row.fold-enter > * { animation: none; }
 }
 
-/* The mode switch floats over the transcript corner, reachable at any scroll position. */
+/* The mode switch floats over each session's top end on wide layouts; on phones it sits in the composer status row. */
 .chat-panel { position: relative; }
-:root[data-theme] .transcript-mode-button { position: absolute; top: 10px; right: 18px; z-index: 6; display: inline-grid; place-items: center; width: 30px; height: 30px; min-height: 30px; padding: 6px; border: var(--appearance-border-width, 1px) solid var(--history-border, var(--chrome-line)) !important; border-radius: var(--appearance-radius, 6px) !important; background: color-mix(in srgb, var(--appearance-transcript-bg, var(--appearance-bg, #fff)) 88%, transparent) !important; backdrop-filter: blur(6px); color: var(--chrome-muted, #6b7280); box-shadow: none !important; cursor: pointer; opacity: .78; transition: opacity .15s ease, color .15s ease, border-color .15s ease; }
-:root[data-theme='dark'] .transcript-mode-button { background: color-mix(in srgb, var(--appearance-transcript-bg, var(--appearance-bg, #111418)) 88%, transparent) !important; }
-:root[data-theme] .transcript-mode-button:hover, :root[data-theme] .transcript-mode-button:focus-visible { opacity: 1; color: var(--chrome-accent); border-color: color-mix(in srgb, var(--chrome-accent) 45%, transparent) !important; }
+:root[data-theme] .transcript-mode-float { position: absolute; top: 10px; right: 18px; z-index: 6; display: inline-grid; place-items: center; width: 30px; height: 30px; min-height: 30px; padding: 6px; border: var(--appearance-border-width, 1px) solid var(--history-border, var(--chrome-line)) !important; border-radius: var(--appearance-radius, 6px) !important; background: color-mix(in srgb, var(--appearance-transcript-bg, var(--appearance-bg, #fff)) 88%, transparent) !important; backdrop-filter: blur(6px); color: var(--chrome-muted, #6b7280); box-shadow: none !important; cursor: pointer; opacity: .78; transition: opacity .15s ease, color .15s ease, border-color .15s ease; }
+:root[data-theme='dark'] .transcript-mode-float { background: color-mix(in srgb, var(--appearance-transcript-bg, var(--appearance-bg, #111418)) 88%, transparent) !important; }
+:root[data-theme] .transcript-mode-float:hover, :root[data-theme] .transcript-mode-float:focus-visible { opacity: 1; color: var(--chrome-accent); border-color: color-mix(in srgb, var(--chrome-accent) 45%, transparent) !important; }
+/* The first row starts below the floating switch. */
+:root[data-theme] .chat-panel:has(> .transcript-mode-float) .transcript { padding-top: 44px; }
+:root[data-theme] .composer .transcript-mode-chip { display: none; flex: 0 0 auto; justify-content: center; width: 26px; min-width: 26px; padding: 0 !important; margin-left: 2px; color: var(--chrome-faint); cursor: pointer; }
+:root[data-theme] .composer .transcript-mode-chip svg { width: 15px; height: 15px; }
+:root[data-theme] .composer .transcript-mode-chip:hover { color: var(--chrome-text); }
+@media (max-width: 820px) {
+  :root[data-theme] .transcript-mode-float { display: none; }
+  :root[data-theme] .chat-panel:has(> .transcript-mode-float) .transcript { padding-top: 6px; }
+  :root[data-theme] .composer .transcript-mode-chip { display: inline-flex; }
+}
 .transcript-mode-button:focus-visible { outline: 1px solid var(--chrome-accent); outline-offset: 2px; }
+
+/* Back to the bottom: above the composer, only while reading far from the end. */
+:root[data-theme] .jump-bottom {
+  position: absolute; z-index: 7; left: 0; right: 0; bottom: 12px; margin: 0 auto;
+  display: grid; place-items: center; width: 34px; height: 34px; min-height: 0; padding: 0;
+  border: var(--appearance-border-width, 1px) solid var(--chrome-line) !important; border-radius: 50% !important;
+  background: var(--chrome-raised, var(--chrome-surface)) !important; color: var(--chrome-muted) !important;
+  box-shadow: 0 4px 14px #00000024 !important; cursor: pointer;
+  transition: color .15s ease, border-color .15s ease;
+}
+:root[data-theme] .jump-bottom:hover { color: var(--chrome-accent) !important; border-color: color-mix(in srgb, var(--chrome-accent) 45%, var(--chrome-line)) !important; }
+/* Pressed: the button itself darkens slightly; it never moves (the legacy global press offset does not apply). */
+:root[data-theme] .jump-bottom:active { transform: none !important; color: var(--chrome-accent) !important; background: color-mix(in srgb, var(--chrome-accent) 10%, var(--chrome-raised, var(--chrome-surface))) !important; }
+.jump-bottom:focus-visible { outline: 2px solid var(--chrome-accent); outline-offset: 2px; }
+.jump-bottom svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.jump-bottom-enter-active, .jump-bottom-leave-active { transition: opacity .16s ease, translate .16s ease; }
+.jump-bottom-enter-from, .jump-bottom-leave-to { opacity: 0; translate: 0 6px; }
+@media (pointer: coarse) { :root[data-theme] .jump-bottom { width: 40px; height: 40px; } }
+@media (prefers-reduced-motion: reduce) { .jump-bottom-enter-active, .jump-bottom-leave-active { transition: none; } }
 
 /* Detail mode: the running step carries the same quiet highlight as a live fold; rows rise in together. */
 .rows-history .tool-activity-entry:is([data-phase=running],[data-phase=generating]) .activity-purpose,

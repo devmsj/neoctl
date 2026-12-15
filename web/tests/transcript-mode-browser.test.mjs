@@ -24,7 +24,7 @@ try {
     window.modeSync = s => window.modeEvents.listeners.sync({ data: JSON.stringify(s) })
   })
   await page.reload()
-  const toggle = page.locator('.transcript-mode-button')
+  const toggle = page.locator('.transcript-mode-button:visible')
   await toggle.waitFor()
   await page.waitForTimeout(600)
   assert.equal(await toggle.getAttribute('aria-pressed'), 'false', 'detail is the default')

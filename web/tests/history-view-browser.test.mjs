@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createObservabilityBrowser, observabilitySnapshot } from './observability-browser-fixture.mjs'
+import { openGlobalSettings } from './settings-navigation.mjs'
 
 for (const mode of [
   { name: 'non-isolated', isolation: false, user: null },
@@ -26,7 +27,14 @@ for (const mode of [
     })
     try {
       const { page } = fixture
-      for (const preference of [null, 'folded', 'rows', 'invalid']) {
+      const admin = mode.user?.role === 'admin'
+      // An administrator opens no session on entry: there is no transcript to render until one is chosen.
+      if (admin) {
+        await page.locator('.chat-panel.is-unopened').waitFor()
+        assert.equal(await page.locator('.rows-transcript').count(), 0)
+        assert.equal(await page.locator('.history-view-setting').count(), 0)
+      }
+      for (const preference of admin ? [] : [null, 'folded', 'rows', 'invalid']) {
         if (preference !== null) {
           await page.evaluate(value => localStorage.setItem('neo-tool-history-view', value), preference)
           await page.reload()
@@ -37,8 +45,9 @@ for (const mode of [
         assert.equal(await page.evaluate(() => localStorage.getItem('neo-tool-history-view')), preference)
       }
       if (!mode.isolation || mode.user.role === 'admin') {
-        await page.locator('.sidebar .nav button').filter({ hasText: '模型配置' }).click()
-        await page.locator('.settings-form').waitFor()
+        await openGlobalSettings(page)
+        await page.locator('.settings-page').getByRole('button', { name: '模型', exact: true }).click()
+        await page.locator('.model-settings-content').waitFor()
         for (const width of [1440, 390]) {
           await page.setViewportSize({ width, height: 1000 })
           assert.equal(await page.locator('.history-view-setting').count(), 0)

@@ -12,10 +12,11 @@ import PromptConfigEditor from './PromptConfigEditor.vue'
 import NeoSelect from './NeoSelect.vue'
 import TaskStatusIcon from './TaskStatusIcon.vue'
 import TerminalOutputReader from '../TerminalOutputReader.vue'
+import RuntimeToolBoard from './RuntimeToolBoard.vue'
 
 export default {
   name: 'SessionDialogs',
-  components: { ChromeIcon, CwdTreeNode, ReasoningSlider, LoadingRing, CompactionModelView, PromptConfigEditor, NeoSelect, TaskStatusIcon, TerminalOutputReader },
+  components: { ChromeIcon, CwdTreeNode, ReasoningSlider, LoadingRing, CompactionModelView, PromptConfigEditor, NeoSelect, TaskStatusIcon, TerminalOutputReader, RuntimeToolBoard },
   setup() { return inject(SESSION_VIEW) },
 }
 </script>
@@ -27,7 +28,7 @@ export default {
       <header class="cwd-picker-head">
         <strong>工作区范围</strong>
         <div class="workspace-scope-actions">
-          <button type="button" class="workspace-scope-add" data-tooltip="添加路径" aria-label="添加路径" :disabled="state.busy || state.workspaceScope.mutating || state.workspaceScope.loading" @click="openCwdPicker"><ChromeIcon name="plus" /></button>
+          <button type="button" class="workspace-scope-add" data-tooltip="添加路径" aria-label="添加路径" :disabled="state.busy || state.workspaceScope.mutating || state.workspaceScope.loading" @click="addWorkspacePath"><ChromeIcon name="plus" /></button>
           <button type="button" data-tooltip="关闭" aria-label="关闭" @click="closeWorkspaceScope"><ChromeIcon name="close" /></button>
         </div>
       </header>
@@ -45,9 +46,9 @@ export default {
 </Teleport>
 <Teleport :to="teleportTo" :defer="teleportTo !== 'body'">
   <div v-if="state.cwdPicker.open" class="cwd-picker-backdrop" @click.self="closeCwdPicker">
-    <section class="cwd-picker-modal" role="dialog" aria-modal="true" aria-label="选择工作目录" @keydown="trapSettingsFocus">
+    <section class="cwd-picker-modal" role="dialog" aria-modal="true" :aria-label="state.cwdPicker.title || '选择工作目录'" @keydown="trapSettingsFocus">
       <header class="cwd-picker-head">
-        <strong>添加路径</strong>
+        <strong>{{ state.cwdPicker.title || '添加路径' }}</strong>
         <button type="button" aria-label="返回" data-tooltip="返回" @click="closeCwdPicker"><ChromeIcon name="back" /></button>
       </header>
       <form class="cwd-picker-path" @submit.prevent="browseCwd()">
@@ -206,8 +207,12 @@ export default {
   <div v-if="state.runtimeContextModal" class="runtime-context-modal-backdrop" @click.self="closeRuntimeContextModal">
     <section class="runtime-context-modal" @keydown="toolDetailKeydown" role="dialog" aria-modal="true" aria-label="运行上下文">
       <header class="runtime-context-modal-head">
-        <div>
-          <strong>{{ state.runtimeContextModal === 'prompt' ? '系统提示词' : state.runtimeContextModal === 'tools' ? '可用工具' : '会话插件' }}</strong>
+        <div class="runtime-context-tabs" role="tablist" aria-label="运行上下文">
+          <button
+            v-for="tab in [{ kind: 'tools', label: '工具' }, { kind: 'plugins', label: '插件' }, ...(env.access.isolated() ? [] : [{ kind: 'prompt', label: '提示词' }])]"
+            :key="tab.kind" type="button" role="tab" :aria-selected="state.runtimeContextModal === tab.kind"
+            @click="state.runtimeContextModal !== tab.kind && openRuntimeContextModal(tab.kind)"
+          >{{ tab.label }}</button>
         </div>
         <button type="button" aria-label="关闭" @click="closeRuntimeContextModal"><ChromeIcon name="close" /></button>
       </header>
@@ -221,43 +226,32 @@ export default {
           @saved="onPromptConfigSaved"
         />
 
-        <div v-else-if="state.runtimeContextModal === 'tools'" class="runtime-plugin-list">
-          <div v-if="state.sessionTools.loading" class="runtime-context-empty">同步中</div>
-          <template v-else>
-            <div class="runtime-tool-status"><span>可用 {{ effectiveSessionToolCount }} / {{ state.sessionTools.items.length }}</span></div>
-            <div v-for="tool in state.sessionTools.items" :key="tool.name" class="runtime-plugin-row">
-              <button type="button" class="runtime-tool-detail-button" :disabled="!runtimeTools.some((item) => item.name === tool.name)" @click="openRuntimeToolDetail(runtimeTools.find((item) => item.name === tool.name))">
-                <code>{{ tool.name }}</code><small>{{ tool.available === false ? `${tool.pluginName || tool.pluginId}（未启用）` : tool.source === 'plugin' ? `${tool.pluginName || tool.pluginId}` : tool.source === 'external' ? '外部工具' : '内置工具' }}</small>
-              </button>
-              <NeoSelect
-                class="runtime-plugin-control"
-                :model-value="tool.mode"
-                :options="SESSION_PLUGIN_MODE_OPTIONS"
-                :disabled="state.busy || state.sessionTools.busy || tool.available === false"
-                :aria-label="`${tool.name}状态`"
-                :data-mode="tool.mode"
-                @update:model-value="updateSessionTool(tool, $event)"
-              />
-            </div>
-          </template>
-        </div>
+        <template v-else-if="state.runtimeContextModal === 'tools'">
+          <div v-if="state.sessionTools.loading && !state.sessionTools.items.length" class="runtime-context-empty">同步中</div>
+          <RuntimeToolBoard
+            v-else
+            :items="state.sessionTools.items"
+            :locked="state.busy"
+            :saving="state.sessionTools.busy"
+            @apply="applySessionToolChanges"
+            @detail="name => openRuntimeToolDetail(runtimeTools.find(item => item.name === name))"
+          />
+        </template>
 
-        <div v-else class="runtime-plugin-list">
-          <div v-if="state.sessionPlugins.loading" class="runtime-context-empty">同步中</div>
-          <template v-else>
-            <div v-for="plugin in state.sessionPlugins.items" :key="plugin.id" class="runtime-plugin-row">
-              <span><strong>{{ plugin.name }}</strong><small>{{ plugin.tools.length }} 个工具</small></span>
-              <NeoSelect
-                class="runtime-plugin-control"
-                :model-value="plugin.mode"
-                :options="SESSION_PLUGIN_MODE_OPTIONS"
+        <div v-else class="tool-board">
+          <div v-if="state.sessionPlugins.loading && !state.sessionPlugins.items.length" class="runtime-context-empty">同步中</div>
+          <section v-for="plugin in state.sessionPlugins.items" v-else :key="plugin.id" class="tool-group" :data-state="plugin.effectiveEnabled ? 'on' : plugin.globallyEnabled ? 'off' : 'unavailable'" :aria-label="plugin.name">
+            <header class="tool-group-head">
+              <strong>{{ plugin.name }}</strong>
+              <span class="tool-group-count">{{ plugin.globallyEnabled ? `${plugin.tools.length} 个工具` : '全局未启用' }}</span>
+              <span v-if="plugin.mode !== 'inherit'" class="tool-group-custom" data-tooltip="本会话已调整" aria-label="本会话已调整" role="img"></span>
+              <button
+                type="button" role="switch" class="tool-switch" :aria-checked="String(Boolean(plugin.effectiveEnabled))" :aria-label="`${plugin.name}：开关`"
                 :disabled="state.sessionPlugins.busy || !plugin.globallyEnabled"
-                :aria-label="`${plugin.name}状态`"
-                :data-mode="plugin.mode"
-                @update:model-value="updateSessionPlugin(plugin, $event)"
-              />
-            </div>
-          </template>
+                @click="updateSessionPlugin(plugin, plugin.effectiveEnabled ? 'disabled' : 'inherit')"
+              ><span class="tool-switch-thumb"></span></button>
+            </header>
+          </section>
         </div>
 
       </div>

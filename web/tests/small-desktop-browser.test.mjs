@@ -18,7 +18,8 @@ test('small desktop keeps composer actions and dialog controls reachable', async
         const rect = el.getBoundingClientRect()
         return { top: rect.top, bottom: rect.bottom, overflow: el.scrollWidth > el.clientWidth + 1,
           pageOverflow: document.documentElement.scrollWidth > innerWidth + 1,
-          buttons: [...el.querySelectorAll('.composer-actions button')].map(button => button.getBoundingClientRect().toJSON()) }
+          // Only what can be seen and reached: folded idle actions sit hidden inside a zero-width wrapper.
+          buttons: [...el.querySelectorAll('.composer-actions button')].filter(button => button.checkVisibility({ visibilityProperty: true, opacityProperty: true })).map(button => button.getBoundingClientRect().toJSON()) }
       })
       assert.ok(layout.top >= 80 && layout.bottom <= 420, `${theme}/${width}: composer within window`)
       assert.equal(layout.overflow, false)

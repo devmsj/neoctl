@@ -28,8 +28,10 @@ test('new session title remains in sidebar after switching; initial and continue
   })
   try {
     const p = f.page
-    await p.locator('.quick-session').nth(1).waitFor()
-    assert.deepEqual(await p.locator('.quick-group').allTextContents(), ['今天', '昨天'])
+    await p.locator('.quick-session').first().waitFor()
+    // Nothing sent yet: the new session holds no row, so only yesterday's group shows.
+    assert.deepEqual(await p.locator('.quick-group').allTextContents(), ['昨天'])
+    assert.equal(await p.locator('.quick-session').count(), 1)
     await p.evaluate(payload => window.sessionStream.listeners.sync({ data: JSON.stringify(payload) }), { ...snapshot, session: { ...current, title: 'Generated fresh title', updatedAt: today } })
     const fresh = p.locator('.quick-session').filter({ hasText: 'Generated fresh title' })
     await fresh.waitFor()

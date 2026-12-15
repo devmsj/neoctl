@@ -74,7 +74,7 @@ test('idle composer folds to its status line; use brings the actions back withou
     // Keyboard focus anywhere inside counts as use.
     await page.locator('.model-trigger').focus()
     await page.keyboard.press('Tab')
-    assert.equal(await page.evaluate(() => document.activeElement.classList.contains('context-ring')), true)
+    assert.equal(await page.evaluate(() => document.activeElement.classList.contains('runtime-chip')), true)
     await page.waitForFunction(() => !document.querySelector('form.composer').classList.contains('is-idle'))
 
     // A press on the folded surface starts writing.

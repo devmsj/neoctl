@@ -12,7 +12,13 @@ export interface SessionPageOptions {
   flag?: unknown;
 }
 
-type ListedSession = Pick<SessionSummary, "sessionId" | "mode" | "title" | "updatedAt"> & { ownerUsername?: string; createdAt?: string; flag?: string };
+type ListedSession = Pick<SessionSummary, "sessionId" | "mode" | "title" | "updatedAt"> & { ownerUsername?: string; createdAt?: string; flag?: string; pinned?: boolean };
+
+/** List order: pinned sessions first, each group by latest activity. */
+export function compareListedSessions(a: ListedSession, b: ListedSession): number {
+  return Number(b.pinned === true) - Number(a.pinned === true) || sessionActivityTime(b) - sessionActivityTime(a)
+    || a.sessionId.localeCompare(b.sessionId) || (a.ownerUsername || "").localeCompare(b.ownerUsername || "");
+}
 
 /** Last activity used for ordering and time filters; unknown times sort last and count as oldest. */
 export function sessionActivityTime(session: { updatedAt?: string; createdAt?: string }): number {
@@ -51,7 +57,7 @@ export function paginateSessions<T extends ListedSession>(sessions: T[], options
   };
   const pageSize = integer(options.pageSize, 10, 100);
   const matches = filterSessions(sessions, options);
-  matches.sort((a, b) => sessionActivityTime(b) - sessionActivityTime(a) || a.sessionId.localeCompare(b.sessionId) || (a.ownerUsername || "").localeCompare(b.ownerUsername || ""));
+  matches.sort(compareListedSessions);
   const total = matches.length;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const page = Math.min(integer(options.page, 1, Number.MAX_SAFE_INTEGER), totalPages);

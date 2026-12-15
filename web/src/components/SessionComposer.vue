@@ -72,6 +72,16 @@ export default {
     <div id="composer-session-metrics" class="composer-metrics" aria-label="运行状态指标">
       <div class="composer-usage" role="group" aria-label="模型与用量">
       <button type="button" class="metric-chip model-chip context-window-trigger model-trigger" :class="{ 'is-pending': modelPending }" :data-tooltip="modelHint" :aria-label="state.observing ? `子代理模型 ${modelName}` : modelPending ? `选择模型，${modelHint}` : '选择模型'" :tabindex="state.observing ? -1 : undefined" @click="!state.observing && openModelModal()"><strong>{{ modelName }}</strong><span v-if="modelPending" class="model-pending" aria-hidden="true">待生效</span></button>
+      <!-- What the session runs with besides the model: tools, plugins and prompt, behind one entry. -->
+      <template v-if="!state.observing">
+        <button
+          v-if="state.runtimeContext" type="button" class="metric-chip runtime-chip"
+          :data-tooltip="`工具 ${runtimeTools.length}，插件 ${effectiveSessionPluginCount}`" :aria-label="`运行上下文：工具 ${runtimeTools.length}，插件 ${effectiveSessionPluginCount}`"
+          @click="openRuntimeContextModal('tools')"
+        ><ChromeIcon name="tools" /><strong>{{ runtimeTools.length }}</strong></button>
+        <button v-else-if="state.runtimeContextError" type="button" class="metric-chip runtime-chip" data-tooltip="重新加载运行上下文" aria-label="重新加载运行上下文" @click="fetchRuntimeContext"><ChromeIcon name="refresh" /></button>
+        <span v-else-if="state.runtimeContextLoading" class="metric-chip runtime-chip is-syncing" role="status" aria-label="同步运行上下文"><LoadingRing /></span>
+      </template>
       <button
         type="button" :class="['metric-chip', 'context-ring', 'context-window-trigger', composerContextLevel && `is-${composerContextLevel}`]"
         :data-tooltip="composerContextHint" :aria-label="state.observing ? composerContextHint : `${composerContextHint}，调整上下文窗口`"
@@ -79,6 +89,11 @@ export default {
       ><svg class="context-ring-meter" viewBox="0 0 20 20" aria-hidden="true"><circle class="context-ring-track" cx="10" cy="10" r="7" pathLength="100" /><circle class="context-ring-fill" cx="10" cy="10" r="7" pathLength="100" :stroke-dasharray="`${composerContextShare} 100`" /></svg></button>
       <span class="metric-chip numeric token-chip token-input" role="img" :data-tooltip="composerInputHint" :aria-label="composerInputHint"><svg class="token-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V5m-4.5 4.5L10 5l4.5 4.5" /></svg><strong>{{ composerInputTokens }}</strong></span>
       <span class="metric-chip numeric token-chip token-output" role="img" :data-tooltip="composerOutputHint" :aria-label="composerOutputHint"><svg class="token-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v11m-4.5-4.5L10 15l4.5-4.5" /></svg><strong>{{ composerOutputTokens }}</strong></span>
+      <!-- How the conversation shows (detail or brief): a view setting of this session, beside its other state. -->
+      <button
+        v-if="showModeToggle" type="button" :class="['metric-chip', 'transcript-mode-button', 'transcript-mode-chip', { brief: transcriptMode === 'brief' }]"
+        :aria-pressed="transcriptMode === 'brief'" aria-label="简略显示" :data-tooltip="transcriptMode === 'brief' ? '简略显示' : '详尽显示'" @click="toggleTranscriptMode"
+      ><svg viewBox="0 0 20 20" aria-hidden="true"><g class="tm-a"><circle cx="4.5" cy="5" r="1.3" /><path d="M8 5h8" /></g><g class="tm-b"><circle cx="4.5" cy="10" r="1.3" /><path d="M8 10h8" /></g><g class="tm-c"><circle cx="4.5" cy="15" r="1.3" /><path d="M8 15h8" /></g></svg></button>
       </div>
     </div>
     <div v-show="!state.observing" class="composer-actions">

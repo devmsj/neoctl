@@ -68,13 +68,13 @@ test('session manager deletes a page selection and a time range, skipping runnin
     await shot(p, 'desktop-light-page')
     const headTop = async () => (await p.locator('.sessions-page-top h2').boundingBox()).y
     const before = await headTop()
-    await p.locator('.sessions-page').evaluate(el => { el.scrollTop = el.scrollHeight })
+    await p.locator('.sessions-page .page-body').evaluate(el => { el.scrollTop = el.scrollHeight })
     await p.waitForTimeout(100)
     assert.ok(Math.abs(await headTop() - before) < 1, 'the title does not scroll away')
     assert.ok(await bar.isVisible())
     assert.equal(await p.locator('.sessions-page-top.scrolled').count(), 1)
     await shot(p, 'desktop-light-scrolled')
-    await p.locator('.sessions-page').evaluate(el => { el.scrollTop = 0 })
+    await p.locator('.sessions-page .page-body').evaluate(el => { el.scrollTop = 0 })
 
     // By page: the open and running rows cannot be picked; select-all takes the rest of the page.
     assert.equal(await p.getByRole('checkbox', { name: '选择 Current' }).isDisabled(), true)
@@ -212,7 +212,7 @@ test('session manager batch bar works in a dark phone sheet with the header fixe
     assert.ok(barBox.x >= 0 && barBox.x + barBox.width <= 390, 'the bar fits the phone width')
     await shot(p, 'phone-dark-page')
     const before = (await p.locator('.sessions-page-top h2').boundingBox()).y
-    await p.locator('.sessions-page').evaluate(el => { el.scrollTop = 600 })
+    await p.locator('.sessions-page .page-body').evaluate(el => { el.scrollTop = 600 })
     await p.waitForTimeout(100)
     assert.ok(Math.abs((await p.locator('.sessions-page-top h2').boundingBox()).y - before) < 1)
     await shot(p, 'phone-dark-scrolled')

@@ -31,7 +31,7 @@
 :root[data-theme] .composer .model-chip strong { color: var(--chrome-text); max-width: 100%; }
 :root[data-theme] .composer .composer-usage { display: flex; flex-wrap: nowrap; align-items: center; gap: 2px; min-width: 0; max-width: 100%; }
 :root[data-theme] .composer .composer-usage .numeric { flex: 0 0 auto; }
-:root[data-theme] .composer .composer-usage .model-chip { flex: 0 1 auto; margin-right: 4px; }
+:root[data-theme] .composer .composer-usage .model-chip { flex: 0 1 auto; min-width: min(4.5em, 100%); margin-right: 4px; }
 :root[data-theme] .composer .composer-usage .model-chip strong { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 :root[data-theme] .composer .model-chip .model-pending { flex: none; margin-left: 4px; color: var(--chrome-accent); font: calc(11px * var(--appearance-ui-scale, 1))/18px var(--mono); white-space: nowrap; }
 :root[data-theme] .composer .composer-usage .metric-chip { position: relative; white-space: nowrap; }
@@ -45,6 +45,12 @@
 :root[data-theme] .composer .context-ring-fill { stroke: var(--chrome-accent); transition: stroke .3s ease; }
 :root[data-theme] .composer .context-ring.is-high .context-ring-fill { stroke: color-mix(in srgb, var(--chrome-danger) 55%, var(--chrome-accent)); }
 :root[data-theme] .composer .context-ring.is-full .context-ring-fill { stroke: var(--chrome-danger); }
+/* Runtime context (tools, plugins, prompt): a tool count beside the model; the dialog has the rest. */
+:root[data-theme] .composer .runtime-chip { flex: 0 0 auto; gap: 3px; margin-right: 2px; padding-inline: 5px; cursor: pointer; }
+:root[data-theme] .composer .runtime-chip .chrome-icon { width: 13px; height: 13px; flex: 0 0 13px; color: var(--chrome-faint); }
+:root[data-theme] .composer .runtime-chip:hover .chrome-icon { color: var(--chrome-accent); }
+:root[data-theme] .composer .runtime-chip.is-syncing { cursor: default; }
+:root[data-theme] .composer .runtime-chip.is-syncing .loading-ring { width: 13px; height: 13px; }
 /* Token counters: a direction arrow and a compact number; the hint has the exact count. */
 :root[data-theme] .composer .token-chip { gap: 2px; padding-inline: 4px; cursor: default; }
 :root[data-theme] .composer .token-arrow { width: 12px; height: 12px; flex: 0 0 12px; fill: none; stroke: var(--chrome-faint); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -95,6 +101,16 @@
    Pointing at the folded composer, or focus resting in it, brings the actions back in place: the
    footer keeps its height, so nothing moves under the pointer. Only writing unfolds the text field. */
 :root[data-theme] .composer.is-idle .composer-footer { flex-wrap: nowrap; }
+/* A narrow folded composer has no room for its actions beside the status: pointing at it or focus resting in it
+   (a dialog closed back onto the model) keeps the status line whole. Writing unfolds it, actions on their own row. */
+:root[data-theme] .composer { container: composer / inline-size; }
+@container composer (max-width: 430px) {
+  :root[data-theme] .composer.is-idle .composer-actions > :not(.composer-action, .fast-mode-button.active, .compress-wrap:has(.is-pending, .is-compacting)),
+  :root[data-theme] .composer.is-idle:not(.run-visible) .composer-actions > .composer-action {
+    width: 0 !important; min-width: 0 !important; flex-basis: 0 !important; margin: 0 !important; padding: 0 !important;
+    overflow: hidden; opacity: 0; visibility: hidden; pointer-events: none;
+  }
+}
 @media (hover: hover) {
   :root[data-theme] .composer.is-idle:not(:hover, :focus-within) .composer-actions > :not(.composer-action, .fast-mode-button.active, .compress-wrap:has(.is-pending, .is-compacting)),
   :root[data-theme] .composer.is-idle:not(.run-visible, :hover, :focus-within) .composer-actions > .composer-action {

@@ -20,6 +20,7 @@ import { useSessionTransport } from './session-transport.mjs'
 import { createSessionClient } from './session-client.mjs'
 import { createDemoTrigger } from './demo-trigger.js'
 import { resourceActionText } from './local-resources.mjs'
+import { pickDirectory } from './directory-picker.mjs'
 import { imageFileType } from './attachment-input.mjs'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { sessionTitleOf } from './session-title.mjs'
@@ -46,6 +47,7 @@ import { originalImageResource, generatedImageMetadata, alphaChannelLabel } from
 import { SESSION_HOST, createSessionHost } from './session-host.mjs'
 import { createSessionState } from './session-state.mjs'
 import { createSessionOpening } from './session-opening.mjs'
+import { previewItems, withChanges } from './tool-groups.mjs'
 import { agentViewSnapshot } from './agent-view.mjs'
 import { activeAgentCount, agentCountLabel } from './agent-count.mjs'
 import { MAIN_AGENT_LABEL, mainAgentLabel } from './agent-names.mjs'
@@ -162,6 +164,11 @@ const agentView = reactive({ taskId: props.observe, switching: false, entering: 
 
 const runtimeLines = createRuntimeLines()
 const state = reactive(createSessionState(runtimeLines.lines))
+// An administrator's page opens no session by itself: nothing reaches the runtime (which would create a session
+// for this tab) until one is opened from the list. A reload of a tab that opened one restores it.
+const awaitingOpen = ref(props.primary && adminViewing.value && !sessionClient.sessionId && !props.sessionId)
+/** Nothing to show: no session, and none being opened. */
+const unopened = computed(() => awaitingOpen.value && state.opening.phase === 'idle')
 
 const input = ref('')
 // Unsent text/attachments follow their session; swapped only on user-initiated session switches.
@@ -266,7 +273,23 @@ async function loadEarlierHistory() {
     })
   } finally { historyInserting = false }
 }
+// "Back to bottom" shows once the reader is about a screen away from the end; scroll and new content update it.
+const farFromBottom = ref(false)
+let farFrame = 0
+function measureFarFromBottom() {
+  if (farFrame) return
+  farFrame = requestAnimationFrame(() => {
+    farFrame = 0
+    const el = transcript.value
+    farFromBottom.value = Boolean(el && el.scrollHeight - el.clientHeight - el.scrollTop > Math.max(320, el.clientHeight * 0.9))
+  })
+}
+watch(() => state.lines.length, measureFarFromBottom)
+function jumpToBottom() {
+  transcriptFollow.jumpToBottom(500)
+}
 function onTranscriptHistoryScroll() {
+  measureFarFromBottom()
   const el = transcript.value
   if (!el || !historyStatus.value.hasMore || transcriptFollow.following) return
   if (el.scrollTop < el.clientHeight * 5) void transcriptHistory.prefetch()
@@ -800,6 +823,13 @@ watch(() => props.visible, async (visible) => {
   observeVirtualLayout()
   updateVirtualScrollMargin()
 })
+// The transcript mounts once the first session opens in an empty view.
+watch(unopened, async (empty) => {
+  if (empty) return
+  await nextTick()
+  observeVirtualLayout()
+  updateVirtualScrollMargin()
+})
 
 let disposed = false
 onMounted(async () => {
@@ -838,11 +868,13 @@ onMounted(async () => {
     observeVirtualLayout()
   }
   updateVirtualScrollMargin()
-  // First load: restoring the page's session is cold; a panel opened on a session (or one of its agents) is predicted.
-  opening.start(props.observe ? 'hot' : props.sessionId ? openingKindOf(props.sessionId) : 'cold')
-  await Promise.all([fetchState().then(ok => ok ? opening.finish() : opening.cancel()), fetchRuntimeContext(), fetchSessionPlugins(), fetchSessionTools()])
-  if (disposed) return
-  connectEvents()
+  if (!awaitingOpen.value) {
+    // First load: restoring the page's session is cold; a panel opened on a session (or one of its agents) is predicted.
+    opening.start(props.observe ? 'hot' : props.sessionId ? openingKindOf(props.sessionId) : 'cold')
+    await Promise.all([fetchState().then(ok => ok ? opening.finish() : opening.cancel()), fetchRuntimeContext(), fetchSessionPlugins(), fetchSessionTools()])
+    if (disposed) return
+    connectEvents()
+  }
   clockTimer = setInterval(() => { state.clockTick = Date.now(); state.timingTick = performance.now() }, 1000)
   if (props.primary) {
     document.addEventListener('click', handleDocumentImageClick)
@@ -872,8 +904,13 @@ onBeforeUnmount(() => {
 })
 
 async function fetchState(options = {}) {
+  if (awaitingOpen.value) return false
   try {
     const res = await sessionClient.request('/api/state')
+    if (res.status === 404 && sessionClient.sessionId && !options.recovering) {
+      const body = await res.clone().json().catch(() => ({}))
+      if (body.errorCode === 'SESSION_NOT_FOUND') return recoverMissingSession(options)
+    }
     if (!res.ok) throw new Error(`state ${res.status}`)
     applySync(await res.json())
     return true
@@ -883,8 +920,29 @@ async function fetchState(options = {}) {
   }
 }
 
+/** The view's session is gone (deleted elsewhere, or a stale saved binding): continue in a fresh session. */
+async function recoverMissingSession(options) {
+  disconnectRuntimeEvents()
+  resetSessionSettingsUi()
+  // An administrator is never moved into a new session: the view empties until one is opened.
+  if (adminViewing.value) {
+    sessionClient.clearSession()
+    state.session = null; runtimeLines.replace([])
+    awaitingOpen.value = true
+    if (!options.silent) notify('会话不存在或已被删除')
+    return false
+  }
+  sessionClient.startNewScope()
+  notify('会话不存在或已被删除，已切换到新会话')
+  const ok = await fetchState({ ...options, recovering: true })
+  if (ok) { host.sessionsChanged?.(); void fetchRuntimeContext(); void fetchSessionTools(); void fetchSessionPlugins() }
+  return ok
+}
+
 async function fetchRuntimeContext() {
+  if (awaitingOpen.value) return false
   state.runtimeContextLoading = true
+  const bound = sessionClient.sessionId
   try {
     const res = await sessionClient.request('/api/runtime-context')
     const payload = await res.json().catch(() => ({}))
@@ -892,6 +950,8 @@ async function fetchRuntimeContext() {
     applyRuntimeContext(payload)
     return true
   } catch (error) {
+    // A binding replaced meanwhile (a missing session recovered) answers for itself.
+    if (bound && sessionClient.sessionId !== bound) return false
     state.runtimeContextError = error.message || String(error)
     return false
   } finally {
@@ -900,7 +960,9 @@ async function fetchRuntimeContext() {
 }
 
 async function fetchSessionTools() {
+  if (awaitingOpen.value) return
   state.sessionTools.loading = true
+  const bound = sessionClient.sessionId
   try {
     const res = await sessionClient.request('/api/session-tools')
     const body = await res.json().catch(() => ({}))
@@ -908,24 +970,29 @@ async function fetchSessionTools() {
     state.sessionTools = { ...body, items: Array.isArray(body.items) ? body.items : [], loading: false }
   } catch (error) {
     state.sessionTools.loading = false
-    notify(error.message || String(error))
+    if (!bound || sessionClient.sessionId === bound) notify(error.message || String(error))
   }
 }
 
-async function updateSessionTool(item, mode) {
-  const overrides = Object.fromEntries(state.sessionTools.items.map((entry) => [entry.name, entry.name === item.name ? mode : entry.mode]))
-  state.sessionTools.busy = true
+/** Applies { toolName: mode } at once and saves it; a failed save puts the list back. */
+async function applySessionToolChanges(changes) {
+  if (!Object.keys(changes).length || state.sessionTools.busy) return
+  const before = state.sessionTools.items
+  const overrides = withChanges(before, changes)
+  state.sessionTools = { ...state.sessionTools, items: previewItems(before, changes), busy: true }
   try {
     const result = await postJson('/api/session-tools', { overrides })
     state.sessionTools = { ...result.state, loading: false, busy: false }
   } catch (error) {
-    state.sessionTools.busy = false
+    state.sessionTools = { ...state.sessionTools, items: before, busy: false }
     notifyActionError(error, '会话工具更新失败')
   }
 }
 
 async function fetchSessionPlugins() {
+  if (awaitingOpen.value) return
   state.sessionPlugins.loading = true
+  const bound = sessionClient.sessionId
   try {
     const res = await sessionClient.request('/api/session-plugins')
     const body = await res.json().catch(() => ({}))
@@ -933,7 +1000,7 @@ async function fetchSessionPlugins() {
     state.sessionPlugins = { ...body, items: Array.isArray(body.items) ? body.items : [], loading: false }
   } catch (error) {
     state.sessionPlugins.loading = false
-    notify(error.message || String(error))
+    if (!bound || sessionClient.sessionId === bound) notify(error.message || String(error))
   }
 }
 
@@ -951,6 +1018,7 @@ async function updateSessionPlugin(item, mode) {
 }
 
 function connectEvents() {
+  if (awaitingOpen.value) return
   sessionClient.connect()
 }
 
@@ -1752,6 +1820,10 @@ async function resumeSession(sessionOrId, { quick = false } = {}) {
       env.access.selectOwner(owner)
     }
     sessionClient.bindSession(sessionId)
+    // The first session an administrator opens: what the page would have loaded with it at start.
+    const first = awaitingOpen.value
+    awaitingOpen.value = false
+    if (first) void fetchRuntimeContext()
     const opened = snapshot.session
     switchComposerDraft(key, { toFresh: !owner && !opened.updatedAt && !sessionTitleOf(opened) && !(snapshot.lines || []).some(line => line.kind === 'user') })
     applySync(snapshot)
@@ -1771,10 +1843,44 @@ async function resumeSession(sessionOrId, { quick = false } = {}) {
   }
 }
 
-async function newSession() {
-  if (host.isDeleting() && sessionClient.sessionId) return
-  if (!await leaveAppearance()) return
-  if (adminViewing.value) return
+/** The open session is a normal one nothing was sent in (no message, no title: it holds no list row) and nothing runs in: it already is a new session. */
+function sessionUnstarted() {
+  const session = state.session
+  return Boolean(session?.sessionId) && session.mode !== 'butler' && !adminViewing.value && !state.observing
+    && !sessionTitleOf(session) && !state.status?.metrics?.messageCount && !firstUserText.value && !composerRunning.value
+    && state.queuedInput === undefined && !state.backgroundTaskCount
+}
+
+let newSessionPending = false
+/**
+ * options.project: create the session in that project (a directory). The server decides whether an unstarted
+ * session there is reused; without a project an unstarted open session already is the new one.
+ * Resolves true once a new session is open.
+ */
+async function newSession(options) {
+  const project = typeof options?.project === 'string' ? options.project : ''
+  if (newSessionPending) return false
+  if (host.isDeleting() && sessionClient.sessionId) return false
+  if (!await leaveAppearance()) return false
+  if (adminViewing.value) return false
+  if (!project && sessionUnstarted() && !state.sessionResumeLoading) { host.showChat(); void nextTick(() => composer.value?.focus({ preventScroll: true })); return false }
+  newSessionPending = true
+  try { return await createNewSession(project) } finally { newSessionPending = false }
+}
+
+/** A project's session is created on the new scope first (POST /api/sessions/new), then loaded like any new one. */
+async function connectNewScope(project) {
+  if (!project) return { connected: await fetchState({ silent: true }) }
+  try {
+    const created = await postJson('/api/sessions/new', { project })
+    if (!created?.sessionId) return { connected: false }
+  } catch (error) {
+    return { connected: false, error: error?.message || '' }
+  }
+  return { connected: await fetchState({ silent: true }) }
+}
+
+async function createNewSession(project = '') {
   sessionOpenVersion++; sessionOpenController?.abort(); quickPendingKey.value = ''
   resetSessionSettingsUi()
   const previousDraftKey = composerDrafts.owner, previousFresh = sessionFresh()
@@ -1784,7 +1890,7 @@ async function newSession() {
   state.sessionResumeLoading = true
   state.pendingResumeSessionId = ''
   opening.start('hot')
-  const connected = await fetchState({ silent: true })
+  const { connected, error } = await connectNewScope(project)
   if (connected) {
     opening.finish()
     host.showChat()
@@ -1799,9 +1905,10 @@ async function newSession() {
       if (previousFresh) composerDrafts.adopt(previousDraftKey)
       else switchComposerDraft(previousDraftKey)
     }
-    notify(restored ? '新建会话失败，已恢复原会话' : '新建会话失败，运行时连接已断开')
+    notify(!restored ? '新建会话失败，运行时连接已断开' : error ? `${error}，已恢复原会话` : '新建会话失败，已恢复原会话')
   }
   state.sessionResumeLoading = false
+  return connected
 }
 
 function isCurrentSession(sessionId) {
@@ -1815,6 +1922,8 @@ async function replaceDeletedSession() {
   disconnectRuntimeEvents()
   sessionClient.clearSession()
   state.session = null; runtimeLines.replace([])
+  // An administrator creates no session: the view empties until one is opened.
+  if (adminViewing.value) { awaitingOpen.value = true; return }
   await newSession()
 }
 
@@ -2527,7 +2636,8 @@ function runtimeToolSchema(tool) {
 
 function openRuntimeContextModal(kind) {
   if (env.access.isolated() && kind === 'prompt') return
-  focusContextDialog('.runtime-context-modal')
+  // Switching sections keeps focus on the tabs and the original opener for closing.
+  if (!state.runtimeContextModal) focusContextDialog('.runtime-context-modal')
   state.runtimeContextModal = kind
   state.runtimeContextDetail = undefined
   document.body.classList.add('runtime-context-open')
@@ -2607,18 +2717,52 @@ async function removeWorkspacePath(path) {
   } finally { if (request.isCurrent()) state.workspaceScope.mutating = false }
 }
 
-async function openCwdPicker() {
+async function openCwdPicker({ title = '', path = '' } = {}) {
   state.cwdPicker.open = true
-  state.cwdPicker.input = state.cwd || ''
+  state.cwdPicker.title = title
+  state.cwdPicker.input = path || state.cwd || ''
   state.cwdPicker.selectionExplicit = false
   state.cwdPicker.error = ''
   document.body.classList.add('cwd-picker-lock')
-  await browseCwd(state.cwd)
+  await browseCwd(path || state.cwd)
   nextTick(() => document.querySelector('.cwd-picker-path input')?.focus())
+}
+
+// The folder picker also answers other parts of the app (a new project's folder): then choosing returns the path
+// instead of adding it to the workspace scope.
+let cwdPick = null
+function pickDirectoryInApp({ title = '', defaultPath = '' } = {}) {
+  finishCwdPick(null)
+  return new Promise(resolve => {
+    cwdPick = { resolve, focus: document.activeElement }
+    void openCwdPicker({ title: title || '选择文件夹', path: defaultPath })
+  })
+}
+function finishCwdPick(path) {
+  const pick = cwdPick
+  if (!pick) return false
+  cwdPick = null
+  state.cwdPicker.open = false
+  state.cwdPicker.error = ''
+  state.cwdPicker.title = ''
+  if (!state.workspaceScope.open) document.body.classList.remove('cwd-picker-lock')
+  if (pick.focus?.isConnected) nextTick(() => pick.focus.focus({ preventScroll: true }))
+  pick.resolve(path)
+  return true
+}
+// 添加路径: the desktop's own folder dialog, the folder picker on the web.
+async function addWorkspacePath() {
+  try {
+    const path = await pickDirectory({ title: '添加路径', defaultPath: state.cwd, scope: isDesktop() ? window : {}, fallback: () => { void openCwdPicker(); return null } })
+    if (path) await addWorkspaceScopePath(path)
+  } catch (error) {
+    state.workspaceScope.error = actionErrorMessage(error, '无法选择文件夹')
+  }
 }
 
 function closeCwdPicker() {
   if (state.cwdPicker.mutating) return
+  if (finishCwdPick(null)) return
   state.cwdPicker.open = false
   state.cwdPicker.error = ''
   nextTick(() => document.querySelector('.workspace-scope-add')?.focus())
@@ -2744,6 +2888,7 @@ async function selectCwd() {
   const target = String(state.cwdPicker.selectionExplicit ? state.cwdPicker.selectedPath : state.cwdPicker.input).trim()
   if (!target) return
   if (!state.cwdPicker.selectionExplicit && !state.cwdPicker.selectedPath && target === state.cwdPicker.cwd) return
+  if (finishCwdPick(target)) return
   const request = captureSessionSetting('/api/cwd/add')
   state.cwdPicker.mutating = true
   state.cwdPicker.error = ''
@@ -2759,6 +2904,25 @@ async function selectCwd() {
     if (request.isCurrent()) state.cwdPicker.error = actionErrorMessage(error, '添加失败')
   } finally {
     if (request.isCurrent()) state.cwdPicker.mutating = false
+  }
+}
+
+/** A folder chosen outside the picker (the desktop dialog) joins the workspace scope. */
+async function addWorkspaceScopePath(path) {
+  const request = captureSessionSetting('/api/cwd/add')
+  state.workspaceScope.mutating = true
+  state.workspaceScope.error = ''
+  try {
+    const result = await postJson(request.url, { path }, true)
+    if (!request.isCurrent()) return
+    state.workspaceScope.paths = result.paths || []
+    state.cwd = result.cwd || state.cwd
+    await fetchRuntimeContext()
+  } catch (error) {
+    if (request.isCurrent()) state.workspaceScope.error = actionErrorMessage(error, '添加失败')
+  } finally {
+    if (request.isCurrent()) state.workspaceScope.mutating = false
+    nextTick(() => document.querySelector('.workspace-scope-add')?.focus())
   }
 }
 
@@ -3178,7 +3342,7 @@ watch(imageDimensionTarget, async (target) => {
     imageDimensionResults.value[index] = result
   }))
 }, { immediate: true, flush: 'sync' })
-onBeforeUnmount(() => { ++imageDimensionEpoch; originalDimensions.clear() })
+onBeforeUnmount(() => { ++imageDimensionEpoch; originalDimensions.clear(); finishCwdPick(null) })
 
 function renderImageDimensionDetails(line, requested) {
   const images = lineImagePreviews(line)
@@ -4149,9 +4313,9 @@ const pendingDraft = computed(() => {
   return draft ? { text: draft.text.replace(/\s+/g, ' ').trim().slice(0, 120), attachments: draft.attachments.length, at: draft.at } : null
 })
 const api = {
-  state, runtimeUrl, composerRunning, quickPendingKey, rightPanelTasks, openRightPanelTask, draftText, firstUserText, pendingDraft,
+  state, unopened, runtimeUrl, composerRunning, quickPendingKey, rightPanelTasks, openRightPanelTask, draftText, firstUserText, pendingDraft,
   fetchState, fetchRuntimeContext, fetchSessionTools, resumeSession, newSession, sessionDeleted, takeDrafts, receiveDrafts,
-  disconnect: disconnectRuntimeEvents, reconnect: connectEvents, remeasure,
+  pickDirectoryInApp, disconnect: disconnectRuntimeEvents, reconnect: connectEvents, remeasure,
   handleGlobalKeydown, handleDocumentImageClick, handleDocumentResourceClick,
   binding: () => ({ tabId: sessionClient.tabId, sessionId: sessionClient.sessionId }),
 }
@@ -4163,7 +4327,7 @@ provide(SESSION_VIEW, {
   // Shared by multiple parts
   adminViewing, agentDisplayName, agentView, compactNumber, composerActionPending, env, isImageCreateResultLine,
   lineTitle, observeAgent, runtimeProjectDocuments, runtimeTools, runtimeUrl, state, toggleRunPause,
-  toolResultStatus, transport,
+  toolResultStatus, transport, showModeToggle, transcriptMode, toggleTranscriptMode, farFromBottom, jumpToBottom,
   // Transcript
   activityEntranceIds, activityObserved, activityPaused, activityPinned, activityPinnedAnchor,
   activityPinnedLine, activityTerminalTask, agentSwitchButton, agentSwitchLabel, agentToolExpanded, runningAgentCount,
@@ -4205,10 +4369,10 @@ provide(SESSION_VIEW, {
   closeWorkspaceScope, compactionDetailLine, compactionModeText, createCwdDirectory, deleteCwdDirectory,
   effectiveSessionToolCount, fetchCompactionDetailPage, filteredModelOptions, formatSessionTime,
   modelReasoningOptions, normalizeContextWindowDraft, onPromptConfigSaved, openBackgroundTaskDetail,
-  openCwdPicker, openImagePreview, openProjectContextDocument, openRuntimeToolDetail, removeWorkspacePath,
+  addWorkspacePath, openCwdPicker, openImagePreview, openProjectContextDocument, openRuntimeToolDetail, removeWorkspacePath,
   renderCompactionMarkdown, renderToolDetail, saveContextWindow, saveSessionModel, scopedImageUrl, selectCwd,
   selectCwdTreeNode, toggleCwdTree, toolDetailKeydown, toolDetailLine, toolResultSummary, trapSettingsFocus,
-  updateSessionPlugin, updateSessionTool,
+  updateSessionPlugin, applySessionToolChanges,
   get teleportTo() { return props.teleportTo },
 })
 
@@ -4223,7 +4387,8 @@ provide(SESSION_VIEW, {
     @dragleave="handleComposerDragLeave"
     @drop="acceptsFileDrop ? handleComposerDrop($event) : hasDraggedFiles($event) && $event.preventDefault()"
   >
-        <div class="chat-panel" :class="{ 'has-butler-island': butlerIslandShown }">
+        <div v-if="unopened" class="chat-panel is-unopened"></div>
+        <div v-else class="chat-panel" :class="{ 'has-butler-island': butlerIslandShown }">
           <ButlerIsland
             v-if="butlerIslandEnabled"
             :key="state.session.sessionId"
@@ -4240,7 +4405,8 @@ provide(SESSION_VIEW, {
             @configure="openButlerModelSettings"
           />
           <div v-if="state.composerDropActive" class="file-drop" aria-hidden="true"><span class="file-drop-area"><svg viewBox="0 0 20 20"><path d="m7 10 5-5a3 3 0 0 1 4 4l-7 7a4.25 4.25 0 0 1-6-6l7-7M6 11l6-6" /></svg></span></div>
-          <button v-if="showModeToggle" type="button" :class="['transcript-mode-button', { brief: transcriptMode === 'brief' }]" :aria-pressed="transcriptMode === 'brief'" aria-label="简略显示" :data-tooltip="transcriptMode === 'brief' ? '简略' : '详尽'" @click="toggleTranscriptMode">
+          <!-- Wide layouts: the detail/brief switch floats at the session's top end (phones have it in the status row). -->
+          <button v-if="showModeToggle" type="button" :class="['transcript-mode-button', 'transcript-mode-float', { brief: transcriptMode === 'brief' }]" :aria-pressed="transcriptMode === 'brief'" aria-label="简略显示" :data-tooltip="transcriptMode === 'brief' ? '简略显示' : '详尽显示'" @click="toggleTranscriptMode">
             <svg viewBox="0 0 20 20" aria-hidden="true"><g class="tm-a"><circle cx="4.5" cy="5" r="1.3" /><path d="M8 5h8" /></g><g class="tm-b"><circle cx="4.5" cy="10" r="1.3" /><path d="M8 10h8" /></g><g class="tm-c"><circle cx="4.5" cy="15" r="1.3" /><path d="M8 15h8" /></g></svg>
           </button>
           <SessionTranscript />

@@ -37,6 +37,7 @@ import { finalizeAgentTool } from "./run-agent.js";
 import type { TerminalReason } from "./state.js";
 import { SessionStore, resolveSessionRoot, locateSessionRoot, sessionRoots, type SessionDisplayEntry, type SessionStoreSnapshot, type SessionSummary, type SessionTitleKind, type SessionModelSelection, type ProviderEpoch } from "../session/session-store.js";
 import { readSessionFlags, setSessionFlag, type SessionFlag } from "../session/session-flags.js";
+import { forgetSessionPin, readSessionPins, setSessionPin } from "../session/session-pins.js";
 import { cleanSessionTitle } from "../session/session-title.js";
 import type { SessionPromptExportSnapshot } from "../session/session-export.js";
 import { buildPromptCacheDiagnosticsAsync } from "./prompt-cache-telemetry.js";
@@ -86,6 +87,10 @@ export interface QueryEngineOptions {
   workspacePaths?: readonly string[];
   cwdTransitionPaths?: readonly string[];
   onCwdTransitionConsumed?: () => void | Promise<void>;
+  /** Host knowledge: whether a primary directory is a scratch directory (shown to the model as a dynamic fact). */
+  isScratchDirectory?: (cwd: string) => boolean;
+  /** A session opened before its first write was just written for the first time (its workspace at that moment). */
+  onSessionMaterialized?: (session: { sessionId: string; cwd: string; workspacePaths: string[] }) => void;
   appPromptStore?: AppPromptStore;
   session?: {
     mode?: "butler";
@@ -226,6 +231,7 @@ export class QueryEngine {
   setWorkspacePaths(paths: readonly string[]): void {
     if (this.running) throw new Error("Cannot change workspace scope during a model response");
     this.applyWorkspacePaths(paths);
+    this.recordSessionWorkspace(false);
   }
 
   private applyWorkspacePaths(paths: readonly string[]): void {
@@ -238,6 +244,22 @@ export class QueryEngine {
     if (this.options.workspacePaths.length) this.options.cwd = this.options.workspacePaths[0];
   }
 
+  /** Whether the current session is on disk; false while it was opened but nothing was written to it yet. */
+  isSessionWritten(): boolean {
+    return this.sessionStore?.isWritten() ?? false;
+  }
+
+  /** Writes the current workspace to the session now (a session not written yet keeps it until its first write). */
+  persistWorkspace(): void {
+    this.recordSessionWorkspace(false);
+  }
+
+  /** Only engines given workspace paths (web hosts) record them; `defer` keeps opening a session write-free. */
+  private recordSessionWorkspace(defer: boolean): void {
+    if (!this.options.workspacePaths || !this.sessionStore) return;
+    this.sessionStore.recordWorkspace({ cwd: resolve(this.options.cwd ?? process.cwd()), paths: this.getWorkspacePaths() }, { defer });
+  }
+
   async updateWorkspacePaths(paths: readonly string[], persist: (paths: string[]) => Promise<void>): Promise<void> {
     if (this.running) throw new Error("Cannot change workspace scope during a model response");
     const operation = this.settingsMutation.then(async () => {
@@ -247,6 +269,7 @@ export class QueryEngine {
       this.applyWorkspacePaths(paths);
       try { await persist(this.getWorkspacePaths()); }
       catch (error) { this.options.workspacePaths = previous; this.options.cwd = cwd; throw error; }
+      this.recordSessionWorkspace(false);
     });
     this.settingsMutation = operation.catch(() => undefined);
     await operation;
@@ -267,7 +290,11 @@ export class QueryEngine {
     return {
       ...context,
       userContext: { ...userContext, ...(documents.length ? { workspaceMemory: documents.map(doc => ({ path: doc.path, content: doc.content })) } : {}) },
-      systemContext: { ...context.systemContext, "Workspace scope changed": paths },
+      systemContext: {
+        ...context.systemContext,
+        "Workspace paths": paths,
+        ...(this.options.isScratchDirectory?.(resolve(this.options.cwd ?? process.cwd())) ? { "Scratch directory": resolve(this.options.cwd ?? process.cwd()) } : {}),
+      },
     };
   }
 
@@ -353,6 +380,21 @@ export class QueryEngine {
     return Object.assign({}, ...await Promise.all(Object.values(this.sessionRoots()).map(readSessionFlags)));
   }
 
+  /** Pinned normal sessions: id -> when pinned (ISO). Never part of a transcript or the model's view. */
+  async sessionPins(): Promise<Record<string, string>> {
+    if (this.options.session?.enabled === false || !this.options.session) return {};
+    return readSessionPins(this.sessionRoots().normal);
+  }
+
+  async setSessionPinned(sessionId: string, pinned: boolean): Promise<void> {
+    if (this.options.session?.enabled === false || !this.options.session) throw new Error("session transcripts are disabled");
+    const roots = this.sessionRoots();
+    const root = locateSessionRoot(roots.normal, sessionId);
+    if (!root) throw Object.assign(new Error(`session not found: ${sessionId}`), { code: "SESSION_NOT_FOUND" });
+    if (root !== roots.normal) throw Object.assign(new Error("butler sessions cannot be pinned"), { code: "INVALID_REQUEST" });
+    await setSessionPin(root, sessionId, pinned);
+  }
+
   async setSessionFlag(sessionId: string, flag: SessionFlag | null): Promise<void> {
     if (this.options.session?.enabled === false || !this.options.session) throw new Error("session transcripts are disabled");
     const root = locateSessionRoot(this.sessionRoots().normal, sessionId);
@@ -366,7 +408,9 @@ export class QueryEngine {
    */
   async renameSession(sessionId: string, title: string | null | undefined): Promise<string | undefined> {
     if (this.options.session?.enabled === false || !this.options.session) throw new Error("session transcripts are disabled");
-    const stored = await SessionStore.rename({ cwd: this.options.cwd ?? process.cwd(), rootDir: this.sessionRoots().normal, sessionId, title });
+    const store = this.sessionStore;
+    const unwrittenRoot = store?.sessionId === sessionId && !store.isWritten() ? dirname(store.sessionDir) : undefined;
+    const stored = await SessionStore.rename({ cwd: this.options.cwd ?? process.cwd(), rootDir: this.sessionRoots().normal, sessionId, title, unwrittenRoot });
     this.applySessionCustomTitle(sessionId, stored);
     return stored;
   }
@@ -391,11 +435,13 @@ export class QueryEngine {
     if (activeSessionId && activeSessionId === sessionId) {
       throw new Error("cannot delete the active session");
     }
-    return SessionStore.delete({
+    const deleted = await SessionStore.delete({
       cwd: this.options.cwd ?? process.cwd(),
       sessionId,
       rootDir: this.options.session.rootDir,
     });
+    if (deleted) await forgetSessionPin(this.sessionRoots().normal, sessionId).catch(() => undefined);
+    return deleted;
   }
 
   sendUserText(text: string, options: { abortSignal?: AbortSignal; blocks?: MessageBlock[]; displayText?: string; stopAfterTurn?: QueryOptions["stopAfterTurn"] } = {}): AsyncGenerator<AgentEvent> {
@@ -1297,7 +1343,8 @@ export class QueryEngine {
     this.contextTokenCalibration.reset();
     this.simulation = undefined;
     this.displayOnlyMessages.length = 0;
-    this.sessionStore = await SessionStore.open({
+    let opened: SessionStore | undefined;
+    this.sessionStore = opened = await SessionStore.open({
       agentId: this.agentId,
       cwd: this.options.cwd ?? process.cwd(),
       sessionId: options.sessionId,
@@ -1305,7 +1352,12 @@ export class QueryEngine {
       resume: options.resume, mode: options.mode,
       toolResultThresholdChars: this.options.session.toolResultThresholdChars,
       lazyDisplay: this.options.session.lazyDisplay,
+      onMaterialize: () => {
+        if (opened) this.options.onSessionMaterialized?.({ sessionId: opened.sessionId, cwd: resolve(this.options.cwd ?? process.cwd()), workspacePaths: this.getWorkspacePaths() });
+      },
     });
+    // Opening writes nothing: a new or changed workspace goes in with the session's next record.
+    this.recordSessionWorkspace(true);
     this.modelSelectionCleared = this.modelSelectionCleared || this.sessionStore.getModelSelectionCleared();
     if (this.modelSelectionCleared) { this.currentModel = undefined; this.sessionStore.recordModelSelectionCleared(true); }
     // A resumed session continues with its last selection (applied, or accepted but not yet settled when the

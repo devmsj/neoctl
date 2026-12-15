@@ -113,5 +113,6 @@ export function useQuickPager(beginSplit) {
     wheelTimer = setTimeout(() => settle(destination(position, velocity)), 110)
   }
   onBeforeUnmount(() => { stopTracking(); stopMotion() })
-  return { root, pager, active, settle, pointerDown, touchStart, clickCapture, onWheel }
+  // Another gesture took the press (dragging a session onto a project): stop tracking it here.
+  return { root, pager, active, settle, pointerDown, touchStart, clickCapture, onWheel, cancelGesture: cancel }
 }

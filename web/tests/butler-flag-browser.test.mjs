@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:net'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -46,7 +47,19 @@ async function serve(t, isolated) {
     for (let i = 0; i < 200 && child.exitCode === null && !log.includes(ready); i++) await delay(50)
     assert.ok(log.includes(ready), `server failed to start: ${log}`)
   } catch (err) { child.kill(); await stopped; throw err }
-  return { base, close: async () => { child.kill(); await stopped } }
+  return { base, root, close: async () => { child.kill(); await stopped } }
+}
+
+/** A butler the user has talked to: what its first message leaves on disk (new butlers are written only then). */
+async function writeButler(root, isolated, title) {
+  const sessionId = randomUUID()
+  const dir = isolated ? join(root, 'isolated-users', 'Alice', 'butlers', sessionId) : join(root, 'butlers', sessionId)
+  await mkdir(dir, { recursive: true })
+  const line = entry => JSON.stringify({ sessionId, agentId: 'main', ...entry }) + '\n'
+  await writeFile(join(dir, 'transcript.jsonl'), line({ type: 'session-created', mode: 'butler' })
+    + line({ type: 'message', message: { id: randomUUID(), role: 'user', blocks: [{ type: 'text', text: 'Watch the service.' }] } })
+    + line({ type: 'title', title, createdAt: new Date().toISOString(), kind: 'initial' }))
+  return sessionId
 }
 
 async function filterResult(page, flag, ids, click) {
@@ -79,11 +92,7 @@ for (const isolated of [false, true]) test(`butler flags via real server (${isol
     const api = page.request, errors = []; page.on('pageerror', e => errors.push(e.message))
     const post = async (path, data) => { const r = await api.post(path, { data }); assert.ok(r.ok(), await r.text()); return r.json() }
     if (isolated) await post('/api/auth/login', { username: 'Alice', password: 'OfflineOnly' })
-    const create = async title => {
-      const { sessionId } = await post('/api/sessions/new?tabId=seed', { mode: 'butler' })
-      assert.ok((await post('/api/sessions/rename?tabId=seed', { sessionId, title })).ok)
-      return sessionId
-    }
+    const create = title => writeButler(server.root, isolated, title)
     const id = await create('运维值守'), other = await create('仓库维护')
     const third = await create('证书巡检')
     assert.ok((await post('/api/sessions/flag?tabId=seed', { sessionId: third, flag: 'red' })).ok)

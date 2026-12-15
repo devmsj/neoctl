@@ -47,11 +47,13 @@ async function openSession(page, title) {
   await page.waitForFunction(t => document.querySelector('.quick-session[aria-current="true"]')?.textContent.includes(t), title)
 }
 const currentId = page => page.evaluate(() => document.querySelector('.quick-session[aria-current="true"]')?.dataset.key || '')
-async function createSession(page) {
-  const before = await currentId(page)
+// A new session holds no list row until something is sent: it is shown once the server made it and no row is current.
+async function createSession(page, api) {
+  const before = api.created
   await page.mouse.move(0, 0)
   await page.locator('.quick-action[aria-label="新建会话"]').click()
-  await until(async () => { const key = await currentId(page); return key && key !== before && key.includes(':new-') }, 'new session shown')
+  await until(async () => api.created > before && !(await currentId(page)), 'new session shown')
+  await page.waitForTimeout(150) // let the view apply the new state
 }
 
 test('a new session keeps its unsent draft when the user switches away and comes back', async () => {
@@ -62,7 +64,7 @@ test('a new session keeps its unsent draft when the user switches away and comes
     await page.locator('.quick-session').first().waitFor()
     await input.fill('First 草稿')
     api.next = 'new'
-    await createSession(page)
+    await createSession(page, api)
     assert.equal(await input.inputValue(), '', 'a new session starts empty')
     await input.fill('新会话里的草稿')
     await page.locator('input[type="file"]').setInputFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') })
@@ -72,7 +74,7 @@ test('a new session keeps its unsent draft when the user switches away and comes
     await openSession(page, 'Other')
     assert.equal(await input.inputValue(), '', 'the draft does not follow into an unrelated session')
     assert.equal(await page.locator('.composer .file-attachment').count(), 0)
-    await createSession(page)
+    await createSession(page, api)
     assert.equal(await input.inputValue(), '新会话里的草稿', 'the + button brings the new-session draft back')
     assert.equal(await page.locator('.composer .file-attachment').count(), 1, 'with its attachment')
 
@@ -93,7 +95,7 @@ test('a new session keeps its unsent draft when the user switches away and comes
     assert.equal(api.submits[0].body.text, '新会话里的草稿')
     assert.equal(await input.inputValue(), '')
     await openSession(page, 'Other')
-    await createSession(page)
+    await createSession(page, api)
     assert.equal(await input.inputValue(), '', 'a sent draft does not come back')
     assert.equal(await draftRow.count(), 0)
     assert.deepEqual(ui.errors, [])

@@ -11,6 +11,8 @@ export interface TranscriptSummary {
   messages: number;
   contentReplacements: number;
   title?: string;
+  /** Primary workspace directory of the latest "workspace" record. */
+  workspace?: string;
 }
 /** Fold state up to the end of the last complete line; the transcript is append-only. */
 interface ScanState { offset: number; lines: number; state: TranscriptSummary }
@@ -28,6 +30,11 @@ const CHUNK = 1024 * 1024;
 const TAIL_BYTES = 4096;
 /** Disposable list acceleration beside the session folders (never inside one, so deletion never races it). */
 const INDEX_FILE = ".neo-list-summary.json";
+/**
+ * Version 2 added `workspace`. Entries of an older index cannot tell "no workspace record" from "not tracked", so
+ * they are never trusted: those transcripts are scanned again (once) and saved in the current version.
+ */
+const INDEX_VERSION = 2;
 const indexes = new Map<string, Promise<Map<string, IndexEntry>>>();
 const loadedIndexes = new Map<string, Map<string, IndexEntry>>();
 const dirtyIndexes = new Set<string>();
@@ -130,7 +137,7 @@ function indexFor(root: string): Promise<Map<string, IndexEntry>> {
   let index = indexes.get(root);
   if (!index) {
     index = fsp.readFile(path.join(root, INDEX_FILE), "utf8")
-      .then(text => { const saved = JSON.parse(text); return saved?.version === 1 && saved.entries && typeof saved.entries === "object" ? Object.entries(saved.entries) : []; })
+      .then(text => { const saved = JSON.parse(text); return saved?.version === INDEX_VERSION && saved.entries && typeof saved.entries === "object" ? Object.entries(saved.entries) : []; })
       .catch(() => [])
       .then(entries => {
         const map = new Map<string, IndexEntry>();
@@ -154,7 +161,7 @@ function indexFor(root: string): Promise<Map<string, IndexEntry>> {
 
 function isSummary(s: TranscriptSummary | undefined): boolean {
   return !!s && [s.entryCount, s.messages, s.contentReplacements].every(n => Number.isSafeInteger(n) && n >= 0)
-    && (s.title === undefined || typeof s.title === "string");
+    && (s.title === undefined || typeof s.title === "string") && (s.workspace === undefined || typeof s.workspace === "string");
 }
 
 function isIndexEntry(value: IndexEntry): boolean {
@@ -187,7 +194,7 @@ async function saveIndex(root: string): Promise<void> {
   if (!index) return;
   const target = path.join(root, INDEX_FILE), temp = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   try {
-    await fsp.writeFile(temp, JSON.stringify({ version: 1, entries: Object.fromEntries(index) }), { flag: "wx" });
+    await fsp.writeFile(temp, JSON.stringify({ version: INDEX_VERSION, entries: Object.fromEntries(index) }), { flag: "wx" });
     await fsp.rename(temp, target);
   } catch { /* acceleration only: read-only or removed roots still list from transcripts */ }
   finally { await fsp.rm(temp, { force: true }).catch(() => undefined); }
@@ -226,6 +233,9 @@ function applySummaryLine(summary: TranscriptSummary, text: string, lineNumber: 
         break;
       case "content-replacement":
         if (Array.isArray(entry.replacements)) summary.contentReplacements += entry.replacements.length;
+        break;
+      case "workspace":
+        if (typeof entry.cwd === "string" && entry.cwd.trim()) summary.workspace = entry.cwd;
         break;
       case "title": {
         const title = typeof entry.title === "string" ? cleanSessionTitle(entry.title) : undefined;

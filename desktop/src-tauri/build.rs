@@ -8,6 +8,7 @@ fn main() {
                     "clipboard_write",
                     "reveal_file",
                     "open_external",
+                    "pick_directory",
                     "watch_file_drops",
                     "unwatch_file_drops",
                     "take_file_drop",

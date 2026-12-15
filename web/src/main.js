@@ -29,7 +29,9 @@ import './window-material.css'
 import './context-menu.css'
 import './agent-observation.css'
 import { isDesktop } from './local-resources.mjs'
+import { installLongPress } from './long-press.mjs'
 document.documentElement.dataset.desktop = String(isDesktop())
+installLongPress()
 
 // Only the desktop shell suppresses the embedded browser's native context menu.
 document.addEventListener('contextmenu', event => {

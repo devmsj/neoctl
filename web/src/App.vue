@@ -16,6 +16,8 @@ import ControlVisibility from './components/ControlVisibility.vue'
 import { useControlVisibility } from './control-visibility.mjs'
 import SidebarActions from './components/SidebarActions.vue'
 import SessionContextMenu from './components/SessionContextMenu.vue'
+import ActionMenu from './components/ActionMenu.vue'
+import NewProjectDialog from './components/NewProjectDialog.vue'
 import SessionTitleEditor from './components/SessionTitleEditor.vue'
 import TextContextMenu from './components/TextContextMenu.vue'
 import SettingsSaveButton from './components/SettingsSaveButton.vue'
@@ -41,6 +43,8 @@ import { sessionKey } from './session-recency.mjs'
 import { isSessionFlag } from './session-flags.mjs'
 import { loadFlagFilter, normalizeFlagFilter, saveFlagFilter } from './session-flag-filter.mjs'
 import { createSessionFlagSync } from './session-flag-sync.mjs'
+import { createProjectApi } from './project-api.mjs'
+import { pickDirectory } from './directory-picker.mjs'
 import { SESSION_BATCH_RANGES, localDateValue, sessionBatchBefore, sessionBatchConfirmation, sessionBatchNothingMessage, sessionBatchResultMessage } from './session-batch.mjs'
 
 // The chat area holds one session view, or several side by side. The page follows the focused one: its
@@ -55,7 +59,8 @@ const quickPendingKey = computed(() => mainView.value?.quickPendingKey || '')
 function runtimeUrl(url) { return mainView.value ? mainView.value.runtimeUrl(url) : url }
 // A session already shown in a panel is focused there; otherwise it opens in the focused panel.
 function resumeSession(session, options) { return workspace.value?.open(session, options) }
-function newSession() { return mainView.value?.newSession() }
+/** options.project: create it in that project (see SessionView.newSession). */
+function newSession(options) { return mainView.value?.newSession(options?.project ? { project: options.project } : undefined) }
 function fetchState(options) { return mainView.value?.fetchState(options) }
 
 const adminViewing = computed(isIsolationAdmin)
@@ -130,7 +135,9 @@ const quickListRevision = ref(0)
 // The sidebar renders independently of the transcript: every state sync replaces
 // sessionState.session, so hand the list only the fields it shows and keep the same
 // object while they are unchanged (no sidebar re-render per streaming sync).
-const QUICK_SESSION_FIELDS = ['sessionId', 'mode', 'title', 'updatedAt', 'createdAt', 'ownerUsername', 'blank', 'draft', 'firstRequest']
+/** sessionId -> project path (null for none) learned here (created in a project, moved): rows may not say yet. */
+const knownSessionProjects = reactive({})
+const QUICK_SESSION_FIELDS = ['sessionId', 'mode', 'title', 'updatedAt', 'createdAt', 'ownerUsername', 'blank', 'draft', 'firstRequest', 'project']
 const quickCurrentSession = computed((previous) => {
   if (!sessionState.session?.sessionId) return null
   const title = realSessionTitle.value
@@ -142,6 +149,8 @@ const quickCurrentSession = computed((previous) => {
     updatedAt: sessionState.session.updatedAt, createdAt: sessionState.session.createdAt,
     ownerUsername: adminViewing.value ? authState.adminOwnerUsername : sessionState.session.ownerUsername,
     blank, draft: blank ? String(mainView.value?.draftText || '').replace(/\s+/g, ' ').trim().slice(0, 120) : '', firstRequest,
+    // Its project when known here (created in one, moved); the list finds it in its rows otherwise.
+    project: knownSessionProjects[sessionState.session.sessionId],
   }
   return previous && QUICK_SESSION_FIELDS.every(field => previous[field] === next[field]) ? previous : next
 })
@@ -152,12 +161,14 @@ function setQuickFlagFilter(filter) {
   quickFlagFilter.value = normalizeFlagFilter(filter)
   saveFlagFilter(quickFlagFilter.value)
 }
-async function loadQuickPage({ page, pageSize, q, flag, mode, signal }) {
+async function loadQuickPage({ page, pageSize, q, flag, mode, project, signal }) {
   const url = new URL(adminViewing.value ? '/api/admin/sessions' : runtimeUrl('/api/sessions'), location.href)
   url.searchParams.set('page', String(page)); url.searchParams.set('pageSize', String(pageSize))
   if (mode) url.searchParams.set('mode', mode)
   if (q) url.searchParams.set('q', q)
   if (flag && !adminViewing.value) url.searchParams.set('flag', flag)
+  // A project's path, or PROJECT_SCOPE_NONE ('__none__') for sessions in no project.
+  if (project && !adminViewing.value) url.searchParams.set('project', project)
   const requestedAt = Date.now()
   const response = await appFetch(url.pathname + url.search, { signal })
   const body = await response.json()
@@ -188,6 +199,144 @@ async function newButlerFromList() {
   } catch (error) {
     notifyActionError(error, '新建管家失败')
   } finally { butlerCreating = false }
+}
+
+// Projects: a project is a directory; a session belongs to the one equal to its primary working directory. Every
+// request goes through the runtime-scoped helpers; administrators viewing another owner only read.
+const projectApi = createProjectApi({
+  get: async path => {
+    const response = await appFetch(runtimeUrl(path), { cache: 'no-store' })
+    const body = await response.json().catch(() => ({}))
+    if (!response.ok || body?.error || body?.ok === false) throw requestError(body, response.status)
+    return body
+  },
+  post: (path, body) => postJson(path, body),
+})
+const projectState = reactive({ projects: [], ungroupedCount: 0, loaded: false })
+let projectsRequest = 0
+async function loadProjects() {
+  if (adminViewing.value) return false
+  const request = ++projectsRequest
+  try {
+    const result = await projectApi.list()
+    if (request !== projectsRequest) return false
+    // A runtime without projects keeps the plain list.
+    Object.assign(projectState, result || { projects: [], ungroupedCount: 0 }, { loaded: !!result })
+    return true
+  } catch { return false /* Keep the folders shown until the next refresh. */ }
+}
+watch(adminViewing, viewing => { if (viewing) Object.assign(projectState, { projects: [], ungroupedCount: 0, loaded: false }); else void loadProjects() }, { immediate: true })
+watch(quickListRevision, () => { void loadProjects() })
+/** The folders the list shows; null keeps it ungrouped (administrator viewing, a runtime without projects). */
+const quickProjects = computed(() => !adminViewing.value && projectState.loaded ? projectState.projects : null)
+const projectByPath = path => projectState.projects.find(project => project.path === path) || null
+const projectError = error => notify(error?.message || String(error || '操作失败'))
+/** The project folder: the desktop's own dialog; on the web the focused view's folder picker. */
+async function pickProjectDirectory(options = {}) {
+  try {
+    return await pickDirectory({ ...options, fallback: picked => mainView.value?.pickDirectoryInApp?.(picked) ?? null })
+  } catch (error) { projectError(error); return null }
+}
+async function createProject({ path, name }) {
+  if (adminViewing.value) return null
+  try {
+    const project = await projectApi.create({ path, name })
+    await loadProjects()
+    if (project) quickList.value?.expandProject(project.path)
+    return project
+  } catch (error) { projectError(error); return null }
+}
+// 新建项目: from the 项目 label, the empty row, or a session's 移到项目 › 新建项目… (which then moves it there).
+const newProjectRequest = ref(null)
+function openNewProject(anchor, session = null) {
+  if (adminViewing.value) return
+  newProjectRequest.value = { anchor: anchor || null, session, key: Date.now() }
+}
+async function projectCreated(project) {
+  const session = newProjectRequest.value?.session
+  if (session && project?.path) await moveSessionToProject(session, project.path)
+}
+// A folder's own menu.
+const projectMenu = ref(null)
+const PROJECT_MENU_ITEMS = [
+  { key: 'new', label: '在项目中新建会话', icon: 'plus' },
+  { key: 'rename', label: '重命名', icon: 'edit' },
+  { key: 'remove', label: '移除项目', icon: 'close' },
+]
+function openProjectMenu(event, project) {
+  if (adminViewing.value) return
+  const bounds = event.currentTarget?.getBoundingClientRect()
+  const keyboard = event.type === 'keydown' || (!event.clientX && !event.clientY)
+  projectMenu.value = { project, origin: event.currentTarget, x: keyboard ? (bounds?.left || 8) + 16 : event.clientX, y: keyboard ? bounds?.bottom || 8 : event.clientY }
+}
+function chooseProjectAction(action, target) {
+  const path = target.project.path
+  if (action === 'new') void newSessionInProject(path)
+  else if (action === 'rename') void quickList.value?.startProjectRename(path)
+  else if (action === 'remove') void removeProject(path)
+}
+async function renameProject(path, name) {
+  if (adminViewing.value) return false
+  const project = projectByPath(path), before = project?.name
+  if (project) project.name = name
+  try {
+    const renamed = await projectApi.rename(path, name)
+    if (project && renamed) project.name = renamed.name
+    return true
+  } catch (error) {
+    if (project && project.name === name) project.name = before
+    projectError(error)
+    return false
+  } finally { void loadProjects() }
+}
+/** Ungroups only, at once: the folder goes and its sessions join the ungrouped list (their folder stays). */
+async function removeProject(path) {
+  if (adminViewing.value) return false
+  const name = projectByPath(path)?.name || path
+  try {
+    await projectApi.remove(path)
+    projectState.projects = projectState.projects.filter(project => project.path !== path)
+    for (const [sessionId, project] of Object.entries(knownSessionProjects)) if (project === path) knownSessionProjects[sessionId] = null
+    notify(`已移除项目 ${name}`)
+    quickListRevision.value++
+    return true
+  } catch (error) { projectError(error); return false }
+}
+// Pinned sessions (置顶): shown at once here, written to the server, which orders them first in every list.
+const sessionPins = reactive({})
+const currentPin = session => sessionPins[session.sessionId] !== undefined ? sessionPins[session.sessionId] : session.pinned === true
+async function setSessionPinned(session, pinned) {
+  if (adminViewing.value || !session?.sessionId) return
+  const before = sessionPins[session.sessionId]
+  sessionPins[session.sessionId] = pinned
+  try {
+    await postJson('/api/sessions/pin', { sessionId: session.sessionId, pinned })
+    quickListRevision.value++
+  } catch (error) {
+    if (sessionPins[session.sessionId] === pinned) { if (before === undefined) delete sessionPins[session.sessionId]; else sessionPins[session.sessionId] = before }
+    projectError(error)
+  }
+}
+/** path: into that project, or null out of the session's project. From 移到项目, 移出项目 and dropping a row. */
+async function moveSessionToProject(session, path) {
+  if (adminViewing.value || !session?.sessionId) return false
+  try {
+    const moved = await projectApi.move(session.sessionId, path || null)
+    knownSessionProjects[moved.sessionId] = moved.project || null
+    notify(path ? `已移到 ${projectByPath(path)?.name || path}` : '已移出项目')
+    if (path) quickList.value?.expandProject(path)
+    return true
+  } catch (error) { projectError(error); return false }
+  finally { quickListRevision.value++ }
+}
+/** + inside a project: the new session's folder is the project's. */
+async function newSessionInProject(project) {
+  closeDrawer()
+  const created = await newSession({ project })
+  const sessionId = sessionState.session?.sessionId
+  if (created && sessionId) knownSessionProjects[sessionId] = project
+  void loadProjects()
+  return created
 }
 
 // Phones: the session list is a drawer. It slides in from the left and pushes the chat aside, leaving its edge
@@ -376,12 +525,16 @@ watch(drawerAvailable, available => { if (!available) closeDrawer() })
 const controlsOpen = ref(false)
 function toggleControls() { closeMobileMenu(); controlsOpen.value = !controlsOpen.value }
 function changeControl(key, value) { controls[key] = value }
+// Background tasks and model speed come from the open session: an administrator's empty view has neither.
+const viewUnopened = computed(() => Boolean(mainView.value?.unopened))
+const SESSION_CARDS = ['tasks', 'speed']
+const shownCard = id => controls[id] && !(viewUnopened.value && SESSION_CARDS.includes(id))
 const rightPanelCards = computed(() => [
   { id: 'tasks', title: '后台任务' },
   ...(currentCpaQuota.value ? [{ id: 'quota', title: '周额度' }] : []),
   { id: 'memory', title: '服务端内存' },
   { id: 'speed', title: '模型速度' },
-].filter(card => controls[card.id]))
+].filter(card => shownCard(card.id)))
 watch(controls, async () => {
   if (mobileCard.value && !controls[mobileCard.value]) mobileCard.value = ''
   document.documentElement.dataset.controlsLeft = String(controls.sessions)
@@ -411,6 +564,8 @@ removeClientReloadQuery()
 const shownSessionTitle = (session) => sessionTitleOf(titleSync.apply(session))
 const displaySessionTitle = (session) => shownSessionTitle(session) || '未命名会话'
 const realSessionTitle = computed(() => sessionTitleOf(titleSync.apply(sessionState.session)))
+// Untitled sessions show their time, like the session list.
+const mobileTitle = computed(() => realSessionTitle.value || (sessionState.session ? formatSessionTime(sessionState.session.createdAt || sessionState.session.updatedAt || Date.now()) : ''))
 const currentTitle = computed(() => realSessionTitle.value || '未命名会话')
 const sessionTitleViewport = ref(null)
 const sessionTitleText = ref(null)
@@ -934,7 +1089,7 @@ function openSessionContext(event, session) {
   const bounds = event.currentTarget?.getBoundingClientRect()
   const keyboard = event.type === 'keydown' || (!event.clientX && !event.clientY)
   sessionContextTarget.value = {
-    session: { ...session, flag: currentFlag(session) }, origin: event.currentTarget,
+    session: { ...session, flag: currentFlag(session), pinned: currentPin(session), project: knownSessionProjects[session.sessionId] !== undefined ? knownSessionProjects[session.sessionId] : session.project }, origin: event.currentTarget,
     x: keyboard ? bounds?.left || 8 : event.clientX,
     y: keyboard ? bounds?.bottom || 8 : event.clientY,
   }
@@ -1304,7 +1459,7 @@ provide(SESSION_HOST, createSessionHost({
         </button>
       </nav>
 
-      <SessionQuickList ref="quickList" @new-butler="newButlerFromList" :load-page="loadQuickPage" :current="quickCurrentSession" :running-ids="quickRunningIds" :pending-key="quickPendingKey" :revision="quickListRevision" :hold="!!sessionContextTarget || !!renaming?.anchor" :admin="adminViewing" :flag-filter="activeQuickFlagFilter" :panel-numbers="panelNumbers" :flags="sessionFlags" :pending-draft="adminViewing ? null : mainView?.pendingDraft || null" :actions="!adminViewing" :splittable="!mobileViewport" @new="newSessionFromList" @manage="toggleSessionManager" @filter="setQuickFlagFilter" @open="openQuickSession" @context="openSessionContext" @split="openSessionBeside" @flag="openFlagMenu" @press="pressSessionRow" />
+      <SessionQuickList ref="quickList" @new-butler="newButlerFromList" :load-page="loadQuickPage" :current="quickCurrentSession" :running-ids="quickRunningIds" :pending-key="quickPendingKey" :revision="quickListRevision" :hold="!!sessionContextTarget || !!renaming?.anchor" :admin="adminViewing" :flag-filter="activeQuickFlagFilter" :panel-numbers="panelNumbers" :flags="sessionFlags" :pending-draft="adminViewing ? null : mainView?.pendingDraft || null" :actions="!adminViewing" :splittable="!mobileViewport" @new="newSessionFromList" @manage="toggleSessionManager" @filter="setQuickFlagFilter" @open="openQuickSession" @context="openSessionContext" @split="openSessionBeside" @flag="openFlagMenu" @press="pressSessionRow" :projects="quickProjects" :pins="sessionPins" @new-project="anchor => openNewProject(anchor)" @new-in-project="newSessionInProject" @project-context="openProjectMenu" @rename-project="renameProject" @move="moveSessionToProject" @projects-stale="loadProjects" />
 
       <div class="sidebar-footer">
         <SidebarActions :mode="appearance.state.config.mode" :can-create="!adminViewing" @theme="cycleTheme" @settings="openLogin()" @navigate="openMobilePanel" @create="createMobileSession" @controls="toggleControls" />
@@ -1337,7 +1492,7 @@ provide(SESSION_HOST, createSessionHost({
       <header class="topbar">
         <div class="top-actions">
           <button v-if="controls.sessions" ref="drawerButton" type="button" class="mobile-drawer-button" aria-label="会话列表" data-tooltip="会话列表" :aria-expanded="drawerOpen" @click="toggleDrawer">
-            <svg class="ui-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6.5h12M4 10.5h7" /></svg>
+            <svg class="ui-icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2.5" /><path d="M8 4v12" /></svg>
           </button>
           <details ref="mobileMenu" class="mobile-nav-menu">
             <summary aria-label="打开导航菜单" data-tooltip="导航菜单">
@@ -1364,7 +1519,7 @@ provide(SESSION_HOST, createSessionHost({
               </div>
             </nav>
           </details>
-          <strong v-if="realSessionTitle" class="mobile-session-title" :data-tooltip="realSessionTitle">{{ realSessionTitle }}</strong>
+          <strong v-if="mobileTitle" class="mobile-session-title" :class="{ 'is-placeholder': !realSessionTitle }" :data-tooltip="mobileTitle">{{ mobileTitle }}</strong>
           <button v-if="canConfigureModel" class="ghost desktop-config-button" @click="openLogin(undefined, false, 'model')">配置模型</button>
           <button v-if="!adminViewing" type="button" class="new-session-button" aria-label="新建会话" data-tooltip="新建会话" @click="createMobileSession"><svg class="ui-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12" /></svg></button>
         </div>
@@ -1373,7 +1528,7 @@ provide(SESSION_HOST, createSessionHost({
       <!-- The information column follows the focused panel; panels appear only once a session opens beside another. -->
       <section class="content-grid chat-grid split-grid">
         <SplitWorkspace ref="workspace" visible :flags="sessionFlags" :title-of="shownSessionTitle" :splittable="!adminViewing && !mobileViewport" />
-        <RightPanel :mobile-card="mobileCard" :show-tasks="controls.tasks" :show-memory="controls.memory" :show-speed="controls.speed" :tasks-title="rightPanelTitle('tasks')" :memory-title="rightPanelTitle('memory')" :speed-title="rightPanelTitle('speed')" :tasks="mainView?.rightPanelTasks || EMPTY_TASKS" :quota="rightPanelQuota" :memory="state.memory" :speed="mainView?.state.modelSpeed || []" :speed-live="mainView?.state.modelSpeedLive || []" @close-card="closeMobileCard" @open-task="task => mainView?.openRightPanelTask(task)" @rotate-quota="rotateCpaQuota" />
+        <RightPanel :mobile-card="mobileCard" :show-tasks="shownCard('tasks')" :show-memory="controls.memory" :show-speed="shownCard('speed')" :tasks-title="rightPanelTitle('tasks')" :memory-title="rightPanelTitle('memory')" :speed-title="rightPanelTitle('speed')" :tasks="mainView?.rightPanelTasks || EMPTY_TASKS" :quota="rightPanelQuota" :memory="state.memory" :speed="mainView?.state.modelSpeed || []" :speed-live="mainView?.state.modelSpeedLive || []" @close-card="closeMobileCard" @open-task="task => mainView?.openRightPanelTask(task)" @rotate-quota="rotateCpaQuota" />
         <template v-if="sideColumnsActive && rightPanelCards.length">
           <button v-if="sideColumnState.information.collapsed" type="button" class="column-rail column-rail-information" data-column-control="information" aria-label="展开信息栏" data-tooltip="展开信息栏" @pointerdown="sideColumns.begin('information', $event)" @click="sideColumns.expand('information')"><ChromeIcon name="left" /></button>
           <div v-else class="column-resize column-resize-information" data-column-control="information" role="separator" aria-orientation="vertical" aria-label="信息栏宽度" :aria-valuenow="sideColumns.valueOf('information')" :aria-valuemin="sideColumns.limits.information.min" :aria-valuemax="sideColumns.limits.information.max" tabindex="0" @pointerdown="sideColumns.begin('information', $event)" @dblclick="sideColumns.reset('information')" @keydown="sideColumns.keydown('information', $event)"></div>
@@ -1386,7 +1541,7 @@ provide(SESSION_HOST, createSessionHost({
       <section ref="pageModal" class="page-modal" :class="`is-${state.activePanel}`" role="dialog" aria-modal="true" :aria-label="pageModalTitle" tabindex="-1">
         <button type="button" class="page-modal-close" :aria-label="`关闭${pageModalTitle}`" data-tooltip="关闭" @click="returnToChat"><ChromeIcon name="close" /></button>
         <template v-if="state.activePanel === 'sessions'">
-          <div class="panel-page sessions-page" @scroll.passive="sessionPageScrolled = $event.target.scrollTop > 0">
+          <div class="panel-page sessions-page">
             <!-- Title, search and batch controls stay in place while the list scrolls under them. -->
             <div class="sessions-page-top" :class="{ scrolled: sessionPageScrolled }">
               <div class="page-head sessions-page-head">
@@ -1428,6 +1583,7 @@ provide(SESSION_HOST, createSessionHost({
                 <button type="button" class="danger page-icon-button session-batch-delete" :disabled="!sessionBatchReady" :aria-busy="sessionBatch.busy" :data-tooltip="sessionBatch.mode === 'page' ? '删除所选会话' : '删除匹配的会话'" :aria-label="sessionBatch.mode === 'page' ? '删除所选会话' : '删除匹配的会话'" @click="deleteSessionBatch"><LoadingRing v-if="sessionBatch.busy" /><ChromeIcon v-else name="trash" /></button>
               </div>
             </div>
+            <div class="page-body" @scroll.passive="sessionPageScrolled = $event.target.scrollTop > 0">
             <div v-if="state.sessionsLoading" class="empty-state" role="status" aria-label="正在加载会话"><LoadingRing /></div>
             <div v-else-if="!state.sessions.length" class="empty-state">{{ sessionSearch.trim() ? '没有匹配的会话' : '暂无会话' }}</div>
             <div v-else class="session-list">
@@ -1455,6 +1611,7 @@ provide(SESSION_HOST, createSessionHost({
                 </div>
               </article>
             </div>
+            </div>
             <nav v-if="!state.sessionsLoading && sessionTotal && sessionTotalPages > 1" class="session-pagination" aria-label="会话分页">
               <button type="button" :disabled="sessionPage === 1" @click="loadSessionPage(sessionPage - 1)" data-tooltip="上一页" aria-label="上一页"><ChromeIcon name="back" /></button>
               <button
@@ -1475,6 +1632,7 @@ provide(SESSION_HOST, createSessionHost({
             <div class="page-head sessions-page-head">
               <div><h2>用户管理</h2></div>
             </div>
+            <div class="page-body">
             <form class="admin-user-form" @submit.prevent="createManagedUser">
               <label>用户名<input v-model="adminUsername" maxlength="100" autocomplete="off" required /></label>
               <button class="primary page-icon-button" data-tooltip="创建普通用户" aria-label="创建普通用户" :disabled="state.adminUserBusy"><ChromeIcon name="plus" /></button>
@@ -1488,6 +1646,7 @@ provide(SESSION_HOST, createSessionHost({
                 </div>
                 <div class="session-actions"><button v-if="user.role !== 'admin'" class="danger page-icon-button" data-tooltip="删除账号" aria-label="删除账号" :disabled="state.adminUserBusy" @click="deleteManagedUser(user)"><ChromeIcon name="trash" /></button></div>
               </article>
+            </div>
             </div>
           </div>
         </template>
@@ -1518,7 +1677,7 @@ provide(SESSION_HOST, createSessionHost({
                 </div>
               </div>
 
-              <div class="settings-form">
+              <div class="settings-form page-body">
               <ModelSettings v-if="state.settingsPage === 'model'" head-actions :endpoint="runtimeUrl('/api/model-settings')" @applied="fetchState()" @metadata-saved="fetchState()" />
 
               <form v-if="state.settingsPage === 'cpa'" id="settings-cpa-form" class="settings-card settings-cpa-card" aria-label="CPA 配置" @submit.prevent="saveCpaConfig">
@@ -1563,11 +1722,13 @@ provide(SESSION_HOST, createSessionHost({
             </template>
             <template v-else>
               <div class="page-head settings-page-head"><h2 tabindex="-1">全局配置</h2></div>
+              <div class="page-body">
               <nav class="settings-form settings-index" aria-label="配置分类">
                 <button v-for="(title, page) in settingsTitles" :key="page" type="button" class="settings-prompt-entry" :data-settings-page="page" @click="navigateSettings(page)">
                   <strong>{{ title }}</strong><span aria-hidden="true">›</span>
                 </button>
               </nav>
+              </div>
             </template>
           </div>
         </template>
@@ -1624,6 +1785,8 @@ provide(SESSION_HOST, createSessionHost({
 
 
   <TextContextMenu @notify="notify" />
-  <SessionContextMenu v-if="sessionContextTarget" :target="sessionContextTarget" :variant="sessionContextTarget.variant || 'menu'" :disabled-reason="sessionContextReason" :flaggable="!adminViewing" :renamable="!adminViewing" :split-reason="splitReason(sessionContextTarget.session)" @close="sessionContextTarget = null" @delete="deleteSession" @split="openSessionBeside" @flag="setSessionFlag" @rename="startRename" />
+  <SessionContextMenu v-if="sessionContextTarget" :target="sessionContextTarget" :variant="sessionContextTarget.variant || 'menu'" :disabled-reason="sessionContextReason" :flaggable="!adminViewing" :renamable="!adminViewing" :split-reason="splitReason(sessionContextTarget.session)" :projects="quickProjects" :pinnable="!adminViewing" @pin="setSessionPinned" @move="moveSessionToProject" @new-project="(session, anchor) => openNewProject(anchor, session)" @close="sessionContextTarget = null" @delete="deleteSession" @split="openSessionBeside" @flag="setSessionFlag" @rename="startRename" />
+  <ActionMenu :target="projectMenu" :items="PROJECT_MENU_ITEMS" label="项目操作" @close="projectMenu = null" @select="chooseProjectAction" />
+  <NewProjectDialog v-if="newProjectRequest" :key="newProjectRequest.key" :anchor="newProjectRequest.anchor" :pick="pickProjectDirectory" :create="createProject" @created="projectCreated" @close="newProjectRequest = null" />
   <SessionTitleEditor v-if="renaming?.anchor" :key="renaming.key" :anchor="renaming.anchor" :value="renaming.value" :placeholder="renaming.placeholder" :busy="renaming.busy" @commit="commitRename" @cancel="cancelRename" />
 </template>

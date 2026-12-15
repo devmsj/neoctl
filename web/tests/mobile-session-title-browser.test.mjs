@@ -9,7 +9,8 @@ for (const title of ['检查项目文档', '检查项目文档与启动命令以
       const { page } = fixture
       for (const width of [820, 541, 390, 320]) {
         await page.setViewportSize({ width, height: 948 })
-        if (!title) { assert.equal(await page.locator('.mobile-session-title').count(), 0); continue }
+        // Untitled: the session's time holds the place, like the session list.
+        if (!title) { assert.match(await page.locator('.mobile-session-title.is-placeholder').textContent(), /\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}/); continue }
         const heading = page.locator('.mobile-session-title')
         await heading.waitFor()
         assert.equal(await heading.textContent(), title)
@@ -24,11 +25,11 @@ for (const title of ['检查项目文档', '检查项目文档与启动命令以
         assert.ok(h.x - (list.x + list.width) <= 10, 'the title starts right after the list button')
         assert.ok(h.height <= 24)
         const rail = await page.locator('.topbar').evaluate(el => ({height:el.getBoundingClientRect().height,background:getComputedStyle(el).backgroundColor,border:getComputedStyle(el).borderBottomWidth}))
-        assert.equal(rail.height,48); assert.equal(rail.background,'rgba(0, 0, 0, 0)'); assert.equal(rail.border,'0px')
+        assert.equal(rail.height,52); assert.equal(rail.background,'rgba(0, 0, 0, 0)'); assert.equal(rail.border,'0px')
         assert.equal(await heading.evaluate(el=>getComputedStyle(el).textAlign),'left')
         assert.equal(await page.locator('.mobile-nav-menu > summary').evaluate(el=>getComputedStyle(el).borderTopWidth),'0px')
         const create = await page.locator('.topbar .new-session-button').boundingBox()
-        assert.ok(create.x >= menu.x+menu.width && create.x+create.width <= width-9)
+        assert.ok(create.x >= menu.x+menu.width && create.x+create.width <= width-6)
         assert.ok(Math.abs(menu.y+menu.height/2-(h.y+h.height/2))<1)
         assert.ok(Math.abs(create.y-menu.y)<1)
         assert.equal(await heading.evaluate(el => getComputedStyle(el).textOverflow), 'ellipsis')

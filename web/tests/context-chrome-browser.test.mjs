@@ -19,17 +19,18 @@ for (const isolation of [false, true]) test(`context chrome: icons, compaction d
   })
   try {
     const { page } = fixture
-    const bar = page.locator('.runtime-context-bar').first()
-    await bar.getByRole('button', { name: '工具 1', exact: true }).waitFor()
-    assert.equal(await bar.getByRole('button', { name: /系统提示词/ }).count(), isolation ? 0 : 1)
-    assert.deepEqual(await bar.locator('.runtime-context-bar-actions button').allTextContents(), isolation ? ['1', '1'] : ['1', '1', '1'])
+    // Runtime context is one entry in the composer status row, not a bar of its own.
+    const trigger = page.locator('.composer .runtime-chip')
+    await page.getByRole('button', { name: '运行上下文：工具 1，插件 1', exact: true }).waitFor()
+    assert.equal(await page.locator('.runtime-context-bar:not(.project-context-bar)').count(), 0)
+    assert.equal(await trigger.innerText(), '1')
     const compact = page.locator('.compaction-context-bar')
     for (const theme of ['light', 'dark']) for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 950 })
       await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme)
       await page.mouse.move(0, 0)
       await page.waitForTimeout(180) // let hover/colour transitions settle after resizing
-      for (const el of [bar, compact]) {
+      for (const el of [compact]) {
         await el.scrollIntoViewIfNeeded()
         const style = await el.evaluate(el => ({ shadow: getComputedStyle(el).boxShadow, background: getComputedStyle(el).backgroundColor, border: getComputedStyle(el).borderTopWidth, overflow: el.scrollWidth > el.clientWidth + 1, height: el.getBoundingClientRect().height }))
         assert.equal(style.shadow, 'none'); assert.equal(style.background, 'rgba(0, 0, 0, 0)'); assert.equal(style.border, '0px'); assert.equal(style.overflow, false); assert.ok(style.height <= 50, JSON.stringify(style))
@@ -51,35 +52,31 @@ for (const isolation of [false, true]) test(`context chrome: icons, compaction d
       assert.equal(await compact.evaluate(el => el === document.activeElement), true)
     }
     await page.setViewportSize({ width: 1440, height: 1000 })
-    const trigger = bar.getByRole('button', { name: '工具 1', exact: true })
     await trigger.click()
     const modal = page.getByRole('dialog', { name: '运行上下文', exact: true })
+    assert.deepEqual(await modal.getByRole('tab').allInnerTexts(), isolation ? ['工具', '插件'] : ['工具', '插件', '提示词'])
+    const toggle = modal.locator('.tool-toggle', { hasText: 'file_read' })
     for (const theme of ['light', 'dark']) for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 950 })
       await page.evaluate(t => document.documentElement.dataset.theme = t, theme)
-      const select = modal.getByRole('button', { name: 'file_read状态' })
-      await select.click()
-      const menu = modal.getByRole('listbox')
-      await menu.waitFor()
-      const menuBox = await menu.evaluate(el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, bottom: r.bottom, width: innerWidth, height: innerHeight } })
-      assert.ok(menuBox.left >= 0 && menuBox.right <= menuBox.width && menuBox.bottom <= menuBox.height, JSON.stringify(menuBox))
-      assert.equal(await menu.getByRole('option').count(), 3)
-      await page.screenshot({ path: join(tmpdir(), `neo-context-select-${theme}-${width}.png`) })
-      await page.keyboard.press('ArrowDown')
-      await page.keyboard.press('Escape')
-      assert.equal(await select.evaluate(el => el === document.activeElement), true)
+      await toggle.waitFor()
+      assert.ok(await modal.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+      await page.screenshot({ path: join(tmpdir(), `neo-context-tools-${theme}-${width}.png`) })
     }
-    await modal.locator('.runtime-tool-detail-button').click()
+    // The tool's context menu leads to its description; closing that returns to the toggle.
+    await toggle.click({ button: 'right' })
+    await page.getByRole('menu', { name: 'file_read' }).getByRole('menuitem', { name: '查看说明' }).click()
     const toolDetail = page.getByRole('dialog', { name: 'file_read', exact: true })
     await toolDetail.waitFor()
     assert.equal(await toolDetail.locator('.runtime-context-kicker').count(), 0)
     assert.doesNotMatch(await toolDetail.innerText(), /兼容模式/)
     await page.keyboard.press('Escape')
-    assert.equal(await modal.locator('.runtime-tool-detail-button').evaluate(el => el === document.activeElement), true)
+    assert.equal(await toggle.evaluate(el => el === document.activeElement), true)
     await page.keyboard.press('Escape')
     assert.equal(await trigger.evaluate(el => el === document.activeElement), true)
     if (!isolation) {
-      await bar.getByRole('button', { name: /系统提示词/ }).click()
+      await trigger.click()
+      await modal.getByRole('tab', { name: '提示词' }).click()
       const editor = modal.locator('.prompt-config-editor')
       await editor.getByRole('textbox', { name: '会话指令' }).waitFor()
       assert.equal(await editor.locator('select, .neo-select').count(), 0)

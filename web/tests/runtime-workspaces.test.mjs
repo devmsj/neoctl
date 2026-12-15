@@ -247,7 +247,7 @@ test('replacement, unmapped and cold-started sessions reserve a workspace instea
   // Production registers the first session's reserved path, which is what keeps later stamps unique.
   await new SessionWorkspaceRegistry(registryFile, workspaceRoot).set(first, initialCwd, { materialized: false, cwdHistory: [initialCwd] });
 
-  // Deleting the active session: the replacement gets its own lazy workspace and a registry entry.
+  // Deleting the active session: the replacement gets its own lazy workspace (registered with its first write).
   const deletion = await repl.deleteSession(first);
   assert.equal(deletion.ok, true);
   const replacement = deletion.replacementSessionId;
@@ -258,11 +258,12 @@ test('replacement, unmapped and cold-started sessions reserve a workspace instea
   await assert.rejects(stat(replacementCwd), { code: 'ENOENT' });
   // The registry reader caches after its first load; read through a fresh instance each time.
   const readEntry = (file, id) => new SessionWorkspaceRegistry(file, workspaceRoot).entry(id);
-  assert.deepEqual(await readEntry(registryFile, replacement), { cwd: replacementCwd, workspacePaths: [replacementCwd], materialized: false, cwdHistory: [replacementCwd], cwdNoticePending: false });
+  assert.equal(await readEntry(registryFile, replacement), undefined, 'a session nothing was written to is not registered');
 
   // Resuming a session nobody registered (older/foreign transcript) reserves a workspace too.
   const foreign = new QueryEngine({ modelGateway, tools, cwd: root, session: { rootDir: sessionRoot, resume: false } });
   await foreign.initialize();
+  await foreign.recordDisplayMessage({ id: 'foreign', role: 'assistant', blocks: [{ type: 'text', text: 'older transcript' }], createdAt: new Date().toISOString() });
   const foreignId = foreign.snapshot().session.sessionId;
   const resumed = await repl.resumeSession(foreignId);
   assert.equal(resumed.ok, true);

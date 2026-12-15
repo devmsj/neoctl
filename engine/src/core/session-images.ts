@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { createReadStream, readFileSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { createInterface } from "node:readline";
 import path from "node:path";
@@ -21,7 +21,9 @@ export class SessionImageStore {
 
   static async open(sessionDir?: string, agentId?: string): Promise<SessionImageStore> {
     const store = new SessionImageStore(sessionDir, agentId);
-    if (!sessionDir) return store;
+    // A session not written yet has no catalog or transcript to migrate: opening it must not create its folder
+    // (storing an image is a write and creates what it needs).
+    if (!sessionDir || !existsSync(sessionDir)) return store;
     await store.exclusive(async () => {
       if (!(await store.reload())) await store.migrateTranscript();
     });

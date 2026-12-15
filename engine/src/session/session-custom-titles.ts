@@ -11,6 +11,9 @@ export const SESSION_CUSTOM_TITLE_MAX_LENGTH = 80;
  */
 const TITLES_FILE = ".neo-session-titles.json";
 const writes = new Map<string, Promise<unknown>>();
+/** Sessions renamed before their first write (root + id): no folder yet, but their title is not stale. */
+const unwrittenTitled = new Set<string>();
+const unwrittenKey = (root: string, sessionId: string) => JSON.stringify([path.resolve(root), sessionId]);
 
 /** One line without control characters; empty means "no custom title" (undefined). */
 export function normalizeSessionCustomTitle(value: unknown): string | undefined {
@@ -36,21 +39,25 @@ export async function readSessionCustomTitle(root: string, sessionId: string): P
 
 /**
  * Sets (or with undefined clears) a session's custom title. `sessionId` must already be a validated folder name;
- * the session folder must exist. Writes to one root are serialized so concurrent renames never lose each other.
+ * the session folder must exist, unless `unwritten`: the caller holds that session open before its first write
+ * (its title then survives the stale-entry pruning in this process). Writes to one root are serialized so
+ * concurrent renames never lose each other.
  */
-export async function writeSessionCustomTitle(root: string, sessionId: string, title: string | undefined): Promise<void> {
+export async function writeSessionCustomTitle(root: string, sessionId: string, title: string | undefined, options: { unwritten?: boolean } = {}): Promise<void> {
   const key = path.resolve(root);
   const previous = writes.get(key) ?? Promise.resolve();
   const write = previous.catch(() => undefined).then(async () => {
     const stat = await fsp.stat(path.join(key, sessionId)).catch(() => undefined);
-    if (!stat?.isDirectory()) throw Object.assign(new Error(`session not found: ${sessionId}`), { code: "SESSION_NOT_FOUND" });
+    if (!stat?.isDirectory() && !options.unwritten) throw Object.assign(new Error(`session not found: ${sessionId}`), { code: "SESSION_NOT_FOUND" });
+    if (!stat && options.unwritten && title) unwrittenTitled.add(unwrittenKey(key, sessionId));
+    else unwrittenTitled.delete(unwrittenKey(key, sessionId));
     const titles = await readTitlesFile(key);
     if (title) titles[sessionId] = title;
     else delete titles[sessionId];
     // Deleted sessions leave stale entries behind; drop them whenever the file is rewritten. Only a missing folder
     // counts as deleted: any other stat failure keeps the entry.
     const present = await Promise.all(Object.keys(titles).map(async other => {
-      if (other === sessionId) return [other, true] as const;
+      if (other === sessionId || unwrittenTitled.has(unwrittenKey(key, other))) return [other, true] as const;
       const stat = await fsp.stat(path.join(key, other)).catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? undefined : error);
       return [other, stat === undefined ? false : stat instanceof Error ? true : stat.isDirectory()] as const;
     }));

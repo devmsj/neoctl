@@ -48,7 +48,8 @@ async function openGlobal(page) {
   return editor
 }
 async function openSession(page) {
-  await page.locator('.runtime-context-bar').getByRole('button', { name: /系统提示词/ }).click()
+  await page.locator('.composer .runtime-chip').click()
+  await page.locator('.runtime-context-modal').getByRole('tab', { name: '提示词', exact: true }).click()
   const editor = page.locator('.runtime-context-modal .prompt-config-editor')
   await editor.getByRole('textbox', { name: '会话指令' }).waitFor()
   await page.waitForFunction(() => !document.querySelector('.runtime-context-modal .prompt-config-textarea')?.disabled)

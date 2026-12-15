@@ -46,6 +46,8 @@ test("immutable mode replaces only global sections; leased and preview registrie
   for (const name of ["file_read", "file_write", "terminal_run", "plugin_write", "plan_update", "subagent_run", "wake_me", "cancel_wake", "list_wakes", "duty_set"]) assert.ok(names.includes(name), `butler keeps ${name}`);
   assert.equal(wakeHost(sessionRoots(root).butler).scheduler.list("s").length, 1);
   const normal = engine.forkForSession("normal", false); await normal.initialize(); assert.equal(normal.snapshot().session?.mode, undefined);
+  // On disk once written: only then does its id conflict with a new butler's.
+  await normal.recordDisplayMessage(createTextMessage("assistant", "note"));
   const restored = engine.forkForSession("s", true); await restored.initialize(); assert.equal(restored.snapshot().session?.mode, "butler");
   assert.deepEqual(filterSessions(await engine.listSessions(10, "butler"), { mode: "butler" }).map(s => s.sessionId), ["s"]);
   await assert.rejects(SessionStore.open({ rootDir: root, sessionId: "s", agentId: "main", mode: "butler" }), /already exists/);
@@ -75,6 +77,8 @@ test("a wake about a duty that ends unrecorded gets one runtime reminder turn; s
   const scheduler = wakeHost(sessionRoots(root).butler).scheduler;
   t.after(async () => { scheduler.dispose(); await rm(sessionRoots(root).butler, { force: true, recursive: true }); await rm(root, { force: true, recursive: true }); });
   await engine.initialize();
+  // A session is on disk only once something is written to it.
+  await engine.recordDisplayMessage(createTextMessage("assistant", "note"));
   const sessionDir = engine.snapshot().session!.sessionDir;
   const { DutyStore } = await import("../../src/agents/duty-store.js");
   new DutyStore(sessionDir).set({ id: "deps", title: "依赖巡检", status: "active" });

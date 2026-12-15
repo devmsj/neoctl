@@ -40,6 +40,8 @@ async function setup(t: import("node:test").TestContext, options: { tools?: Tool
     compactor: { async compact(messages: Message[]) { return { messages, changed: false }; } },
     session: { rootDir: root, sessionId: "wake-session", resume: false } });
   await engine.initialize();
+  // A session is on disk only once something is written to it.
+  await engine.recordDisplayMessage({ ...createTextMessage("assistant", "note") });
   const sessionDir = engine.snapshot().session!.sessionDir;
   taskStore.bindSession(sessionDir);
   const repl = new WebRepl({ engine, initialMetrics: {}, usage: { reset() {}, add() {} }, taskStore,

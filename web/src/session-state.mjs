@@ -55,6 +55,8 @@ export function createSessionState(lines = []) {
     workspaceScope: { open: false, paths: [], loading: false, mutating: false, error: '' },
     cwdPicker: {
       open: false,
+      /** Heading when another part of the app asks for a folder; '' is 添加路径. */
+      title: '',
       cwd: '',
       parent: '',
       home: '',

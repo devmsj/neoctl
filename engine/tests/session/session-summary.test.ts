@@ -118,6 +118,8 @@ test("empty sessions have a stable creation date without claiming persisted acti
   assert.equal(snapshot.updatedAt, undefined);
   assert.equal(store.snapshot().createdAt, snapshot.createdAt);
   assert.equal(fs.existsSync(store.transcriptPath), false);
+  // Nothing was written: reopening it is opening a new, still unwritten session.
   const reopened = await SessionStore.open({ rootDir, sessionId: "empty", agentId: "main", resume: true });
-  assert.equal(reopened.snapshot().createdAt, snapshot.createdAt);
+  assert.ok(Number.isFinite(Date.parse(reopened.snapshot().createdAt!)));
+  assert.equal(fs.existsSync(store.sessionDir), false);
 }));

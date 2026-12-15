@@ -28,7 +28,13 @@ export function createTranscriptFollow({
     frame = 0
     lastFrame = 0
   }
+  let jumpFrame = 0
+  function cancelJump() {
+    if (jumpFrame) cancelFrame(jumpFrame)
+    jumpFrame = 0
+  }
   function pause() {
+    cancelJump()
     restoreAfterTap = false
     following = false
     instant = false
@@ -189,8 +195,38 @@ export function createTranscriptFollow({
     instant = true
     tick(now())
   }
+  /**
+   * Back to the bottom within `duration` ms (eased), then follow again. The bottom is re-read every frame: rows
+   * measured on the way can move it. Any user scroll meanwhile cancels the jump (pause).
+   */
+  function jumpToBottom(duration = 500) {
+    const el = getElement()
+    if (disposed || !el) return
+    pause()
+    const start = el.scrollTop, startedAt = now()
+    const finish = () => {
+      const current = getElement()
+      if (current) { current.scrollTop = bottom(current); lastTop = current.scrollTop }
+      following = true
+      resumeAllowed = false
+      instant = true
+      schedule()
+    }
+    if (reducedMotion() || duration <= 0) { finish(); return }
+    const step = () => {
+      jumpFrame = 0
+      const current = getElement()
+      if (disposed || !current) return
+      const t = Math.min(1, (now() - startedAt) / duration)
+      current.scrollTop = start + (bottom(current) - start) * (1 - Math.pow(1 - t, 3))
+      lastTop = current.scrollTop
+      if (t < 1) jumpFrame = requestFrame(step)
+      else finish()
+    }
+    jumpFrame = requestFrame(step)
+  }
   return {
-    schedule, pause, reset, attach, snap,
+    schedule, pause, reset, attach, snap, jumpToBottom,
     get following() { return following },
     get interacting() { return held || now() < quietUntil },
     dispose() { disposed = true; pause(); detach() },

@@ -77,6 +77,19 @@ async fn open_external(window: WebviewWindow, url: String) -> Result<(), String>
         .await.map_err(|e| e.to_string())?
 }
 
+/// Native folder chooser, owned by the main window: the absolute path, or None when cancelled.
+#[tauri::command]
+async fn pick_directory(window: WebviewWindow, title: Option<String>, default_path: Option<String>) -> Result<Option<String>, String> {
+    authorize(&window)?;
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title(title.filter(|text| !text.trim().is_empty()).unwrap_or_else(|| "选择文件夹".into()))
+        .set_parent(&window);
+    if let Some(initial) = default_path.map(PathBuf::from).filter(|path| path.is_absolute() && path.is_dir()) {
+        dialog = dialog.set_directory(initial);
+    }
+    Ok(dialog.pick_folder().await.map(|handle| handle.path().to_string_lossy().into_owned()))
+}
+
 #[cfg(windows)]
 fn shell_open(target: &std::ffi::OsStr) -> Result<(), String> {
     use std::{os::windows::ffi::OsStrExt, ptr};
@@ -163,6 +176,7 @@ pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             crate::native_clipboard::clipboard_write,
             reveal_file,
             open_external,
+            pick_directory,
             crate::local_file_drop::watch_file_drops,
             crate::local_file_drop::unwatch_file_drops,
             crate::local_file_drop::take_file_drop

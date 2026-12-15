@@ -60,6 +60,20 @@ const BUILTIN_PRESENTATION: Readonly<Record<BuiltinToolName, ToolPresentation>> 
   secret_request: { family: "secrets", action: "request", label: "申请密钥", visibility: "primary" },
 };
 
+/** User-facing names of tool families; tools of one family are shown and switched together. */
+export const TOOL_FAMILY_LABELS: Readonly<Record<ToolFamily, string>> = {
+  filesystem: "文件", terminal: "终端", subagent: "子代理", web: "网络", image: "图片",
+  planning: "计划", secrets: "密钥", plugin: "插件", external: "外部工具", other: "其他",
+};
+
+/** The group a tool belongs to: its family, or its own plugin for plugin tools. */
+export function toolGroup(tool: { presentation?: ToolPresentation; pluginId?: string; pluginName?: string }): { key: string; label: string } {
+  // Minimal embedder catalogs may omit the presentation.
+  const family = tool.presentation?.family ?? "other";
+  if (family === "plugin" && tool.pluginId) return { key: `plugin:${tool.pluginId}`, label: tool.pluginName || tool.pluginId };
+  return { key: family, label: TOOL_FAMILY_LABELS[family] };
+}
+
 export function builtinToolPresentation(name: string): ToolPresentation | undefined {
   return BUILTIN_PRESENTATION[name as BuiltinToolName];
 }

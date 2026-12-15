@@ -67,6 +67,7 @@ const workspaceRuntime = createWorkspaceRuntimeManager({
   projectRoot: process.cwd(),
   workspaceRoot,
   registryFile: path.join(dataRoot, 'session-workspaces.json'),
+  projectsFile: path.join(dataRoot, 'projects.json'),
   createRuntime: (runtimeOptions) => createWebRuntime({
     ...runtimeOptions,
     ...pluginHost.runtimePlugins(runtimeOptions.sessionId),

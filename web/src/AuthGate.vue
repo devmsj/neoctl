@@ -1,7 +1,7 @@
 <script setup>
 import { defineAsyncComponent, onMounted, onBeforeUnmount, ref } from 'vue';
 import { appFetch } from './app-url.mjs';
-import { authState } from './auth-state.mjs';
+import { authState, forgetAdminView } from './auth-state.mjs';
 
 const App = defineAsyncComponent(() => import('./App.vue'));
 const username = ref('');
@@ -38,6 +38,7 @@ async function login() {
     });
     const value = await response.json();
     if (!response.ok) throw new Error(value.error || '登录失败');
+    if (value.user?.role === 'admin') forgetAdminView(value.user.username);
     password.value = '';
     location.reload();
   } catch (e) { error.value = e.message; }

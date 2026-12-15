@@ -43,6 +43,8 @@ export type SessionTranscriptEntry =
   | { type: "session-model"; sessionId: string; agentId: string; createdAt: string; model: SessionModelSelection }
   | { type: "provider-epoch"; sessionId: string; agentId: string; createdAt: string; epoch: ProviderEpoch }
   | { type: "context-window"; sessionId: string; agentId: string; createdAt: string; tokens: number }
+  /** The session's workspace: `cwd` is its primary directory, `paths` every workspace path. Latest record wins. */
+  | { type: "workspace"; sessionId: string; agentId: string; createdAt: string; cwd: string; paths: string[] }
   | {
       type: "compact";
       sessionId: string;
@@ -70,7 +72,12 @@ export interface SessionStoreOptions {
   toolResultThresholdChars?: number;
   /** Keep archival display bodies on disk; model context is always restored in full. */
   lazyDisplay?: boolean;
+  /** Called (synchronously, errors ignored) when a session opened before its first write gets its folder. */
+  onMaterialize?: () => void;
 }
+
+/** A session's workspace as recorded in its transcript. */
+export interface SessionWorkspaceRecord { cwd: string; paths: string[] }
 
 export interface SessionListOptions {
   mode?: "normal" | "butler";
@@ -89,6 +96,8 @@ export interface SessionDeleteOptions {
 export interface SessionRenameOptions extends SessionDeleteOptions {
   /** The user's title; blank (or absent) clears it so the automatic title shows again. */
   title?: string | null;
+  /** Storage root of the caller's own open session that has not been written yet (it has no folder to locate). */
+  unwrittenRoot?: string;
 }
 
 export interface SessionSummary {
@@ -103,6 +112,8 @@ export interface SessionSummary {
   /** Automatic (model generated) title, present while a custom title hides it. */
   autoTitle?: string;
   updatedAt?: string;
+  /** Latest recorded primary workspace directory; absent for sessions written before it was recorded. */
+  workspace?: string;
   entryCount: number;
   messages: number;
   contentReplacements: number;
@@ -165,6 +176,15 @@ export class SessionStore {
   readonly transcriptPath: string;
   readonly toolResultMemory: ToolResultMemory;
   private writeFailed = false;
+  /** Set while the session exists only in memory; cleared by its first write (see materialize). */
+  private unwritten?: { mode?: SessionMode };
+  private onMaterialize?: () => void;
+  /** Whether the transcript exists (a session folder can exist before it, e.g. for the image catalog). */
+  private transcriptWritten = false;
+  /** Workspace as last written to the transcript. */
+  private recordedWorkspace?: SessionWorkspaceRecord;
+  /** Workspace not written yet: it goes in just before the next record (opening a session writes nothing). */
+  private pendingWorkspace?: SessionWorkspaceRecord;
   private readonly lazyDisplay: boolean;
   private displayStart = 0;
   private displayCount = 0;
@@ -238,6 +258,8 @@ export class SessionStore {
     this.sessionModel = loaded.sessionModel;
     this.providerEpoch = loaded.providerEpoch;
     this.contextWindowTokens = loaded.contextWindowTokens;
+    this.recordedWorkspace = normalizeWorkspaceRecord(loaded.workspace);
+    this.onMaterialize = options.onMaterialize;
     this.lastCompaction = loaded.lastCompaction ? cloneCompactionReport(loaded.lastCompaction) : undefined;
     this.windowNumber = loaded.windowNumber;
     this.firstWindowId = loaded.firstWindowId ?? randomUUID();
@@ -267,15 +289,13 @@ export class SessionStore {
     checkSessionPaths(sessionDir);
     const transcriptPath = path.join(sessionDir, "transcript.jsonl");
     if (options.mode && (options.resume || options.mode !== "butler")) throw new Error("Mode is only set when creating a butler session.");
-    if (options.mode) {
-      fs.mkdirSync(path.dirname(sessionDir), { recursive: true });
-      fs.mkdirSync(sessionDir); // Exclusive creation: never convert an existing session.
-    }
-    if (!options.child && !existing && !options.mode) fs.mkdirSync(sessionDir, { recursive: true }); // Reserve before the first await.
-    const loaded = options.resume
+    // A session not on disk yet stays off it until its first write: opening one (a new tab, a new session or
+    // butler nobody sends anything to) leaves nothing behind.
+    const unwritten = !options.child && !existing;
+    const loaded = options.resume && !unwritten
       ? await loadTranscript(transcriptPath, options.agentId, { repairUnterminatedTail: true, lazyDisplay: options.lazyDisplay })
       : createEmptyLoadedTranscript();
-    await fsp.mkdir(sessionDir, { recursive: true });
+    if (!unwritten) await fsp.mkdir(sessionDir, { recursive: true });
     checkSessionPaths(sessionDir);
     if (options.mode) loaded.mode = options.mode;
     else if (!options.resume && fs.existsSync(transcriptPath)) {
@@ -287,10 +307,11 @@ export class SessionStore {
     store.customTitle = await readSessionCustomTitle(path.dirname(sessionDir), sessionId);
     // Read once on open, never stat the transcript on streaming snapshots.
     const transcriptStat = await fsp.stat(transcriptPath).catch(() => undefined);
+    store.transcriptWritten = !!transcriptStat;
     store.cacheSourceStamp = loaded.sourceStamp;
     store.cacheInvalid = options.resume ? loaded.sourceStamp !== (transcriptStat && transcriptStamp(transcriptStat)) : !!transcriptStat?.size;
     store.updatedAt = transcriptStat?.mtime.toISOString();
-    store.createdAt = (transcriptStat ?? await fsp.stat(sessionDir)).birthtime.toISOString();
+    store.createdAt = (transcriptStat ?? await fsp.stat(sessionDir).catch(() => undefined))?.birthtime.toISOString() ?? new Date().toISOString();
     if (options.resume && options.lazyDisplay && transcriptStat?.size) {
       // Read here with async I/O: the first page and the status timings are needed right after open, and the
       // synchronous readers would otherwise block every other session while a large transcript is scanned.
@@ -304,7 +325,7 @@ export class SessionStore {
     } else if (!transcriptStat?.size) {
       store.timingLog = { size: 0, displayStart: store.displayStart, records: [] };
     }
-    if (options.mode) store.appendEntry({ type: "session-created", mode: options.mode, sessionId, agentId: options.agentId });
+    if (unwritten) store.unwritten = { mode: options.mode };
     return store;
   }
 
@@ -363,7 +384,8 @@ export class SessionStore {
 
     return summaries
       .filter(isSessionSummaryWithUpdatedAtMs)
-      .filter((summary) => !options.agentId || summary.entryCount > 0)
+      // Agent lists show conversations only: a session nothing was sent in (settings at most) holds no place.
+      .filter((summary) => !options.agentId || summary.messages > 0 || summary.title !== undefined)
       .sort((left, right) => right.updatedAtMs - left.updatedAtMs)
       .slice(0, Math.max(0, options.limit ?? Number.POSITIVE_INFINITY))
       .map(({ updatedAtMs: _updatedAtMs, ...summary }) => summary);
@@ -409,11 +431,13 @@ export class SessionStore {
       throw Object.assign(new Error(`title is longer than ${SESSION_CUSTOM_TITLE_MAX_LENGTH} characters`), { code: "TITLE_TOO_LONG" });
     }
     // A title lives beside its session, in whichever storage root owns it (sessions/ or the sibling butlers/).
-    const root = locateSessionRoot(resolveSessionRoot(options), sessionId);
+    const located = locateSessionRoot(resolveSessionRoot(options), sessionId);
+    // A session opened but not written yet keeps its title beside the folders too; it lists only once written.
+    const root = located ?? (options.unwrittenRoot && path.resolve(options.unwrittenRoot));
     if (!root) throw Object.assign(new Error(`session not found: ${sessionId}`), { code: "SESSION_NOT_FOUND" });
     await checkSessionPathsAsync(path.join(root, sessionId));
     transcriptWrites++;
-    await writeSessionCustomTitle(root, sessionId, title);
+    await writeSessionCustomTitle(root, sessionId, title, { unwritten: !located });
     transcriptWrites++;
     return title;
   }
@@ -723,6 +747,37 @@ export class SessionStore {
     return this.contextWindowTokens;
   }
 
+  /** Whether the session's transcript exists (false while it was opened but nothing was written yet). */
+  isWritten(): boolean {
+    return this.transcriptWritten;
+  }
+
+  /** The workspace the session records (pending or written); undefined if none was ever recorded. */
+  getWorkspace(): SessionWorkspaceRecord | undefined {
+    const current = this.pendingWorkspace ?? this.recordedWorkspace;
+    return current && { cwd: current.cwd, paths: [...current.paths] };
+  }
+
+  /**
+   * Records the session's workspace. An unchanged workspace writes nothing. `defer` (opening a session) or a session
+   * not written yet keeps it pending: it is written just before the session's next record, never on its own.
+   */
+  recordWorkspace(workspace: SessionWorkspaceRecord, options: { defer?: boolean } = {}): void {
+    const next = normalizeWorkspaceRecord(workspace);
+    if (!next) return;
+    if (sameWorkspaceRecord(next, this.recordedWorkspace)) { this.pendingWorkspace = undefined; return; }
+    this.pendingWorkspace = next;
+    if (!options.defer && this.transcriptWritten) this.flushPendingWorkspace();
+  }
+
+  private flushPendingWorkspace(): void {
+    const pending = this.pendingWorkspace;
+    if (!pending) return;
+    this.pendingWorkspace = undefined;
+    this.appendEntry({ type: "workspace", sessionId: this.sessionId, agentId: this.agentId, createdAt: new Date().toISOString(), cwd: pending.cwd, paths: [...pending.paths] });
+    this.recordedWorkspace = pending;
+  }
+
   recordContextWindowTokens(tokens: number): void {
     if (!Number.isInteger(tokens) || tokens <= 0) throw new Error("context window tokens must be a positive integer");
     if (tokens === this.contextWindowTokens) return;
@@ -808,6 +863,7 @@ export class SessionStore {
       title: this.title, titleKind: this.titleKind, hasInitialTitle: this.hasInitialTitle, hasTitleRefinement: this.hasTitleRefinement,
       appPrompt: this.appPrompt, sessionPrompt: this.sessionPrompt, fastMode: this.fastMode,
       modelSelectionCleared: this.modelSelectionCleared, sessionModel: this.sessionModel, providerEpoch: this.providerEpoch, contextWindowTokens: this.contextWindowTokens,
+      workspace: this.recordedWorkspace,
       lastCompaction: this.lastCompaction, windowNumber: this.windowNumber, firstWindowId: this.firstWindowId,
       previousWindowId: this.previousWindowId, windowId: this.windowId,
     });
@@ -835,8 +891,24 @@ export class SessionStore {
     })().finally(() => { this.durableSync = undefined; });
   }
 
+  /** Creates the folder of a session that was opened but never written; a butler's mode is its first record. */
+  private materialize(): void {
+    const pending = this.unwritten!;
+    checkSessionPaths(this.sessionDir);
+    // A butler is created, never converted: an id written by someone else meanwhile is not adopted. (Normal
+    // stores of one id share its transcript, one record per agent, as before.)
+    if (pending.mode && fs.existsSync(this.transcriptPath)) throw new Error("Session ID already exists.");
+    fs.mkdirSync(this.sessionDir, { recursive: true });
+    checkSessionPaths(this.sessionDir);
+    this.unwritten = undefined;
+    if (pending.mode) this.appendEntry({ type: "session-created", mode: pending.mode, sessionId: this.sessionId, agentId: this.agentId });
+  }
+
   private appendEntry(entry: SessionTranscriptEntry): void {
     if (this.writeFailed) throw new Error("Session transcript writes disabled after write failure; reopen the session");
+    if (this.unwritten) this.materialize();
+    // A pending workspace goes in first (after a butler's creation record, which stays the first record).
+    if (this.pendingWorkspace && entry.type !== "workspace" && entry.type !== "session-created") this.flushPendingWorkspace();
     const text = JSON.stringify(entry) + "\n";
     checkSessionPaths(this.sessionDir);
     // open() created the directory. A missing directory/transcript means the session was deleted:
@@ -886,6 +958,10 @@ export class SessionStore {
         catch (error) { this.writeFailed = true; throw error; }
       }
     }
+    if (!this.transcriptWritten) {
+      this.transcriptWritten = true;
+      try { this.onMaterialize?.(); } catch { /* the host's bookkeeping never fails a write */ }
+    }
   }
 }
 
@@ -917,6 +993,7 @@ interface LoadedTranscript {
   sessionModel?: SessionModelSelection;
   providerEpoch?: ProviderEpoch;
   contextWindowTokens?: number;
+  workspace?: SessionWorkspaceRecord;
   lastCompaction?: CompactionReport;
   windowNumber: number;
   firstWindowId?: string;
@@ -1052,6 +1129,8 @@ async function loadTranscript(transcriptPath: string, agentId?: string, options:
     if (entry.type === "session-model" && typeof entry.model?.model === "string" && entry.model.model.trim()) loaded.sessionModel = { ...entry.model };
     if (entry.type === "provider-epoch" && typeof entry.epoch?.id === "string" && typeof entry.epoch.key === "string") loaded.providerEpoch = { id: entry.epoch.id, key: entry.epoch.key };
     if (entry.type === "context-window" && Number.isInteger(entry.tokens) && entry.tokens > 0) loaded.contextWindowTokens = entry.tokens;
+    // A reset clears the conversation, not where the session works.
+    if (entry.type === "workspace") loaded.workspace = normalizeWorkspaceRecord(entry) ?? loaded.workspace;
   }
   // Normalize an otherwise valid unterminated final record before future append.
   const endStat = await fsp.stat(transcriptPath).catch(() => undefined);
@@ -1381,6 +1460,17 @@ export function normalizeRequestedSessionId(sessionId: string | undefined): stri
     throw new Error("invalid session id: " + sessionId);
   }
   return normalized;
+}
+
+function normalizeWorkspaceRecord(value: unknown): SessionWorkspaceRecord | undefined {
+  const record = value as Partial<SessionWorkspaceRecord> | undefined;
+  if (!record || typeof record.cwd !== "string" || !record.cwd.trim()) return undefined;
+  const paths = Array.isArray(record.paths) ? record.paths.filter((item): item is string => typeof item === "string" && item.trim().length > 0) : [record.cwd];
+  return { cwd: record.cwd, paths };
+}
+
+function sameWorkspaceRecord(left: SessionWorkspaceRecord, right: SessionWorkspaceRecord | undefined): boolean {
+  return !!right && left.cwd === right.cwd && left.paths.length === right.paths.length && left.paths.every((item, index) => item === right.paths[index]);
 }
 
 function cloneAppPrompt(appPrompt: AppPromptValue): AppPromptValue {

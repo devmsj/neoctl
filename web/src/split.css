@@ -61,14 +61,13 @@
 
 /* ---------- Context bars follow the panel's own width, not the window's ---------- */
 /* The floating mode switch sits over the bar's end once the bar spans the panel. */
-:root[data-theme] .split-panel.is-medium .chat-panel:has(.transcript-mode-button) .runtime-context-bar { padding-right: 46px; }
 :root[data-theme] .split-panel.is-narrow :is(.runtime-context-bar, .compaction-context-bar) { flex-wrap: nowrap; gap: 8px; }
 :root[data-theme] .split-panel.is-narrow .runtime-context-bar-actions { flex-wrap: nowrap; gap: 0; flex: 0 0 auto; }
 :root[data-theme] .split-panel.is-narrow .runtime-context-bar button { min-width: 0; padding-inline: 6px; gap: 4px; }
 :root[data-theme] .split-panel.is-narrow :is(.runtime-context-bar-title, .compaction-context-title) { min-width: 0; flex: 0 1 auto; }
 :root[data-theme] .split-panel.is-narrow :is(.runtime-context-bar-title, .compaction-context-title) > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Very narrow: the counters keep their icons and numbers; the bar's name gives way first. */
-:root[data-theme] .split-panel.is-tight .runtime-context-bar-title > strong { display: none; }
+/* Very narrow: the counters keep their icons and numbers; the bar's name gives way first (a phone still has room for it). */
+:root[data-theme] .split-panel.is-tiny .runtime-context-bar-title > strong { display: none; }
 :root[data-theme] .split-panel.is-tight .compaction-context-actions { gap: 6px; }
 /* A panel dragged very narrow keeps reading and writing: counters and secondary actions step aside,
    the composer keeps the model and context share, attach and send. */

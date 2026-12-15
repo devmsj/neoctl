@@ -13,7 +13,8 @@ async function fixture(t: any) {
  const engine=new QueryEngine({modelGateway:{async *stream(){throw Error('must not call model')}},tools:new ToolRegistry(),
   contextManager:{async build(){return {systemPrompt:'test',promptSections:[],userContext:{currentDate:'2026-10-28'},systemContext:{cwd:root,platform:process.platform}}}},
   compactor:{async compact(messages){return {messages:[...messages],changed:false}}},cwd:root,session:{rootDir:root,resume:false}});
- await engine.initialize();const old=engine.snapshot().session!;
+ // A session is on disk only once something is written to it.
+ await engine.initialize();await engine.recordDisplayMessage({id:'note',role:'assistant',blocks:[{type:'text',text:'note'}],createdAt:new Date().toISOString()});const old=engine.snapshot().session!;
  const runtime={engine,initialMetrics:{},usage:{reset(){}},taskStore:{subscribe(){},list:()=>[],listInSession:()=>[],bindSession(){}},execProcessManager:{subscribe(){},subscribeOutput(){},list:()=>[]}} as unknown as WebRuntime;
  const repl=new WebRepl(runtime);const internals=repl as any;
  internals.publishRuntimeContext=()=>{};internals.broadcastSync=()=>{};
@@ -31,7 +32,8 @@ test('confirmed idle active deletion releases the writer, removes files, creates
  assert.equal(result.ok,true);if(!result.ok) return;
  assert.ok(result.replacementSessionId);assert.notEqual(result.replacementSessionId,f.old.sessionId);
  assert.deepEqual(order.slice(0,3),['release','delete','initialize']);
- await assert.rejects(stat(f.old.sessionDir));assert.ok(await stat(f.runtime.engine.snapshot().session!.sessionDir));
+ // The replacement is a new session: it exists in memory and is written with its first record.
+ await assert.rejects(stat(f.old.sessionDir));assert.equal(f.runtime.engine.snapshot().session!.sessionId,result.replacementSessionId);await assert.rejects(stat(f.runtime.engine.snapshot().session!.sessionDir));
  assert.throws(()=>f.router.get({sessionId:f.old.sessionId}),/已删除/);
  assert.equal(await f.router.get({sessionId:result.replacementSessionId}),f.repl);
  assert.deepEqual(f.events,['session.replaced']);

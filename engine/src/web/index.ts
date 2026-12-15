@@ -7,7 +7,7 @@ import { isReasoningEffort } from "../model/model-gateway.js";
 import { ModelSettingsStore, routeModel, type SettingsState } from "../model/settings-store.js";
 import { registerCompositionTools, createCompositionGateway, sessionModelIdentity, sessionModelRouteError } from "../model/composition-runtime.js";
 import { handleModelSettingsRequest } from "./model-settings-api.js";
-import { filterSessions, paginateSessions, parseSessionBefore, sessionPageOptions, type SessionPageOptions } from "../session/session-pagination.js";
+import { compareListedSessions, filterSessions, paginateSessions, parseSessionBefore, sessionPageOptions, type SessionPageOptions } from "../session/session-pagination.js";
 import { isSessionFlag, type SessionFlag } from "../session/session-flags.js";
 import {applyToolInputChanges, type ToolInputChange} from "../model/tool-input-stream.js";
 import { toolActivity, type ToolActivity } from "./tool-activity.js";
@@ -34,7 +34,7 @@ import { executionFs } from "../execution/filesystem.js";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { readSessionPrompt, updateSessionPrompt, SessionPromptError } from "./session-prompt-protocol.js";
-import { QueryEngine } from "../core/query-engine.js";
+import { QueryEngine, type QueryEngineOptions } from "../core/query-engine.js";
 import { InMemoryAppPromptStore, type AppPromptInput, type AppPromptStore } from "../app/app-prompt.js";
 import { InMemoryAppState } from "../app/app-state.js";
 import { loadDefaultDotEnvFiles } from "../model/env.js";
@@ -45,7 +45,7 @@ import { createModelGatewayFromConfig, createModelGatewayFromProcessEnv } from "
 import type { ModelUsage, ReasoningConfig, ReasoningEffort } from "../model/model-gateway.js";
 import { ToolRegistry, isToolEnabledByDefault } from "../tools/registry.js";
 import type { Tool, ToolUseContext } from "../tools/tool.js";
-import { builtinToolPresentation, toolPresentationForSource, type ToolPresentation } from "../tools/tool-catalog.js";
+import { builtinToolPresentation, toolGroup, toolPresentationForSource, type ToolPresentation } from "../tools/tool-catalog.js";
 import { editTool, writeTool } from "../tools/builtins/edit-tool.js";
 import { createExecTool, createWriteStdinTool } from "../tools/builtins/exec-tool.js";
 import { ExecProcessManager, type ExecProcessOutputDelta } from "../tools/builtins/exec-process-manager.js";
@@ -57,7 +57,7 @@ import { createOpenAIImageGenerationTool } from "../tools/builtins/image-generat
 import { createLoadImageTool } from "../tools/builtins/image-loader-tool.js";
 import { createAgentTool, resumeAgentTask, type AgentToolRuntime } from "../agents/agent-tool.js";
 import { globalAgentActivityStore } from "../agents/agent-activity.js";
-import { SessionTranscriptView, sessionRoots, SessionStore } from "../session/session-store.js";
+import { SessionTranscriptView, sessionRoots, SessionStore, type SessionSummary } from "../session/session-store.js";
 import { buildContextMetricsAsync, pendingContextMetrics } from "../core/context-metrics.js";
 import { prewarmTokenWorkers } from "../core/token-count-pool.js";
 import { createSubagentTools, type SubagentResumeHandler } from "../tasks/subagent-tools.js";
@@ -442,6 +442,12 @@ export interface CreateWebRuntimeOptions {
   workspacePaths?: readonly string[];
   cwdTransitionPaths?: readonly string[];
   onCwdTransitionConsumed?: () => void | Promise<void>;
+  /** Primary directory (project) requested for a new session; consumed by the embedding app's createRuntime. */
+  project?: string;
+  /** Whether a primary directory is a scratch directory (a dynamic system context fact for the model). */
+  isScratchDirectory?: (cwd: string) => boolean;
+  /** A session opened before its first write was just written for the first time. */
+  onSessionMaterialized?: QueryEngineOptions["onSessionMaterialized"];
   /** Additional tools to register in the web runtime. */
   externalTools?: readonly Tool[];
   /** Stable or dynamic prompt sections supplied by the embedding application. */
@@ -722,6 +728,8 @@ export async function createWebRuntime(options: CreateWebRuntimeOptions = {}): P
     workspacePaths: options.workspacePaths,
     cwdTransitionPaths: options.cwdTransitionPaths,
     onCwdTransitionConsumed: options.onCwdTransitionConsumed,
+    isScratchDirectory: options.isScratchDirectory,
+    onSessionMaterialized: options.onSessionMaterialized,
     session: {
       mode: options.mode,
       enabled: process.env.AGENT_SESSION_TRANSCRIPT !== "0",
@@ -999,8 +1007,10 @@ export class WebRuntimeRouter {
     if (!this.normalRoot || !this.wakeRoot) return undefined;
     const rows = await SessionStore.list({ rootDir: this.normalRoot, mode: "butler" });
     const session = rows.find(s => s.sessionId === sessionId);
-    if (!session) return undefined;
-    return wakeHost(this.wakeRoot).scheduler.overview(sessionId, new DutyStore(session.sessionDir).list());
+    if (session) return wakeHost(this.wakeRoot).scheduler.overview(sessionId, new DutyStore(session.sessionDir).list());
+    // A new butler nothing was sent to is only in memory: it has no duties yet.
+    const live = this.owners.get(sessionId)?.deref();
+    return live?.currentSessionId() === sessionId && live.currentSessionMode() === "butler" ? wakeHost(this.wakeRoot).scheduler.overview(sessionId, []) : undefined;
   }
   async subscribeButlerEvents(res: ServerResponse, sessionId: string) {
     if (!await this.butlerOverview(sessionId)) return sendJson(res, { error: "Butler session not found." }, 404);
@@ -1076,18 +1086,27 @@ export class WebRuntimeRouter {
     this.bindings.set(bootstrap, id); this.repls.set('session:' + id, entry); this.retireLater('session:' + id, entry);
   }
   /** Navigate a tab without mutating its old hub, even if its subagents still have live controllers. */
-  async selectSession(scope: WebRuntimeScope, requested?: string) {
+  async selectSession(scope: WebRuntimeScope, requested?: string, options: { project?: unknown } = {}): Promise<WebActionResult<{ sessionId: string }>> {
     const tab = scope.tabId ? 'tab:' + scope.tabId : DEFAULT_WEB_RUNTIME_KEY;
     const current = await this.get(scope), old = this.sessionIdOf(current);
+    let project: string | undefined;
+    if (!requested && options.project !== undefined) {
+      const resolved = await resolveProjectFor(current, options.project);
+      if (!resolved.ok) return resolved;
+      project = resolved.project;
+    }
+    const unstarted = !requested ? current.unstartedSession?.() : undefined;
+    // In a project, the tab's unstarted session is reused only if it already works in that directory.
+    if (unstarted && !unstarted.mode && (project === undefined || sameWorkspacePath(current.primaryWorkspace(), project))) return { ok: true as const, sessionId: unstarted.sessionId };
     if (old) this.promote(old);
-    const next = requested ? await this.get({ sessionId: requested }) : await this.createHub();
+    const next = requested ? await this.get({ sessionId: requested }) : await this.createHub(undefined, project);
     const id = this.sessionIdOf(next); if (!id) throw new Error("Session storage is required.");
     this.bindings.set(tab, id);
     return { ok: true as const, sessionId: id };
   }
-  private createHub(mode?: "butler") {
+  private createHub(mode?: "butler", project?: string) {
     const sessionId = randomUUID(), key = 'session:' + sessionId;
-    const entry = this.createRuntime({ sessionId, resume: false, mode }).then(runtime => {
+    const entry = this.createRuntime({ sessionId, resume: false, mode, ...(project ? { project } : {}) }).then(runtime => {
       const owner = this.createRepl(runtime); this.owners.set(sessionId, new WeakRef(owner)); return owner;
     });
     this.repls.set(key, entry); this.retireLater(key, entry);
@@ -1121,7 +1140,10 @@ export class WebRuntimeRouter {
   }
 
   /** Create an independent hub, not a mutation of whichever tab called the API. */
-  async createButler() {
+  async createButler(scope?: WebRuntimeScope) {
+    // The tab already shows a butler nothing was sent to: that one is the new butler.
+    const unstarted = scope ? (await this.loaded(scope))?.unstartedSession?.() : undefined;
+    if (unstarted?.mode === "butler") return { ok: true, sessionId: unstarted.sessionId, mode: "butler" };
     const repl = await this.createHub("butler");
     const root = repl.alarmRoot(), sessionId = repl.currentSessionId();
     if (!root || !sessionId) throw new Error("Butler creation requires session storage.");
@@ -1189,13 +1211,46 @@ export class WebRuntimeRouter {
   }
 
   /**
+   * Makes `project` the primary directory of one of this router's sessions (loaded or not); `null` moves it out of
+   * its project into a fresh scratch directory. Refused while the session runs anywhere. The session's hub does the
+   * change, so every view of it follows.
+   */
+  async moveSession(scope: WebRuntimeScope, sessionId: string, project: unknown): Promise<WebActionResult<{ sessionId: string; project: string | null }>> {
+    if (!sessionId) return actionFailure("INVALID_REQUEST", "sessionId is required");
+    if (project !== null && (typeof project !== "string" || !project.trim())) return actionFailure("INVALID_REQUEST", "project must be an absolute directory or null");
+    if (this.deletingSessions.has(sessionId) || this.deletedSessions.has(sessionId)) return actionFailure("SESSION_NOT_FOUND", "会话已删除或正在删除");
+    const live = (await Promise.allSettled([...this.repls.values()])).flatMap(entry => entry.status === "fulfilled" ? [entry.value] : []);
+    if (live.some(repl => repl.runningSessionIds().includes(sessionId))) return actionFailure("SESSION_RUNNING", "运行中的会话不能移动");
+    const loaded = this.owners.get(sessionId)?.deref();
+    const owner = loaded?.currentSessionId() === sessionId ? loaded : await this.get({ sessionId });
+    if (owner.currentSessionId() !== sessionId || (owner !== loaded && !owner.isSessionWritten())) return actionFailure("SESSION_NOT_FOUND", `session not found: ${sessionId}`);
+    if (owner.currentSessionMode() === "butler") return actionFailure("INVALID_REQUEST", "管家会话不属于项目");
+    if (owner.isProcessing() || owner.backgroundTaskCount || owner.hasPendingWake()) return actionFailure("SESSION_RUNNING", "运行中的会话不能移动");
+    const target = owner as WebRepl & { moveSessionToProject?: (project: string | null) => Promise<WebActionResult<{ project: string | null }>> };
+    if (!target.moveSessionToProject) return actionFailure("CWD_NOT_CONFIGURED", "projects are not configured");
+    const result = await target.moveSessionToProject(project);
+    return result.ok ? { ok: true, sessionId, project: result.project } : result;
+  }
+
+  /** Project list and saved-project edits of the caller's user (the hub only provides access to its storage). */
+  async projectAction(scope: WebRuntimeScope, action: "list" | "save" | "rename" | "remove", body: { path?: unknown; name?: unknown } = {}): Promise<unknown> {
+    const repl = await this.get(scope) as WebRepl & Partial<Record<"listProjects" | "saveProject" | "renameProject" | "removeProject", (...args: unknown[]) => Promise<unknown>>>;
+    const method = ({ list: "listProjects", save: "saveProject", rename: "renameProject", remove: "removeProject" } as const)[action];
+    const run = repl[method];
+    if (typeof run !== "function") return actionFailure("CWD_NOT_CONFIGURED", "projects are not configured");
+    return action === "list" ? run.call(repl) : run.call(repl, body.path, body.name);
+  }
+
+  /**
    * Renames a session for every view of it: the caller's runtime stores the title, then each other runtime showing
    * the session (another window, another split panel, a background run) adopts it and syncs its connected views.
    */
   async renameSession(scope: WebRuntimeScope, sessionId: string, title: unknown): Promise<WebActionResult<WebSessionRenameResult>> {
     if (!sessionId) return actionFailure("INVALID_REQUEST", "sessionId is required");
     if (this.deletingSessions.has(sessionId) || this.deletedSessions.has(sessionId)) return actionFailure("SESSION_NOT_FOUND", "会话已删除或正在删除");
-    const own = await this.get(scope);
+    // A session not written yet exists only in its own hub: that hub stores the title.
+    const holder = this.owners.get(sessionId)?.deref();
+    const own = holder && holder.currentSessionId() === sessionId && !holder.isSessionWritten() ? holder : await this.get(scope);
     const result = await own.renameSession(sessionId, title);
     if (!result.ok) return result;
     const live = (await Promise.allSettled([...this.repls.values()])).flatMap(entry => entry.status === "fulfilled" ? [entry.value] : []);
@@ -1273,6 +1328,12 @@ export class WebRuntimeRouter {
     this.maxSessions = Number.isFinite(maxSessions) && maxSessions > 0 ? Math.max(1, maxSessions) : 64;
     this.createRuntime = options.createRuntime ?? createWebRuntime;
     this.createRepl = options.createRepl ?? ((runtime) => new WebRepl(runtime));
+  }
+
+  /** The scope's hub if one is loaded; never creates or restores one. */
+  private async loaded(scope: WebRuntimeScope): Promise<WebRepl | undefined> {
+    const selection = scope.sessionId ?? this.bindings.get(webRuntimeScopeKey(scope));
+    return this.repls.get(selection ? 'session:' + selection : webRuntimeScopeKey(scope))?.catch(() => undefined);
   }
 
   get(scope: WebRuntimeScope = {}): Promise<WebRepl> {
@@ -1379,6 +1440,22 @@ type SessionDisplayPageLike = import("../session/session-store.js").SessionDispl
 export class WebRepl {
   replCommandsEnabled = true;
   currentSessionId(): string | undefined { return this.runtime.engine.snapshot().session?.sessionId; }
+  currentSessionMode(): "butler" | undefined { return this.runtime.engine.snapshot().session?.mode; }
+  /** The current session's primary workspace directory. */
+  primaryWorkspace(): string {
+    const engine = this.runtime.engine as unknown as { options?: { cwd?: string } };
+    return path.resolve(engine.options?.cwd ?? this.runtime.engine.getWorkspacePaths()[0] ?? process.cwd());
+  }
+  /** Whether the current session is on disk (a new session nothing was written to exists only in memory). */
+  isSessionWritten(): boolean { return this.runtime.engine.isSessionWritten(); }
+  /** Host hook: adds per-session facts (e.g. the project) to listed summaries. The default lists them unchanged. */
+  async decorateSessionList<T extends SessionSummary & { flag?: SessionFlag }>(sessions: T[], _mode: "normal" | "butler"): Promise<Array<T & { project?: string | null }>> { return sessions; }
+  /** The current session while nothing was sent in it (no message, no title: it holds no list row) and nothing runs: creating another would only duplicate it. */
+  unstartedSession(): { sessionId: string; mode?: "butler" } | undefined {
+    const snapshot = this.runtime.engine.snapshot();
+    if (!snapshot.session || snapshot.messages || snapshot.session.title || this.isProcessing() || this.backgroundTaskCount || this.hasPendingWake()) return undefined;
+    return { sessionId: snapshot.session.sessionId, mode: snapshot.session.mode };
+  }
   /** A connected view (event stream) shows this runtime's session. */
   wakeCheckpoint() { return this.parentWake.checkpoint(); }
   restoreWakeCheckpoint(state: ReturnType<ParentWakeController["checkpoint"]>) { this.parentWake.restore(state); }
@@ -2031,6 +2108,7 @@ export class WebRepl {
         const available = tool.source !== "plugin" || Boolean(tool.pluginId && activePluginIds.has(tool.pluginId));
         return {
           ...tool,
+          group: toolGroup(tool),
           available,
           globallyEnabled,
           mode: override === undefined ? "inherit" : override ? "enabled" : "disabled",
@@ -2359,11 +2437,28 @@ export class WebRepl {
     }).catch(() => undefined);
   }
 
-  async listSessions(options?: SessionPageOptions, mode?: "normal" | "butler") {
-    const [listed, flags] = await Promise.all([this.runtime.engine.listSessions(Number.POSITIVE_INFINITY, (mode ?? options?.mode) === "butler" ? "butler" : "normal"), this.runtime.engine.sessionFlags()]);
-    const sessions = listed.map(session => flags[session.sessionId] ? { ...session, flag: flags[session.sessionId] } : session);
+  /** `project` (normal sessions only): an absolute project directory, or `__none__` (NO_PROJECT) for sessions without one. */
+  async listSessions(options?: SessionPageOptions, mode?: "normal" | "butler", project?: string) {
+    const listMode = (mode ?? options?.mode) === "butler" ? "butler" : "normal";
+    const [listed, flags, pins] = await Promise.all([this.runtime.engine.listSessions(Number.POSITIVE_INFINITY, listMode), this.runtime.engine.sessionFlags(), listMode === "normal" ? this.runtime.engine.sessionPins() : {}]);
+    const marked = listed.map(session => ({ ...session, ...(flags[session.sessionId] ? { flag: flags[session.sessionId] } : {}), ...(Object.hasOwn(pins, session.sessionId) ? { pinned: true as const } : {}) }));
+    // Pinned first, then by activity: the same order with or without pages.
+    let sessions = await this.decorateSessionList(marked.sort(compareListedSessions), listMode);
+    if (listMode === "normal" && project) sessions = sessions.filter(session => project === NO_PROJECT ? !session.project : !!session.project && sameWorkspacePath(session.project, project));
     const runningSessionIds = this.runningSessionIds();
     return { ...(options ? paginateSessions(sessions, options) : { sessions }), runningSessionIds };
+  }
+
+  async setSessionPinned(sessionId: string, pinned: unknown): Promise<WebActionResult<{ sessionId: string; pinned: boolean }>> {
+    if (!sessionId) return actionFailure("INVALID_REQUEST", "sessionId is required");
+    if (typeof pinned !== "boolean") return actionFailure("INVALID_REQUEST", "pinned must be a boolean");
+    try {
+      await this.runtime.engine.setSessionPinned(sessionId, pinned);
+    } catch (error) {
+      if ((error as { code?: string })?.code === "SESSION_NOT_FOUND") return actionFailure("SESSION_NOT_FOUND", `session not found: ${sessionId}`);
+      return actionFailure("INVALID_REQUEST", error instanceof Error ? error.message : String(error));
+    }
+    return { ok: true, sessionId, pinned };
   }
 
   async setSessionFlag(sessionId: string, flag: unknown): Promise<WebActionResult<{ sessionId: string; flag: SessionFlag | null }>> {
@@ -2502,7 +2597,8 @@ export class WebRepl {
         this.runtime.engine = previous.forkForSession(undefined, false);
         activateSession(this.runtime);
       }
-      deleted = await this.runtime.engine.deleteSession(sessionId);
+      // A current session nothing was written to has nothing on disk: deleting it only replaces it.
+      deleted = await this.runtime.engine.deleteSession(sessionId) || (active && !previous.isSessionWritten());
       if (!deleted) {
         if (active) { this.runtime.engine = previous; activateSession(this.runtime); }
         return actionFailure("SESSION_NOT_FOUND", `session not found: ${sessionId}`);
@@ -4170,10 +4266,22 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     }
     if (req.method === "POST" && url.pathname === "/api/sessions/new") {
       if (optionalSearchParam(url, "observe")) return sendJson(res, { error: "Observer views are read-only." }, 409);
-      const body = await readJsonBody<{ mode?: unknown }>(req);
-      if (body?.mode === "butler") return sendJson(res, await router.createButler());
+      const body = await readJsonBody<{ mode?: unknown; project?: unknown }>(req);
+      if (body?.mode === "butler") return sendJson(res, await router.createButler(scope));
       if (body?.mode !== undefined) return sendJson(res, { error: "Invalid session mode." }, 400);
-      return sendJson(res, await router.selectSession(scope));
+      return sendJson(res, await router.selectSession(scope, undefined, body?.project !== undefined && body.project !== null ? { project: body.project } : {}));
+    }
+    if (req.method === "POST" && url.pathname === "/api/sessions/move") {
+      if (optionalSearchParam(url, "observe")) return sendJson(res, { error: "Observer views are read-only." }, 409);
+      const body = await readJsonBody<{ sessionId?: unknown; project?: unknown }>(req);
+      return sendJson(res, await router.moveSession(scope, typeof body?.sessionId === "string" ? body.sessionId : "", body && "project" in body ? body.project : undefined));
+    }
+    if (req.method === "GET" && url.pathname === "/api/projects") return sendJson(res, await router.projectAction(scope, "list"));
+    const projectAction = req.method === "POST" ? ({ "/api/projects": "save", "/api/projects/rename": "rename", "/api/projects/remove": "remove" } as const)[url.pathname as "/api/projects"] : undefined;
+    if (projectAction) {
+      if (optionalSearchParam(url, "observe")) return sendJson(res, { error: "Observer views are read-only." }, 409);
+      const body = await readJsonBody<{ path?: unknown; name?: unknown }>(req);
+      return sendJson(res, await router.projectAction(scope, projectAction, body && typeof body === "object" ? body : {}));
     }
     const repl = await router.get(scope);
     const observeTaskId = optionalSearchParam(url, "observe");
@@ -4350,13 +4458,18 @@ export async function handleWebRequest(req: IncomingMessage, res: ServerResponse
     if (req.method === "POST" && url.pathname === "/api/interrupt") return sendJson(res, await repl.interrupt());
     if (req.method === "POST" && url.pathname === "/api/queue/cancel") return sendJson(res, repl.cancelQueue());
     if (req.method === "POST" && url.pathname === "/api/queue/send-now") return sendJson(res, await repl.sendQueuedNow());
-    if (req.method === "GET" && url.pathname === "/api/sessions") return sendJson(res, await repl.listSessions(sessionPageOptions(url.searchParams)));
+    if (req.method === "GET" && url.pathname === "/api/sessions") return sendJson(res, await repl.listSessions(sessionPageOptions(url.searchParams), undefined, url.searchParams.get("project") || undefined));
     if (req.method === "POST" && url.pathname === "/api/sessions/resume") {
       const body = await readJsonBody<{ sessionId?: string }>(req);
       if (!body.sessionId) return sendJson(res, actionFailure("INVALID_REQUEST", "sessionId is required"), 400);
       return sendJson(res, await router.selectSession(scope, body.sessionId));
     }
     if (req.method === "GET" && url.pathname === "/api/session-wakes") return sendJson(res, repl.alarms());
+    if (req.method === "POST" && url.pathname === "/api/sessions/pin") {
+      if (observeTaskId) return sendJson(res, { error: "Observer views are read-only." }, 409);
+      const body = await readJsonBody<{ sessionId?: unknown; pinned?: unknown }>(req);
+      return sendJson(res, await repl.setSessionPinned(typeof body?.sessionId === "string" ? body.sessionId : "", body?.pinned));
+    }
     if (req.method === "POST" && url.pathname === "/api/sessions/flag") {
       const body = await readJsonBody<{ sessionId?: string; flag?: unknown }>(req);
       return sendJson(res, await repl.setSessionFlag(String(body.sessionId ?? ""), body.flag ?? null));
@@ -5748,4 +5861,22 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.error(error instanceof Error ? error.stack ?? error.message : String(error));
     process.exitCode = 1;
   });
+}
+
+/** `project` filter value selecting sessions that belong to no project. */
+export const NO_PROJECT = "__none__";
+
+/** Same directory (case-insensitive on Windows). */
+export function sameWorkspacePath(left: string | undefined | null, right: string | undefined | null): boolean {
+  if (!left || !right) return false;
+  const a = path.resolve(left), b = path.resolve(right);
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+async function resolveProjectFor(repl: WebRepl, value: unknown): Promise<WebActionResult<{ project: string }>> {
+  const host = repl as WebRepl & { resolveProjectDirectory?: (value: string) => Promise<string> };
+  if (typeof value !== "string" || !value.trim()) return actionFailure("INVALID_REQUEST", "project must be an absolute directory");
+  if (!host.resolveProjectDirectory) return actionFailure("CWD_NOT_CONFIGURED", "projects are not configured");
+  try { return { ok: true, project: await host.resolveProjectDirectory(value) }; }
+  catch (error) { return actionFailure("PROJECT_INVALID", error instanceof Error ? error.message : String(error)); }
 }
