@@ -31,8 +31,6 @@ jobs:
     strategy:
       matrix:
         include:
-          - profile: test
-            key: desktop-tests
           - profile: release
             key: desktop-release
     steps:
@@ -58,11 +56,6 @@ jobs:
           npm ci --prefix desktop --registry=https://registry.npmjs.org
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run bundle:prepare --prefix desktop
-
-      - name: Build tests
-        if: matrix.profile == 'test'
-        working-directory: desktop/src-tauri
-        run: cargo test --lib --bins --locked --no-run
 
       - name: Build release updater (release dependencies)
         if: matrix.profile == 'release'

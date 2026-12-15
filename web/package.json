@@ -1,6 +1,6 @@
 {
   "name": "neoctl-web",
-  "version": "0.1.78",
+  "version": "0.1.79",
   "description": "Neo browser workspace with an embedded agent runtime.",
   "type": "module",
   "exports": {

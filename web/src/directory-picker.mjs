@@ -11,9 +11,19 @@ import { isDesktop } from './local-resources.mjs'
  */
 export async function pickDirectory({ title = '', defaultPath = '', fallback, scope = globalThis.window } = {}) {
   if (isDesktop(scope)) {
-    const picked = await scope.__TAURI__.core.invoke('plugin:local-resources|pick_directory', { title: title || null, defaultPath: defaultPath || null })
-    return typeof picked === 'string' && picked.trim() ? picked : null
+    try {
+      const picked = await scope.__TAURI__.core.invoke('plugin:local-resources|pick_directory', { title: title || null, defaultPath: defaultPath || null })
+      return typeof picked === 'string' && picked.trim() ? picked : null
+    } catch (error) {
+      // An older desktop shell running a newer web build has no pick_directory command: use the in-app picker.
+      if (!fallback || !isMissingCommand(error)) throw error
+    }
   }
   const picked = fallback ? await fallback({ title, defaultPath }) : null
   return typeof picked === 'string' && picked.trim() ? picked.trim() : null
+}
+
+function isMissingCommand(error) {
+  const text = String(error?.message ?? error ?? '')
+  return /pick_directory/.test(text) && /not allowed|not found|unknown/i.test(text)
 }

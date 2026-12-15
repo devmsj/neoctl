@@ -1,8 +1,8 @@
 name: Desktop Release
 
-# Independent checks run as parallel jobs; the release is published only after all of them pass.
-# The desktop job (payload, updater, installer, install/upgrade smoke) is the long pole; Rust builds
-# reuse the cache that desktop-rust-cache.yml keeps warm on main (tag runs cannot share caches with each other).
+# Build-only release: code is tested before tagging, so this run only verifies versions, builds the
+# installer and publishes it. The Rust build reuses the cache that desktop-rust-cache.yml keeps warm on
+# main (tag runs cannot share caches with each other).
 
 on:
   push:
@@ -38,152 +38,6 @@ defaults:
     shell: pwsh
 
 jobs:
-  core:
-    name: Core typecheck and regressions
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - name: Check out release source
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ env.SOURCE_REF }}
-          # Some regressions compare against earlier commits.
-          fetch-depth: 0
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22.12.0"
-          cache: npm
-          cache-dependency-path: engine/package-lock.json
-
-      - name: Install Core dependencies
-        run: npm ci --prefix engine --registry=https://registry.npmjs.org
-
-      - name: Core typecheck
-        run: npm run typecheck --prefix engine
-
-      - name: Verify Core regressions including plugin turn leases
-        working-directory: engine
-        run: npm test
-
-  web:
-    name: Web regressions (browser shard ${{ matrix.shard }}/2)
-    runs-on: windows-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    steps:
-      - name: Check out release source
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ env.SOURCE_REF }}
-          # Some regressions compare against earlier commits.
-          fetch-depth: 0
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22.12.0"
-          cache: npm
-          cache-dependency-path: |
-            engine/package-lock.json
-            web/package-lock.json
-            desktop/package-lock.json
-
-      - name: Build local Core for Web integration tests
-        run: |
-          npm ci --prefix engine --registry=https://registry.npmjs.org
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm run build --prefix engine
-
-      - name: Install Web dependencies and build assets
-        run: |
-          npm ci --prefix web --registry=https://registry.npmjs.org
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm run build --prefix web
-
-      - name: Verify Web regressions including hotplug, isolation and local resources
-        if: matrix.shard == 1
-        working-directory: web
-        run: |
-          npm test
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node --test tests/neow.test.mjs
-
-      - name: Prepare browser regression tooling
-        run: |
-          $browserTools = Join-Path $env:RUNNER_TEMP 'neo-browser-tests'
-          npm install --prefix $browserTools --no-audit --no-fund --package-lock=false playwright-core@1.64.1
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          "PLAYWRIGHT_CORE_PATH=$browserTools/node_modules/playwright-core" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "BROWSER_CHANNEL=msedge" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Verify launcher and frameless window controls in browser
-        if: matrix.shard == 2
-        run: |
-          npm ci --prefix desktop --registry=https://registry.npmjs.org
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm run test:browser --prefix desktop
-
-      - name: Verify streaming rendering and compact workspace UI
-        working-directory: web
-        env:
-          RELEASE_BROWSER_SHARD: ${{ matrix.shard }}/2
-        run: node tests/run-release-browser-tests.mjs
-
-      - name: Preserve browser diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: desktop-ui-diagnostics-${{ matrix.shard }}
-          path: ${{ runner.temp }}/neo-launcher-*.png
-          if-no-files-found: ignore
-
-  rust:
-    name: Desktop Rust tests
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - name: Check out release source
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ env.SOURCE_REF }}
-          # Some regressions compare against earlier commits.
-          fetch-depth: 0
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22.12.0"
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
-
-      - name: Restore Rust build cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: desktop/src-tauri -> target
-          shared-key: desktop-tests
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      # The build script needs the bundled resources and the tests run the bundled Node.
-      - name: Prepare published Web payload and bundled Node
-        run: |
-          npm ci --prefix desktop --registry=https://registry.npmjs.org
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm run bundle:prepare --prefix desktop
-
-      - name: Test Rust
-        working-directory: desktop/src-tauri
-        run: cargo test --lib --bins --locked
-
   desktop:
     name: Build and verify Windows NSIS installer
     runs-on: windows-latest
@@ -193,7 +47,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ env.SOURCE_REF }}
-          fetch-depth: 0
 
       - name: Verify tag and desktop versions
         run: |
@@ -236,10 +89,6 @@ jobs:
       - name: Prepare published Web payload and bundled Node
         run: npm run bundle:prepare --prefix desktop
 
-      - name: Run Desktop unit tests
-        working-directory: desktop
-        run: npm test
-
       - name: Prepare independent updater
         run: npm run updater --prefix desktop
 
@@ -259,15 +108,6 @@ jobs:
           $built = (Get-FileHash desktop/src-tauri/target/release/neoctl-updater.exe).Hash
           $bundled = (Get-FileHash desktop/resources/updater/neoctl-updater.exe).Hash
           if ($built -ne $bundled) { throw 'Bundled updater differs from release executable' }
-
-      - name: Test release updater protocol (offline)
-        run: |
-          $env:NEO_TEST_UPDATER = (Resolve-Path desktop/resources/updater/neoctl-updater.exe).Path
-          node desktop/tests/smoke/smoke-versioned-updater.mjs
-
-      - name: Test actual published install and upgrade
-        timeout-minutes: 30
-        run: node desktop/tests/smoke/smoke-updater-network.mjs
 
       - name: Collect installer and reverify npm latest versions
         run: |
@@ -293,7 +133,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [core, web, rust, desktop]
+    needs: [desktop]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -95,3 +95,12 @@ test('folders come from the desktop dialog in the shell and from the fallback on
   assert.equal(await pickDirectory({ scope: {} }), null)
   await assert.rejects(pickDirectory({ scope: { __TAURI__: { core: { invoke: async () => { throw new Error('denied') } } } } }), /denied/)
 })
+
+test('an older desktop shell without pick_directory falls back to the in-app picker', async () => {
+  const acl = 'Command plugin:local-resources|pick_directory not allowed by ACL'
+  const old = { __TAURI__: { core: { invoke: async () => { throw acl } } } }
+  assert.equal(await pickDirectory({ fallback: () => 'D:\\work', scope: old }), 'D:\\work')
+  await assert.rejects(pickDirectory({ scope: old }), /not allowed by ACL/, 'no fallback: the error still surfaces')
+  const broken = { __TAURI__: { core: { invoke: async () => { throw new Error('dialog failed') } } } }
+  await assert.rejects(pickDirectory({ fallback: () => 'D:\\work', scope: broken }), /dialog failed/, 'other failures are not hidden')
+})
