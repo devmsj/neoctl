@@ -65,7 +65,10 @@ try {
  assert.equal((await styleOf('.composer textarea')).border,'0px')
  assert.equal((await styleOf('.composer textarea')).background,'rgba(0, 0, 0, 0)')
  assert.equal((await styleOf('.right-panel .quota-card')).background,rgb(surfaces.panel))
- assert.equal((await styleOf('.transcript')).background,'rgb(17, 20, 24)')
+ // 氛围光晕 (外观, on by default) lies behind the workspace: the transcript lets the page canvas, still the theme
+ // background, show through.
+ assert.equal((await styleOf('.transcript')).background,'rgba(0, 0, 0, 0)')
+ assert.equal((await styleOf('.shell')).background,'rgb(17, 20, 24)')
  assert.equal((await styleOf('.tool-activity-row')).font,'12px')
  assert.equal((await styleOf('.activity-icon.failed')).color,'rgb(187, 142, 166)')
  assert.equal((await styleOf('.message.assistant .message-text')).font,'15px')
@@ -119,7 +122,8 @@ try {
  await page.waitForFunction(()=>document.documentElement.dataset.theme==='light'); await page.waitForTimeout(250)
  assert.equal((await styleOf('.sidebar')).background,'rgb(255, 255, 255)')
  assert.equal((await styleOf('.composer')).background,'rgb(255, 255, 255)')
- assert.equal((await styleOf('.transcript')).background,'rgb(255, 255, 255)')
+ assert.equal((await styleOf('.transcript')).background,'rgba(0, 0, 0, 0)')
+ assert.equal((await styleOf('.shell')).background,'rgb(255, 255, 255)')
  await page.locator('.tool-activity-row').click()
  await page.locator('.is-pinned .tv-out').waitFor()
  await page.waitForFunction(()=>{const el=document.querySelector('.is-pinned .tv-out');return el&&getComputedStyle(el).color==='rgb(32, 37, 45)'})

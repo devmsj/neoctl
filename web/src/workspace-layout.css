@@ -72,22 +72,37 @@
     line-height: 20px; letter-spacing: .02em; text-align: left;
     color: var(--chrome-muted);
   }
+  /* The list and the menu are quiet tools; + is the bar's one button, outlined in the accent like the list's +. */
   :root[data-theme] .topbar :is(.mobile-drawer-button, .mobile-nav-menu > summary, .new-session-button) {
     display: grid; place-items: center; width: 44px; height: 44px;
     min-height: 0; padding: 0; margin: 0;
     border: 0 !important; background: transparent !important;
-    color: var(--chrome-accent) !important;
+    color: var(--chrome-muted) !important;
     border-radius: var(--appearance-radius, 5px) !important;
+    transition: color .15s ease, background .15s ease, border-color .15s ease;
   }
-  :root[data-theme] .topbar .new-session-button { grid-column: 4; grid-row: 1; }
+  :root[data-theme] .topbar .top-actions > .new-session-button {
+    grid-column: 4; grid-row: 1; justify-self: center; width: 38px; height: 38px;
+    border: var(--appearance-border-width, 1px) solid color-mix(in srgb, var(--chrome-accent) 38%, transparent) !important;
+    background: color-mix(in srgb, var(--chrome-accent) 7%, color-mix(in srgb, var(--chrome-surface, var(--panel)) 45%, transparent)) !important;
+    color: var(--chrome-accent) !important;
+  }
+  :root[data-theme] .topbar .top-actions > .new-session-button .ui-icon { width: 17px; height: 17px; stroke-width: 1.7; }
   /* No new session (administrator): the menu takes the edge. */
   :root[data-theme] .topbar .top-actions:not(:has(.new-session-button)) .mobile-nav-menu { grid-column: 4; }
   :root[data-theme] .topbar :is(.mobile-drawer-button, .mobile-nav-menu > summary, .new-session-button) .ui-icon {
     width: 19px; height: 19px; stroke-width: 1.5;
   }
-  :root[data-theme] .topbar :is(.mobile-drawer-button, .mobile-nav-menu > summary, .new-session-button):hover,
+  :root[data-theme] .topbar .top-actions > :is(.mobile-drawer-button, .mobile-nav-menu > summary) { width: 38px; height: 38px; justify-self: center; }
+  :root[data-theme] .topbar .top-actions > .mobile-nav-menu > summary { width: 38px; height: 38px; margin: 3px auto; }
+  :root[data-theme] .topbar :is(.mobile-drawer-button, .mobile-nav-menu > summary):hover,
   :root[data-theme] .topbar .mobile-nav-menu[open] > summary {
-    background: var(--chrome-accent-soft) !important;
+    color: var(--chrome-text) !important; background: color-mix(in srgb, var(--chrome-text) 7%, transparent) !important;
+  }
+
+  :root[data-theme] .topbar .top-actions > .new-session-button:hover {
+    border-color: color-mix(in srgb, var(--chrome-accent) 62%, transparent) !important;
+    background: color-mix(in srgb, var(--chrome-accent) 15%, color-mix(in srgb, var(--chrome-surface, var(--panel)) 45%, transparent)) !important;
   }
   :root[data-theme] .topbar .mobile-nav-menu nav { top: 48px; }
   :root[data-neo-desktop] .chat-grid { height: calc(100dvh - 52px - var(--neo-window-inset, 36px)); }
@@ -99,7 +114,8 @@
   :root .shell.drawer-open { --drawer-p: 1; }
   :root[data-theme] .shell > .sidebar {
     display: flex !important; position: fixed; z-index: 80; top: 0; bottom: 0; left: 0; width: var(--drawer-w);
-    padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px);
+    /* A narrow desktop window keeps its title bar controls clear (the inset is 0 in a browser). */
+    padding-top: calc(var(--neo-window-inset, 0px) + env(safe-area-inset-top, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px);
     background: var(--chrome-panel) !important; border-right: 0 !important;
     transform: translateX(calc((var(--drawer-p) - 1) * 100%));
     will-change: transform;

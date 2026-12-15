@@ -118,6 +118,27 @@ watch(() => [key(props.current), props.current?.updatedAt, props.current?.title,
   butlers.rows = mergeButler(butlers.rows)
 }, { immediate: true })
 const currentKey = computed(() => key(props.current))
+// Something that just appeared in the list plays a short entrance (ambience.css): the new session's row, a newly
+// added project's folder, and the 项目 label with the first project. Rows loading with the list do not.
+const arrivingKey = ref(''), arrivingProject = ref(''), projectsLabelArriving = ref(false)
+const arrivalTimers = new Set()
+function arrive(target, value, rest) {
+  target.value = value
+  const timer = setTimeout(() => { arrivalTimers.delete(timer); if (target.value === value) target.value = rest }, 700)
+  arrivalTimers.add(timer)
+}
+watch(() => props.current?.blank ? currentKey.value : '', (next, before) => { if (next && next !== before) arrive(arrivingKey, next, '') })
+let knownProjects = null
+watch(() => Array.isArray(props.projects) ? props.projects.map(project => project.path).join('\n') : null, joined => {
+  if (joined === null) { knownProjects = null; return }
+  const paths = joined ? joined.split('\n') : []
+  if (knownProjects) {
+    const added = paths.find(path => !knownProjects.has(path))
+    if (added) arrive(arrivingProject, added, '')
+    if (!knownProjects.size && paths.length) arrive(projectsLabelArriving, true, false)
+  }
+  knownProjects = new Set(paths)
+}, { immediate: true })
 const liveRows = computed(() => mergeCurrent(sessions.rows, true))
 const liveButlers = computed(() => mergeButler(butlers.rows, true))
 const runningButler = computed(() => liveButlers.value.some(item => props.runningIds.includes(item.sessionId)))
@@ -238,6 +259,8 @@ function placeSelection(i) {
   const el = i ? butlerViewport.value : viewport.value
   const row = selected && el?.querySelector(`.quick-session[data-key="${CSS.escape(selected)}"]`)
   if (!row) { selections.value[i] = { ...selections.value[i], visible: false, instant: true }; return }
+  // A row still opening (ambience.css) is measured once it has its height (animationend places it again).
+  if (row.classList.contains('is-arriving') && row.getAnimations?.().some(a => a.playState === 'running')) { selections.value[i] = { ...selections.value[i], visible: false, instant: true }; return }
   const next = { visible: true, top: row.offsetTop, height: row.offsetHeight, instant: !selections.value[i].visible }
   const now = selections.value[i]
   if (now.visible === next.visible && now.top === next.top && now.height === next.height) return
@@ -417,7 +440,7 @@ onMounted(() => {
   resizeObserver.observe(viewport.value); resizeObserver.observe(butlerViewport.value)
   void sessions.more()
 })
-onBeforeUnmount(() => { stopDrag(); clearTimeout(folderSearchTimer); clearInterval(calendarTimer); clearInterval(refreshTimer); clearTimeout(revealTimer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); document.removeEventListener('click', closeSearch); document.removeEventListener('pointerdown', filterOutside, true); window.removeEventListener('resize', closeFilterQuietly); window.removeEventListener('blur', closeFilterQuietly); for (const list of lists) list.dispose(); for (const watcher of observer || []) watcher.disconnect(); resizeObserver?.disconnect() })
+onBeforeUnmount(() => { for (const timer of arrivalTimers) clearTimeout(timer); stopDrag(); clearTimeout(folderSearchTimer); clearInterval(calendarTimer); clearInterval(refreshTimer); clearTimeout(revealTimer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); document.removeEventListener('click', closeSearch); document.removeEventListener('pointerdown', filterOutside, true); window.removeEventListener('resize', closeFilterQuietly); window.removeEventListener('blur', closeFilterQuietly); for (const list of lists) list.dispose(); for (const watcher of observer || []) watcher.disconnect(); resizeObserver?.disconnect() })
 </script>
 
 <template>
@@ -443,11 +466,11 @@ onBeforeUnmount(() => { stopDrag(); clearTimeout(folderSearchTimer); clearInterv
       <div class="quick-track">
         <div v-for="(items, i) in pages" :key="i" :ref="el => setViewport(i, el)" :id="`${id}-page-${i}`" class="quick-page" :class="i ? 'butler-scroll' : 'quick-scroll'" role="tabpanel" :aria-labelledby="`${id}-tab-${i}`" :inert="active !== i" tabindex="0" :aria-busy="lists[i].loading" @scroll.passive="startedLists().includes(lists[i]) && lists[i].checkEnd()">
           <!-- 项目 shows once there is a project; adding one is in the + menu. -->
-          <div v-if="!i && projectsShown && projects.length" class="quick-projects-label"><span>项目</span></div>
+          <div v-if="!i && projectsShown && projects.length" class="quick-projects-label" :class="{ 'is-arriving': projectsLabelArriving }"><span>项目</span></div>
           <div
             v-for="section in sectionsOf(i, items)" :key="section.key"
             :class="section.kind === 'project'
-              ? ['quick-project', { 'is-open': section.open, 'has-current': section.current, 'is-drop-target': projectDrag?.target === section.project.path }]
+              ? ['quick-project', { 'is-open': section.open, 'has-current': section.current, 'is-drop-target': projectDrag?.target === section.project.path, 'is-arriving': arrivingProject === section.project.path }]
               : ['quick-loose', { 'is-drop-target': !i && projectDrag?.target === PROJECT_NONE }]"
             :data-drop-project="section.kind === 'project' && editable ? section.project.path : undefined"
             :data-drop-loose="!i && section.kind === 'loose' && projectsShown && editable ? '' : undefined"
@@ -473,7 +496,7 @@ onBeforeUnmount(() => { stopDrag(); clearTimeout(folderSearchTimer); clearInterv
               <span class="quick-draft-mark" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M4 16h3.2l8.3-8.3a2 2 0 0 0-2.9-2.9L4.3 13.1z"/><path d="m11.5 5.9 2.6 2.6"/></svg></span>
               <span class="quick-title" data-state="pending"><span>{{ pendingDraftText(item.pendingDraft) }}</span></span>
             </button>
-            <button v-else type="button" class="quick-session" :class="{ 'is-dragging': !i && projectDrag?.key === key(item) }" :data-key="key(item)" :aria-current="key(item) === currentKey ? 'true' : undefined" :aria-busy="pendingKey === key(item)" :data-tooltip="`${titleState(item).text || `新${labels[i]}`}${admin ? ' / ' + item.ownerUsername : ''}`" @pointerdown="!i && rowPointerDown($event, item, section.kind === 'project' ? section.project.path : null)" @click="rowClick(item, $event)" @contextmenu.prevent.stop="emit('context', $event, item)" @keydown.shift.f10.prevent.stop="emit('context', $event, item)">
+            <button v-else type="button" class="quick-session" :class="{ 'is-dragging': !i && projectDrag?.key === key(item), 'is-arriving': key(item) === arrivingKey }" :data-key="key(item)" @animationend.self="placeSelection(i)" :aria-current="key(item) === currentKey ? 'true' : undefined" :aria-busy="pendingKey === key(item)" :data-tooltip="`${titleState(item).text || `新${labels[i]}`}${admin ? ' / ' + item.ownerUsername : ''}`" @pointerdown="!i && rowPointerDown($event, item, section.kind === 'project' ? section.project.path : null)" @click="rowClick(item, $event)" @contextmenu.prevent.stop="emit('context', $event, item)" @keydown.shift.f10.prevent.stop="emit('context', $event, item)">
               <span v-if="flagOf(item)" class="quick-flag" :style="{ '--flag': flagColor(flagOf(item)) }" :aria-label="`标记：${flagName(flagOf(item))}`" role="img"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 17V3.5"/><path d="M5.5 4h9l-2.2 3.5 2.2 3.5h-9z"/></svg></span>
               <span class="quick-title" :data-state="titleState(item).kind"><span :class="{ 'quick-title-reveal': revealKey === key(item) }">{{ titleState(item).text }}</span></span>
               <span v-if="admin" class="quick-owner">{{ item.ownerUsername }}</span>

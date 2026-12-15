@@ -9,8 +9,13 @@ for (const title of ['检查项目文档', '检查项目文档与启动命令以
       const { page } = fixture
       for (const width of [820, 541, 390, 320]) {
         await page.setViewportSize({ width, height: 948 })
-        // Untitled: the session's time holds the place, like the session list.
-        if (!title) { assert.match(await page.locator('.mobile-session-title.is-placeholder').textContent(), /\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}/); continue }
+        // Untitled: the first request while the title is generated, else 新会话, like the session list; never a time.
+        if (!title) {
+          const placeholder = (await page.locator('.mobile-session-title.is-placeholder').textContent()).trim()
+          assert.ok(placeholder, 'a placeholder holds the place')
+          assert.doesNotMatch(placeholder, /\d{4}\/\d{2}\/\d{2}/)
+          continue
+        }
         const heading = page.locator('.mobile-session-title')
         await heading.waitFor()
         assert.equal(await heading.textContent(), title)

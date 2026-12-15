@@ -43,7 +43,11 @@ test('scope manager keeps absolute paths, icon actions and minimal session/promp
    if(width<=760){
     await page.locator('.mobile-nav-menu > summary').click();
     assert.equal(await page.locator('.mobile-nav-menu nav').getByRole('button',{name:'提示词',exact:true}).count(),0);
-    await page.locator('.mobile-nav-menu nav').getByRole('button',{name:'回到对话',exact:true}).click();
+    // No 回到对话 in the menu: the page's own close button leads back to the conversation.
+    assert.equal(await page.locator('.mobile-nav-menu nav').getByRole('button',{name:'回到对话',exact:true}).count(),0);
+    await page.locator('.mobile-nav-menu > summary').click();
+    await page.getByRole('button',{name:'关闭会话管理',exact:true}).click();
+    await page.locator('form.composer').waitFor();
    } else {
     assert.equal(await page.locator('.prompt-stack').count(),0);
     await page.getByRole('button',{name:'关闭会话管理',exact:true}).click();

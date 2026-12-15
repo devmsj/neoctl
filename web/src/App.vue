@@ -44,6 +44,7 @@ import { isSessionFlag } from './session-flags.mjs'
 import { loadFlagFilter, normalizeFlagFilter, saveFlagFilter } from './session-flag-filter.mjs'
 import { createSessionFlagSync } from './session-flag-sync.mjs'
 import { createProjectApi } from './project-api.mjs'
+import { installPointerGlow } from './pointer-glow.mjs'
 import { pickDirectory } from './directory-picker.mjs'
 import { SESSION_BATCH_RANGES, localDateValue, sessionBatchBefore, sessionBatchConfirmation, sessionBatchNothingMessage, sessionBatchResultMessage } from './session-batch.mjs'
 
@@ -569,8 +570,13 @@ removeClientReloadQuery()
 const shownSessionTitle = (session) => sessionTitleOf(titleSync.apply(session))
 const displaySessionTitle = (session) => shownSessionTitle(session) || '未命名会话'
 const realSessionTitle = computed(() => sessionTitleOf(titleSync.apply(sessionState.session)))
-// Untitled sessions show their time, like the session list.
-const mobileTitle = computed(() => realSessionTitle.value || (sessionState.session ? formatSessionTime(sessionState.session.createdAt || sessionState.session.updatedAt || Date.now()) : ''))
+// Untitled: the first request while the title is generated, else 新会话 / 新管家 like the session list's row.
+const mobileTitle = computed(() => {
+  if (realSessionTitle.value) return realSessionTitle.value
+  const session = sessionState.session
+  if (!session) return ''
+  return quickCurrentSession.value?.firstRequest || (session.mode === 'butler' ? '新管家' : '新会话')
+})
 const currentTitle = computed(() => realSessionTitle.value || '未命名会话')
 const sessionTitleViewport = ref(null)
 const sessionTitleText = ref(null)
@@ -694,7 +700,12 @@ async function logoutUser() {
   if (response.ok) location.reload()
 }
 
+// 外观 › 指针微光: the listener stays idle while the setting is off.
+let removePointerGlow
+// 外观 › 氛围光晕 breathes behind the conversation while the focused panel works.
+const ambientRunning = computed(() => !!mainView.value?.composerRunning)
 onMounted(async () => {
+  removePointerGlow = installPointerGlow()
   window.addEventListener('neo:cycle-theme', cycleTheme)
   window.addEventListener('neo:display-controls', toggleControls)
   document.documentElement.dataset.controlsLeft = String(controls.sessions)
@@ -721,6 +732,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  removePointerGlow?.()
   renameChannel.close()
   window.removeEventListener('neo:cycle-theme', cycleTheme)
   window.removeEventListener('neo:display-controls', toggleControls)
@@ -1459,6 +1471,7 @@ provide(SESSION_HOST, createSessionHost({
 
 <template>
   <div ref="shellElement" class="shell" :class="[{ 'controls-no-left': !controls.sessions, 'controls-no-right': !rightPanelCards.length, 'controls-no-composer': !controls.composer, 'drawer-open': drawerOpen, 'drawer-motion': drawerMotion }, sideColumnClass]" :style="sideColumnStyle" @touchstart.passive="drawerTouchStart" @touchmove.passive="drawerTouchMove" @touchend="drawerTouchEnd" @touchcancel="drawerTouchEnd">
+    <div class="ambient-glow" :class="{ 'is-running': ambientRunning }" aria-hidden="true"><i></i><i></i><i></i></div>
     <aside v-show="controls.sessions" class="sidebar" :inert="mobileViewport && !drawerOpen" :aria-hidden="mobileViewport && !drawerOpen ? 'true' : undefined">
       <nav v-if="adminViewing" class="sidebar-top" aria-label="全局导航">
         <button v-if="adminViewing" type="button" class="sidebar-top-action" :class="{ active: state.activePanel === 'users' }" aria-label="用户管理" data-tooltip="用户管理" @click="openUserManagement">
@@ -1508,8 +1521,6 @@ provide(SESSION_HOST, createSessionHost({
               </svg>
             </summary>
             <nav class="session-context-menu">
-              <button type="button" class="session-menu-item" :class="{ active: state.activePanel === 'chat' }" @click="openMobilePanel('chat')">回到对话</button>
-              <button v-if="!adminViewing" type="button" class="session-menu-item" @click="createMobileSession">新建会话</button>
               <button type="button" class="session-menu-item" :class="{ active: state.activePanel === 'sessions' }" @click="openMobilePanel('sessions')">会话管理</button>
               <button v-if="adminViewing" type="button" class="session-menu-item" :class="{ active: state.activePanel === 'users' }" @click="openMobilePanel('users')">用户</button>
               <hr class="session-menu-divider" />

@@ -14,7 +14,8 @@ try{
  assert.equal(await route.getAttribute('stroke-linejoin'),'miter')
  assert.equal(await route.evaluate(e=>getComputedStyle(e).animationName),'tool-turn-extend')
  await page.locator('[data-line-id="1"]').evaluate(el=>{el.style.paddingBottom='80px'})
- await page.waitForTimeout(150)
+ // Remeasured after the row grows (wait for it rather than a fixed delay: a busy frame may take longer).
+ await page.waitForFunction(d=>document.querySelector('.tool-turn-route')?.getAttribute('d')!==d,initial,{timeout:2000}).catch(()=>{})
  assert.notEqual(await route.getAttribute('d'),initial)
  assert.equal(await route.count(),1)
  assert.deepEqual(fixture.errors,[])

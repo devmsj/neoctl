@@ -823,9 +823,13 @@ watch(() => props.visible, async (visible) => {
   observeVirtualLayout()
   updateVirtualScrollMargin()
 })
-// The transcript mounts once the first session opens in an empty view.
-watch(unopened, async (empty) => {
+// The transcript mounts once the first session opens in an empty view; the composer opens out of the empty
+// view's line of light (is-arriving, briefly).
+const arriving = ref(false)
+let arrivingTimer
+watch(unopened, async (empty, was) => {
   if (empty) return
+  if (was) { arriving.value = true; clearTimeout(arrivingTimer); arrivingTimer = setTimeout(() => { arriving.value = false }, 900) }
   await nextTick()
   observeVirtualLayout()
   updateVirtualScrollMargin()
@@ -3342,7 +3346,7 @@ watch(imageDimensionTarget, async (target) => {
     imageDimensionResults.value[index] = result
   }))
 }, { immediate: true, flush: 'sync' })
-onBeforeUnmount(() => { ++imageDimensionEpoch; originalDimensions.clear(); finishCwdPick(null) })
+onBeforeUnmount(() => { ++imageDimensionEpoch; originalDimensions.clear(); finishCwdPick(null); clearTimeout(arrivingTimer) })
 
 function renderImageDimensionDetails(line, requested) {
   const images = lineImagePreviews(line)
@@ -4387,8 +4391,8 @@ provide(SESSION_VIEW, {
     @dragleave="handleComposerDragLeave"
     @drop="acceptsFileDrop ? handleComposerDrop($event) : hasDraggedFiles($event) && $event.preventDefault()"
   >
-        <div v-if="unopened" class="chat-panel is-unopened"></div>
-        <div v-else class="chat-panel" :class="{ 'has-butler-island': butlerIslandShown }">
+        <div v-if="unopened" class="chat-panel is-unopened"><i class="unopened-line" aria-hidden="true"></i></div>
+        <div v-else class="chat-panel" :class="{ 'has-butler-island': butlerIslandShown, 'is-arriving': arriving }">
           <ButlerIsland
             v-if="butlerIslandEnabled"
             :key="state.session.sessionId"

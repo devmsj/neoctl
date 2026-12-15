@@ -47,6 +47,9 @@ export function createAppearanceController({ onTheme, onLayout, notify = () => {
     keys = Object.keys(tokens)
     if (scheme.backgroundAsset) root.dataset.appearanceBackground = scheme.backgroundScope || 'workspace'
     else delete root.dataset.appearanceBackground
+    // Atmosphere layers (ambience.css): on unless the scheme turns them off.
+    if (scheme.ambientGlow !== 0) root.dataset.appearanceAmbient = 'on'; else delete root.dataset.appearanceAmbient
+    if (scheme.pointerGlow !== 0) root.dataset.appearancePointer = 'on'; else delete root.dataset.appearancePointer
     root.dataset.appearance = 'ready'
     root.dataset.appearanceMode = state.config.mode
     void fonts(scheme)
@@ -168,6 +171,7 @@ export function createAppearanceController({ onTheme, onLayout, notify = () => {
       for (const k of keys) document.documentElement.style.removeProperty(k)
       delete document.documentElement.dataset.appearanceMode
       delete document.documentElement.dataset.appearanceBackground; delete document.documentElement.dataset.appearance
+      delete document.documentElement.dataset.appearanceAmbient; delete document.documentElement.dataset.appearancePointer
     },
   }
 }

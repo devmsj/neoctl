@@ -28,6 +28,7 @@ import './form-controls.css'
 import './window-material.css'
 import './context-menu.css'
 import './agent-observation.css'
+import './ambience.css'
 import { isDesktop } from './local-resources.mjs'
 import { installLongPress } from './long-press.mjs'
 document.documentElement.dataset.desktop = String(isDesktop())

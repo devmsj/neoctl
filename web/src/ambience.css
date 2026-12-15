@@ -1,0 +1,103 @@
+/* Ambience: motion that marks something appearing (a session opening, a new row, the information cards), plus two atmosphere
+   layers (on by default) set in 外观 (data-appearance-ambient / data-appearance-pointer). Every color derives from
+   the theme accent (--chrome-accent). With reduced motion nothing moves; the optional layers stay still. */
+
+/* ---- No session open: one hairline of accent light where the composer will open ---- */
+.chat-panel.is-unopened { position: relative; }
+.unopened-line {
+  position: absolute; left: 50%; bottom: var(--unopened-line-bottom, 58px);
+  width: min(280px, 46%); height: 1px; transform: translateX(-50%);
+  background: linear-gradient(90deg, transparent, var(--chrome-accent) 30%, var(--chrome-accent) 70%, transparent);
+  box-shadow: 0 0 10px 1px color-mix(in oklch, var(--chrome-accent) 55%, transparent), 0 0 28px 4px color-mix(in oklch, var(--chrome-accent) 22%, transparent);
+  opacity: .7; pointer-events: none;
+}
+
+/* ---- Optional: pointer light on the composer and the information cards ---- */
+:root[data-appearance-pointer="on"][data-theme] .composer { position: relative; }
+:root[data-appearance-pointer="on"] .composer::after,
+:root[data-appearance-pointer="on"] .right-panel > section[data-card]::before {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 0;
+  background:
+    radial-gradient(140px circle at var(--neo-px, -400px) var(--neo-py, -400px), color-mix(in srgb, var(--chrome-accent) 10%, transparent), transparent 70%);
+  opacity: var(--neo-pointer-near, 0); transition: opacity .25s ease;
+}
+:root[data-appearance-pointer="on"] .right-panel > section[data-card] { position: relative; }
+:root[data-appearance-pointer="on"] .right-panel > section[data-card] > * { position: relative; z-index: 1; }
+
+/* ---- Optional: ambient glow behind the workspace ---- */
+/* Behind the workspace like the 外观 background image (appearance.css): the workspace canvas turns transparent. */
+.ambient-glow { display: none; }
+:root[data-appearance-ambient="on"] .shell { position: relative; isolation: isolate; }
+:root[data-theme][data-appearance-ambient="on"] .shell .workspace { background: transparent !important; }
+:root[data-appearance-ambient="on"] { --appearance-transcript-bg: transparent; }
+:root[data-appearance-ambient="on"] .ambient-glow {
+  display: block; position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none;
+}
+.ambient-glow i {
+  /* each glow is its own composited layer: blurred once, then only moved (cheap while it drifts) */
+  position: absolute; border-radius: 50%; filter: blur(64px); will-change: transform, opacity;
+  background: color-mix(in oklch, var(--chrome-accent) 42%, white);
+  opacity: .5; transition: opacity 1.2s ease, background 1.2s ease;
+}
+:root[data-theme="dark"] .ambient-glow i { background: color-mix(in oklch, var(--chrome-accent) 70%, transparent); opacity: .3; }
+.ambient-glow i:nth-child(1) { width: 44%; height: 52%; left: 30%; top: 40%; }
+.ambient-glow i:nth-child(2) { width: 30%; height: 36%; left: 60%; top: 4%; opacity: .38; }
+.ambient-glow i:nth-child(3) { width: 26%; height: 32%; left: 4%; top: 58%; opacity: .3; }
+.ambient-glow.is-running i:nth-child(1) { opacity: .8; }
+:root[data-theme="dark"] .ambient-glow.is-running i:nth-child(1) { opacity: .5; }
+
+/* Phones: a smaller, lighter glow (a large blur costs more there); the empty view's line sits where the phone's
+   composer opens. The pointer light never follows touch (pointer-glow.mjs). */
+@media (max-width: 820px) {
+  .ambient-glow i { filter: blur(40px); }
+  .ambient-glow i:nth-child(1) { width: 80%; height: 40%; left: 10%; top: 46%; }
+  .ambient-glow i:nth-child(2) { width: 60%; height: 28%; left: 34%; top: 2%; }
+  .ambient-glow i:nth-child(3) { display: none; }
+  .unopened-line { --unopened-line-bottom: calc(56px + env(safe-area-inset-bottom, 0px)); width: 52%; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .unopened-line { animation: neo-line-breathe 5.5s ease-in-out infinite; }
+  @keyframes neo-line-breathe { 0%, 100% { opacity: .5; transform: translateX(-50%) scaleX(.72); } 50% { opacity: 1; transform: translateX(-50%) scaleX(1); } }
+
+  /* the composer opens from that line: wide first, then tall */
+  .chat-panel.is-arriving .composer { animation: neo-composer-born .66s cubic-bezier(.2, .8, .2, 1) both; }
+  .chat-panel.is-arriving .composer > * { animation: neo-fade-in .3s .4s both; }
+  @keyframes neo-composer-born {
+    0% { opacity: 0; clip-path: inset(calc(50% - 1px) 50% calc(50% - 1px) 50% round var(--appearance-radius, 7px)); }
+    38% { opacity: 1; clip-path: inset(calc(50% - 1px) 0 calc(50% - 1px) 0 round var(--appearance-radius, 7px)); }
+    100% { opacity: 1; clip-path: inset(0 0 0 0 round var(--appearance-radius, 7px)); }
+  }
+  @keyframes neo-fade-in { from { opacity: 0; } }
+
+  /* a reply arrives: it fades in, rises a little and comes into focus. Only a reply being written (live) does this;
+     history and reopened sessions show at once. The markdown inside re-renders per token, so the article moves. */
+  .transcript .message.assistant.live { animation: neo-reply-arrive .6s cubic-bezier(.2, .8, .2, 1) both; }
+  @keyframes neo-reply-arrive { from { opacity: 0; transform: translateY(6px); filter: blur(3px); } }
+
+  /* information cards settle in when they appear beside the conversation (a phone's card sheet opens as it is) */
+  .right-panel:not(.mobile-card-open) > section[data-card] { animation: neo-card-in .45s cubic-bezier(.2, .8, .2, 1) both; }
+  .right-panel:not(.mobile-card-open) > section[data-card]:nth-of-type(2) { animation-delay: .06s; }
+  .right-panel:not(.mobile-card-open) > section[data-card]:nth-of-type(3) { animation-delay: .12s; }
+  .right-panel:not(.mobile-card-open) > section[data-card]:nth-of-type(4) { animation-delay: .18s; }
+  @keyframes neo-card-in { from { opacity: 0; transform: translateY(-6px); } }
+
+  /* a row that just appeared in the session list opens its own space, then its content arrives */
+  .quick-sessions .quick-session.is-arriving { animation: neo-row-grow .42s cubic-bezier(.2, .8, .2, 1) both; overflow: hidden; }
+  .quick-sessions .quick-session.is-arriving > * { animation: neo-row-content .42s .1s cubic-bezier(.2, .8, .2, 1) both; }
+  .quick-sessions .quick-project.is-arriving { animation: neo-folder-grow .42s cubic-bezier(.2, .8, .2, 1) both; overflow: hidden; }
+  .quick-sessions .quick-project.is-arriving .quick-project-head > * { animation: neo-row-content .42s .1s cubic-bezier(.2, .8, .2, 1) both; }
+  .quick-sessions .quick-projects-label.is-arriving { animation: neo-fade-in .5s both; }
+  @keyframes neo-row-grow { from { height: 0; min-height: 0; opacity: 0; } }
+  @keyframes neo-folder-grow { from { max-height: 0; opacity: 0; } to { max-height: 60px; } }
+  @keyframes neo-row-content { from { opacity: 0; transform: translateX(-6px); } }
+
+  .ambient-glow i:nth-child(1) { animation: neo-drift-a 46s ease-in-out infinite alternate; }
+  .ambient-glow i:nth-child(2) { animation: neo-drift-b 58s ease-in-out infinite alternate; }
+  .ambient-glow i:nth-child(3) { animation: neo-drift-c 52s ease-in-out infinite alternate; }
+  .ambient-glow.is-running i:nth-child(1) { animation: neo-drift-a 46s ease-in-out infinite alternate, neo-breathe 3.2s ease-in-out infinite; }
+  @keyframes neo-drift-a { to { transform: translate(-8%, -10%) scale(1.12); } }
+  @keyframes neo-drift-b { to { transform: translate(-14%, 12%) scale(.9); } }
+  @keyframes neo-drift-c { to { transform: translate(16%, -8%) scale(1.1); } }
+  @keyframes neo-breathe { 50% { opacity: .5; } }
+}

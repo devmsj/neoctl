@@ -9,6 +9,8 @@ export const NUMBERS = {
   paragraphSpacing: [0, 24], radius: [0, 20], borderWidth: [0, 2], messageGap: [0, 32],
   contentWidth: [380, 1600], sidebarWidth: [168, 360], informationWidth: [176, 380],
   windowTransparency: [0, 100], windowFrost: [0, 2],
+  // Atmosphere layers: on unless set to 0.
+  ambientGlow: [0, 1], pointerGlow: [0, 1],
   backgroundOpacity: [0, 100],
   backgroundBlur: [0, 24], backgroundBrightness: [20, 160], backgroundSaturation: [0, 160], backgroundX: [0, 100], backgroundY: [0, 100],
 }
@@ -42,6 +44,7 @@ export function normalizeScheme(value) {
     } else if (NUMBERS[key]) {
       const [min, max] = NUMBERS[key]
       if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max) fail('外观数值超出范围：' + key)
+      if ((key === 'ambientGlow' || key === 'pointerGlow') && !Number.isInteger(v)) fail('氛围开关无效')
       if (key === 'windowFrost' && !Number.isInteger(v)) fail('磨砂档位无效')
       result[key] = key === 'windowFrost' && v > 0 ? 2 : Math.round(v * 100) / 100
     } else if (FONTS.includes(key)) {
