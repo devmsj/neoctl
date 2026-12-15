@@ -1,5 +1,5 @@
 <script setup>
-// 新建项目: the folder first (the desktop's own dialog, the folder picker on the web), then a small form with the
+// 添加项目: the folder first (the desktop's own dialog, the folder picker on the web), then a small form with the
 // path (editable) and an optional name, defaulting to the folder's name. Mounted per use; it closes itself when the
 // folder is not chosen. Anchored under `anchor` when given, else centered.
 import { nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
@@ -81,7 +81,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <form v-if="open" ref="form" class="session-context-menu new-project-form" :class="{ 'is-centered': !at }" role="dialog" aria-label="新建项目" :style="at || undefined" @submit.prevent="submit" @keydown="keydown" @contextmenu.stop>
+    <form v-if="open" ref="form" class="session-context-menu new-project-form" :class="{ 'is-centered': !at }" role="dialog" aria-label="添加项目" :style="at || undefined" @submit.prevent="submit" @keydown="keydown" @contextmenu.stop>
       <label class="new-project-label" for="new-project-path">目录</label>
       <div class="new-project-field">
         <input id="new-project-path" ref="pathInput" v-model="draft.path" type="text" spellcheck="false" autocomplete="off" class="new-project-path" />
@@ -91,7 +91,7 @@ onBeforeUnmount(() => {
       <input id="new-project-name" ref="nameInput" v-model="draft.name" type="text" spellcheck="false" autocomplete="off" :placeholder="projectBaseName(draft.path) || '默认用目录名'" />
       <div class="new-project-actions">
         <button type="button" class="ghost" @click="close">取消</button>
-        <button type="submit" class="primary" :disabled="busy || !draft.path.trim()">创建</button>
+        <button type="submit" class="primary" :disabled="busy || !draft.path.trim()">添加</button>
       </div>
     </form>
   </Teleport>

@@ -10,6 +10,7 @@ import { FLAG_FILTER_ANY, flagFilterLabel, matchesFlagFilter } from '../session-
 import { formatSessionTime } from '../app-actions.mjs'
 import { PROJECT_NONE, PROJECT_PREVIEW, projectDropTarget } from '../session-projects.mjs'
 import { useProjectFolders } from './useProjectFolders.mjs'
+import QuickNewButton from './QuickNewButton.vue'
 const props = defineProps({
   /** ({ page, pageSize, q, flag, mode, signal }) -> list page; mode 'butler' lists butlers. */
   loadPage: Function,
@@ -59,6 +60,14 @@ const sessions = reactive(useSessionPages({
   viewport,
 }))
 const editable = computed(() => props.actions && !props.admin)
+// The + on the session page also adds projects (hover menu); on the butler page it only creates a butler.
+const newItems = computed(() => active.value === 0 && editable.value && Array.isArray(props.projects)
+  ? [{ key: 'session', label: '新建会话', icon: 'plus' }, { key: 'project', label: '添加项目', icon: 'folderPlus' }]
+  : [])
+function chooseNew(key, anchor) {
+  if (key === 'project') emit('new-project', anchor)
+  else emit('new')
+}
 const projectsShown = computed(() => Array.isArray(props.projects) && !props.admin)
 const filtering = () => !!(query.value.trim() || props.flagFilter)
 const folders = useProjectFolders({
@@ -79,10 +88,11 @@ let observer, resizeObserver
 const calendarDay = ref(new Date().toDateString())
 let calendarTimer, refreshTimer
 // Retain newly persisted sessions when switching away; do not inject unrelated search or filter results.
-// A session nothing was sent in (blank) holds no row, live or retained.
+// A session nothing was sent in (blank) has a row only while it is open (新会话 / 新管家), never a retained one:
+// it is not saved until something is sent.
 // The open session joins the list it belongs to: its project's folder, or the sessions in no project.
 function mergeList(items, current, search, live = false, belongs = true) {
-  const insert = !!current && belongs && !current.blank && !search.trim() && matchesFlagFilter(flagOf(current), props.flagFilter) && (live || !!current.updatedAt)
+  const insert = !!current && belongs && (!current.blank || live) && !search.trim() && matchesFlagFilter(flagOf(current), props.flagFilter) && (live || !!current.updatedAt)
   const merged = mergeSessionActivity(items, current, { insert })
   return live && props.flagFilter ? merged.filter(item => matchesFlagFilter(flagOf(item), props.flagFilter)) : merged
 }
@@ -149,9 +159,9 @@ const folderSections = computed(() => {
     const rows = open ? folderRows(project.path, state) : []
     return [{
       kind: 'project', key: `project:${project.path}`, project, open, rows,
-      count: filtered ? state.total : project.sessionCount,
       more: open && state?.loaded ? Math.max(0, state.total - rows.length) : 0,
-      empty: open && !!state?.loaded && !rows.length && !state.loading,
+      // A background reload (window focus, revision) keeps the note: hiding it while loading made the list jump.
+      empty: open && !!state?.loaded && !rows.length,
       current: !!project.path && currentProject.value === project.path,
     }]
   })
@@ -203,7 +213,8 @@ function group(item) {
 function titleState(item) {
   const current = key(item) === currentKey.value ? props.current : null
   if (item.title || current?.title) return { kind: 'title', text: current?.title || item.title }
-  if (current?.blank && current.draft) return { kind: 'draft', text: current.draft }
+  // Nothing sent yet: a plain row named 新会话 (新管家 for a butler).
+  if (current?.blank) return { kind: 'title', text: current.mode === 'butler' ? '新管家' : '新会话' }
   if (current?.firstRequest) return { kind: 'naming', text: current.firstRequest }
   return { kind: 'time', text: formatSessionTime(current?.createdAt || current?.updatedAt || item.updatedAt || item.createdAt || Date.now()) }
 }
@@ -421,17 +432,18 @@ onBeforeUnmount(() => { stopDrag(); clearTimeout(folderSearchTimer); clearInterv
       <div class="quick-actions">
         <button ref="searchToggle" class="quick-action quick-search-toggle" type="button" :aria-label="`搜索最近${labels[active]}`" :data-tooltip="`搜索${labels[active]}`" :aria-expanded="searchOpen" @click="toggleSearch"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5"/><path d="m12.5 12.5 4 4"/></svg></button>
         <button v-if="!admin" ref="filterButton" class="quick-action quick-filter-toggle" :class="{ 'is-active': flagFilter }" type="button" aria-label="按旗帜筛选" :data-tooltip="flagFilter ? `筛选：${flagFilterLabel(flagFilter)}` : '按旗帜筛选'" aria-haspopup="menu" :aria-expanded="filterOpen" :data-filter="flagFilter || undefined" :style="{ '--filter-tint': filterTint }" @click="toggleFilter"><ChromeIcon name="flag" /></button>
-        <button v-if="!admin" class="quick-action" type="button" :aria-label="`新建${labels[active]}`" :data-tooltip="`新建${labels[active]}`" @click="emit(active ? 'new-butler' : 'new')"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
+        <template v-if="!admin">
+          <span class="quick-action-sep" aria-hidden="true"></span>
+          <QuickNewButton :label="`新建${labels[active]}`" :items="newItems" @activate="emit(active ? 'new-butler' : 'new')" @choose="chooseNew" />
+        </template>
       </div>
     </div>
     <Transition name="quick-search-reveal" @after-leave="clearSearch"><div v-if="searchOpen" ref="searchArea" class="quick-search"><input ref="searchInput" v-model="searchQuery" type="search" :placeholder="`搜索${labels[active]}`" :aria-label="`搜索最近${labels[active]}标题`" autocomplete="off" @keydown.esc="searchOpen = false; searchToggle?.focus()" /></div></Transition>
     <div ref="pager" class="quick-pager" @pointerdown="pointerDown" @wheel="onWheel" @click.capture="clickCapture" @touchstart.passive="touchStart">
       <div class="quick-track">
         <div v-for="(items, i) in pages" :key="i" :ref="el => setViewport(i, el)" :id="`${id}-page-${i}`" class="quick-page" :class="i ? 'butler-scroll' : 'quick-scroll'" role="tabpanel" :aria-labelledby="`${id}-tab-${i}`" :inert="active !== i" tabindex="0" :aria-busy="lists[i].loading" @scroll.passive="startedLists().includes(lists[i]) && lists[i].checkEnd()">
-          <template v-if="!i && projectsShown && (projects.length || editable)">
-            <div class="quick-projects-label"><span>项目</span><button v-if="editable && projects.length" type="button" class="quick-label-act" aria-label="新建项目" data-tooltip="新建项目" @click="emit('new-project', $event.currentTarget)"><ChromeIcon name="plus" /></button></div>
-            <button v-if="editable && !projects.length" type="button" class="quick-project-new" @click="emit('new-project', $event.currentTarget)"><ChromeIcon name="folderPlus" /><span>新建项目</span></button>
-          </template>
+          <!-- 项目 shows once there is a project; adding one is in the + menu. -->
+          <div v-if="!i && projectsShown && projects.length" class="quick-projects-label"><span>项目</span></div>
           <div
             v-for="section in sectionsOf(i, items)" :key="section.key"
             :class="section.kind === 'project'
@@ -450,7 +462,6 @@ onBeforeUnmount(() => { stopDrag(); clearTimeout(folderSearchTimer); clearInterv
                 @click="folders.toggle(section.project.path)" @contextmenu.prevent.stop="emit('project-context', $event, section.project)" @keydown.shift.f10.prevent.stop="emit('project-context', $event, section.project)"
               >
                 <ChromeIcon name="chevron" class="quick-project-chevron" /><ChromeIcon name="folder" class="quick-project-folder" /><span class="quick-project-name">{{ section.project.name }}</span>
-                <span class="quick-project-count">{{ section.count }}</span>
                 <span v-if="editable" role="button" tabindex="-1" class="quick-act quick-project-add" :aria-label="`在 ${section.project.name} 中新建会话`" :data-tooltip="`在 ${section.project.name} 中新建会话`" @click.stop="emit('new-in-project', section.project.path)"><ChromeIcon name="plus" /></span>
               </button>
             </template>
@@ -479,8 +490,9 @@ onBeforeUnmount(() => { stopDrag(); clearTimeout(folderSearchTimer); clearInterv
               <button v-if="section.more" type="button" class="quick-project-more" @click="folders.showAll(section.project.path)">更多 {{ section.more }} 个</button>
             </template>
           </div>
-          <div v-if="!items.length && !(i === 0 && folderSections.length) && !lists[i].loading && !lists[i].error" class="quick-empty">
-            <span>{{ ((i ? butlerQuery : query).trim() || flagFilter) ? `没有匹配的${labels[i]}` : `暂无${labels[i]}` }}</span>
+          <!-- An empty list is simply empty; only a search or flag filter with no match says so (and offers 显示全部). -->
+          <div v-if="!items.length && ((i ? butlerQuery : query).trim() || flagFilter) && !(i === 0 && folderSections.length) && !lists[i].loading && !lists[i].error" class="quick-empty">
+            <span>没有匹配的{{ labels[i] }}</span>
             <button v-if="active === i && flagFilter && !(i ? butlerQuery : query).trim()" type="button" class="quick-empty-action" @click="emit('filter', '')">显示全部</button>
           </div>
           <div :ref="el => sentinels[i] = el" class="quick-load" role="status" aria-live="polite">
@@ -514,6 +526,9 @@ onBeforeUnmount(() => { stopDrag(); clearTimeout(folderSearchTimer); clearInterv
 .quick-sessions{container:quick-list / inline-size;min-height:0;flex:1;display:flex;flex-direction:column;margin:2px 12px 8px;color:var(--chrome-muted,var(--muted))}
 .quick-head{display:flex;align-items:center;justify-content:space-between;padding:0 4px 8px 0;gap:4px;flex-shrink:0;font-size:calc(11px * var(--appearance-ui-scale, 1));letter-spacing:.04em}
 .quick-actions{display:flex;align-items:center;gap:0;flex-shrink:0}
+/* Search and flag are small tools; the + after a thin rule is the list's one button (outlined, a larger target). */
+.quick-sessions .quick-actions > .quick-action{width:24px;height:24px}
+.quick-action-sep{width:1px;height:16px;margin:0 5px 0 4px;background:var(--chrome-line,var(--line))}
 .quick-sessions .quick-action{display:grid;place-items:center;width:26px;height:28px;min-height:0;padding:0;border:0!important;background:none!important;color:inherit!important;box-shadow:none!important}
 .quick-action svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round}
 .quick-sessions .quick-action:hover,.quick-sessions .quick-action[aria-current="page"]{color:var(--chrome-accent)!important;background:var(--chrome-accent-soft)!important}
@@ -543,6 +558,8 @@ onBeforeUnmount(() => { stopDrag(); clearTimeout(folderSearchTimer); clearInterv
 @container quick-list (max-width:210px){
   .quick-head{padding-right:0;gap:2px}
   .quick-sessions .quick-action{width:22px}
+  .quick-sessions .quick-actions > .quick-action{width:20px}
+  .quick-action-sep{display:none}
   :root[data-theme] .quick-sessions .quick-tabs .quick-tab{padding:0 6px!important;gap:2px;letter-spacing:0}
   .quick-tab .quick-running{flex-basis:9px;width:9px}
 }
@@ -563,27 +580,18 @@ onBeforeUnmount(() => { stopDrag(); clearTimeout(folderSearchTimer); clearInterv
    Every accent follows the user's theme accent. */
 .quick-projects-label{display:flex;align-items:center;justify-content:space-between;height:18px;margin:1px 4px 6px 10px;color:var(--chrome-muted,var(--muted));font-size:calc(10px * var(--appearance-ui-scale, 1));line-height:18px;letter-spacing:.06em}
 .quick-projects-label>span{opacity:.7}
-:root[data-theme] .quick-sessions .quick-label-act{display:grid;place-items:center;width:20px;height:20px;min-height:0;padding:0!important;border:0!important;border-radius:var(--appearance-radius,5px)!important;background:transparent!important;box-shadow:none!important;color:var(--chrome-muted,var(--muted))!important;transition:opacity .12s!important}
-:root[data-theme] .quick-sessions .quick-label-act:hover{color:var(--chrome-accent)!important;background:var(--chrome-accent-soft)!important}
-.quick-label-act{opacity:0}
-.quick-projects-label:hover .quick-label-act,.quick-projects-label .quick-label-act:focus-visible{opacity:1}
-@media(hover:none){.quick-projects-label .quick-label-act{opacity:1}}
-.quick-label-act .chrome-icon{width:13px;height:13px;flex-basis:13px}
-:root[data-theme] .quick-sessions :is(.quick-project-new,.quick-project-head,.quick-project-more){display:flex;align-items:center;width:100%;min-height:0;border:0!important;border-radius:var(--appearance-radius,5px)!important;background:transparent!important;box-shadow:none!important;transform:none!important;color:var(--chrome-muted,var(--muted))!important;text-align:left;font-size:calc(12px * var(--appearance-ui-scale, 1));line-height:18px;cursor:pointer}
-:root[data-theme] .quick-sessions .quick-project-new{gap:9px;height:42px;padding:0 11px!important}
+:root[data-theme] .quick-sessions :is(.quick-project-head,.quick-project-more){display:flex;align-items:center;width:100%;min-height:0;border:0!important;border-radius:var(--appearance-radius,5px)!important;background:transparent!important;box-shadow:none!important;transform:none!important;color:var(--chrome-muted,var(--muted))!important;text-align:left;font-size:calc(12px * var(--appearance-ui-scale, 1));line-height:18px;cursor:pointer}
 :root[data-theme] .quick-sessions .quick-project-head{position:relative;z-index:1;gap:6px;height:38px;padding:0 6px 0 9px!important}
-:root[data-theme] .quick-sessions :is(.quick-project-new,.quick-project-head,.quick-project-more):hover{color:var(--chrome-text,var(--text))!important;background:color-mix(in srgb,var(--pink) 5%,transparent)!important}
-.quick-project-new .chrome-icon,.quick-project-folder{width:14px;height:14px;flex:0 0 14px}
-.quick-project-head:focus-visible,.quick-project-new:focus-visible,.quick-project-more:focus-visible{outline:1px solid var(--chrome-accent);outline-offset:-1px}
+:root[data-theme] .quick-sessions :is(.quick-project-head,.quick-project-more):hover{color:var(--chrome-text,var(--text))!important;background:color-mix(in srgb,var(--pink) 5%,transparent)!important}
+.quick-project-folder{width:14px;height:14px;flex:0 0 14px}
+.quick-project-head:focus-visible,.quick-project-more:focus-visible{outline:1px solid var(--chrome-accent);outline-offset:-1px}
 .quick-project-head .quick-project-chevron{width:12px;height:12px;flex:0 0 12px;color:var(--chrome-faint,var(--muted));transition:transform .15s ease}
 .quick-project.is-open .quick-project-chevron{transform:rotate(90deg)}
 .quick-project.has-current .quick-project-folder{color:var(--chrome-accent)}
 .quick-project-name{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.quick-project-count{flex:0 0 auto;min-width:16px;margin-right:4px;text-align:right;color:var(--chrome-faint,var(--muted));font-size:calc(10.5px * var(--appearance-ui-scale, 1));font-variant-numeric:tabular-nums}
 .quick-project-head .quick-project-add{display:none;width:22px;height:22px}
 .quick-project-add .chrome-icon{width:13px;height:13px;flex-basis:13px}
 .quick-project-head:is(:hover,:focus-visible) .quick-project-add{display:grid}
-.quick-project-head:is(:hover,:focus-visible):has(.quick-project-add) .quick-project-count{display:none}
 .quick-project-head.is-renaming{cursor:default}
 :root[data-theme] .quick-sessions .quick-project-rename{flex:1;min-width:0;height:26px;min-height:0;padding:0 6px!important;border:1px solid var(--chrome-accent)!important;border-radius:var(--appearance-radius,4px)!important;background:var(--chrome-surface,var(--panel))!important;box-shadow:none!important;color:var(--chrome-text,var(--text))!important;font:inherit;outline:none}
 .quick-sessions .quick-project .quick-session{padding-left:29px!important}

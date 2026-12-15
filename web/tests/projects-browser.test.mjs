@@ -24,7 +24,7 @@ function projectRuntime({ empty = false, accent = '' } = {}) {
       { sessionId: 'u2', title: '散会话 2', updatedAt: at(5000), dir: SCRATCH + '3' },
       { sessionId: 'u3', title: '散会话 3', updatedAt: at(7000), dir: SCRATCH + '4' },
     ],
-    calls: [], pins: [], running: new Set(), tabs: {}, paths: [SCRATCH + '1'], seq: 0,
+    calls: [], pins: [], running: new Set(), tabs: {}, paths: [SCRATCH + '1'], seq: 0, hold: null, held: [],
   }
   const projectOf = s => api.projects.some(p => p.path === s.dir && !p.hidden) ? s.dir : null
   const json = (route, body, status = 200) => route.fulfill({ status, json: body })
@@ -62,6 +62,7 @@ function projectRuntime({ empty = false, accent = '' } = {}) {
     }
     if (path === '/api/sessions') {
       const project = url.searchParams.get('project') || '', q = url.searchParams.get('q') || ''
+      if (project && api.hold) { api.held.push(project); await api.hold }
       const rows = api.sessions.filter(s => s.listed !== false && (!project || (project === '__none__' ? !projectOf(s) : projectOf(s) === project)) && (!q || s.title.includes(q)))
         .sort((a, b) => (b.pinned === true) - (a.pinned === true) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
       const page = Number(url.searchParams.get('page') || 1), size = Number(url.searchParams.get('pageSize') || 10)
@@ -86,6 +87,14 @@ async function until(check, message) {
 const folder = (page, name) => page.locator('.quick-project').filter({ has: page.locator('.quick-project-name', { hasText: new RegExp(`^${name}$`) }) })
 const row = (page, title) => page.locator('.quick-session').filter({ has: page.locator('.quick-title', { hasText: new RegExp(`^${title}$`) }) })
 const titles = locator => locator.locator('.quick-title').allTextContents()
+const plus = page => page.locator('.quick-action.quick-new')
+/** Hover the list's +, wait for its menu, choose an item. */
+async function plusMenu(page, name) {
+  await plus(page).hover()
+  const menu = page.getByRole('menu', { name: '新建会话' })
+  await menu.waitFor()
+  await menu.getByRole('menuitem', { name, exact: true }).click()
+}
 const moves = api => api.calls.filter(c => c.path === '/api/sessions/move').map(c => c.body)
 async function drag(page, from, to, { release = true, steps = 8 } = {}) {
   const a = await from.boundingBox(), b = await to.boundingBox()
@@ -111,19 +120,27 @@ test('folders sit above the ungrouped list: counts, open state kept, the open se
     await row(page, '散会话 1').waitFor()
     await folder(page, 'neoctl').waitFor()
     assert.deepEqual(await page.locator('.quick-project-name').allTextContents(), ['neoctl', 'CLIProxyAPI', 'eamis'])
-    assert.deepEqual((await page.locator('.quick-project-count').allTextContents()).map(Number), [7, 1, 0])
+    assert.equal(await page.locator('.quick-project-count').count(), 0, 'folders show no session count')
     assert.equal(await page.locator('.quick-projects-label').innerText(), '项目')
     assert.deepEqual(await page.locator('.quick-group').allTextContents(), ['今天', '更早'], 'the date labels stay with the ungrouped list')
     assert.deepEqual(await titles(page.locator('.quick-scroll .quick-loose')), ['当前会话', '散会话 1', '散会话 2', '散会话 3'])
     assert.equal(await page.locator('.quick-project.is-open').count(), 0, 'folders start closed')
     assert.equal(await folder(page, 'neoctl').locator('.quick-project-head').getAttribute('data-tooltip'), NEO)
-    // The label's + shows on hover only (there are projects); no 新建项目 row.
-    assert.equal(await page.locator('.quick-project-new').count(), 0)
-    const labelAdd = page.locator('.quick-projects-label .quick-label-act')
-    assert.equal(await labelAdd.evaluate(el => getComputedStyle(el).opacity), '0')
-    await page.locator('.quick-projects-label').hover()
-    await until(async () => await labelAdd.evaluate(el => getComputedStyle(el).opacity) === '1', 'label + on hover')
-    assert.equal(await labelAdd.getAttribute('data-tooltip'), '新建项目')
+    // Adding a project is in the + menu: the 项目 label has no button and the list body no 添加项目 row.
+    assert.equal(await page.locator('.quick-projects-label button').count(), 0)
+    await plus(page).hover()
+    const plusItems = page.getByRole('menu', { name: '新建会话' }).getByRole('menuitem')
+    await plusItems.first().waitFor()
+    assert.deepEqual(await plusItems.allTextContents(), ['新建会话', '添加项目'])
+    assert.equal(await plus(page).getAttribute('aria-expanded'), 'true')
+    // The path from the + down to the menu keeps it open; leaving elsewhere closes it.
+    const box = await plus(page).boundingBox(), menuBox = await page.getByRole('menu', { name: '新建会话' }).boundingBox()
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height - 2)
+    await page.mouse.move(menuBox.x + menuBox.width - 8, menuBox.y + 4, { steps: 4 })
+    await page.waitForTimeout(350)
+    assert.equal(await page.getByRole('menu', { name: '新建会话' }).count(), 1, 'kept open on the way to the menu')
+    await page.mouse.move(2, 500)
+    await until(async () => await page.getByRole('menu', { name: '新建会话' }).count() === 0, 'menu closes')
 
     // Opening a folder: its first five sessions, then 更多 2 个 loads the rest.
     await folder(page, 'neoctl').locator('.quick-project-head').click()
@@ -134,13 +151,22 @@ test('folders sit above the ungrouped list: counts, open state kept, the open se
     await until(async () => (await titles(folder(page, 'neoctl'))).length === 7, 'all seven')
     assert.equal(await more.count(), 0)
     await folder(page, 'eamis').locator('.quick-project-head').click()
-    await folder(page, 'eamis').locator('.quick-project-note', { hasText: '还没有会话' }).waitFor()
+    const emptyNote = folder(page, 'eamis').locator('.quick-project-note', { hasText: '还没有会话' })
+    await emptyNote.waitFor()
+    // A background reload (the window regains focus, e.g. while it is moved) keeps the note: the list does not jump.
+    let release
+    api.hold = new Promise(resolve => { release = resolve })
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await until(() => api.held.includes(EAMIS), 'the empty folder reloads')
+    assert.equal(await emptyNote.isVisible(), true, 'the note stays while the folder reloads')
+    api.hold = null; release()
+    await page.waitForTimeout(100)
+    assert.equal(await emptyNote.isVisible(), true)
     // Hovering a folder swaps its count for + (new session there).
     await folder(page, 'CLIProxyAPI').locator('.quick-project-head').hover()
     const add = folder(page, 'CLIProxyAPI').locator('.quick-project-add')
     await add.waitFor()
     assert.equal(await add.getAttribute('data-tooltip'), '在 CLIProxyAPI 中新建会话')
-    assert.equal(await folder(page, 'CLIProxyAPI').locator('.quick-project-count').isVisible(), false)
 
     // Open folders are kept per user.
     await page.reload()
@@ -166,29 +192,30 @@ test('folders sit above the ungrouped list: counts, open state kept, the open se
   } finally { await ui.close() }
 })
 
-test('a project\'s + creates the session there; without projects one quiet 新建项目 row stands in', async () => {
+test('a project\'s + creates the session there; without projects the list is empty and + adds one; a plain + leaves the project', async () => {
   const api = projectRuntime({ empty: true })
   const ui = await createObservabilityBrowser(observabilitySnapshot(), api.handle)
   try {
     const { page } = ui
     await row(page, '散会话 1').waitFor()
-    await page.locator('.quick-project-new').waitFor()
-    assert.equal(await page.locator('.quick-project-new').innerText(), '新建项目')
-    assert.equal(await page.locator('.quick-projects-label .quick-label-act').count(), 0)
+    // No project: no 项目 label and no row; the list body only holds sessions.
+    await plus(page).waitFor()
+    assert.equal(await page.locator('.quick-projects-label').count(), 0)
+    assert.equal(await page.locator('.quick-scroll button:not(.quick-session)').count(), 0)
     assert.equal(await page.locator('.quick-project').count(), 0)
     await page.screenshot({ path: shots('empty') })
     // Desktop: the system folder dialog, then the name.
     await stubDesktop(page, ['D:\\work\\fresh'])
-    await page.locator('.quick-project-new').click()
-    const dialog = page.getByRole('dialog', { name: '新建项目' })
+    await plusMenu(page, '添加项目')
+    const dialog = page.getByRole('dialog', { name: '添加项目' })
     await dialog.waitFor()
     assert.deepEqual(await page.evaluate(() => window.nativeCalls.map(c => c.command)), ['plugin:local-resources|pick_directory'])
     assert.equal(await dialog.locator('#new-project-path').inputValue(), 'D:\\work\\fresh')
     assert.equal(await dialog.locator('#new-project-name').getAttribute('placeholder'), 'fresh')
-    await dialog.getByRole('button', { name: '创建' }).click()
+    await dialog.getByRole('button', { name: '添加' }).click()
     await folder(page, 'fresh').waitFor()
     assert.deepEqual(api.calls.filter(c => c.path === '/api/projects').map(c => c.body), [{ path: 'D:\\work\\fresh' }])
-    assert.equal(await page.locator('.quick-project-new').count(), 0, 'the row gives way to the label +')
+    assert.equal(await page.locator('.quick-projects-label').count(), 1, 'the 项目 label comes with the first project')
 
     await folder(page, 'fresh').locator('.quick-project-head').hover()
     await folder(page, 'fresh').locator('.quick-project-add').click()
@@ -197,6 +224,17 @@ test('a project\'s + creates the session there; without projects one quiet 新�
     assert.deepEqual(created.body, { project: 'D:\\work\\fresh' })
     assert.ok(created.tabId, 'made on a new tab scope')
     await until(() => page.evaluate(() => document.querySelector('.toast')?.textContent === '已创建新会话'), 'new session opened')
+    // Before anything is sent the new session is a row in its folder, marked current; a plain new session has none.
+    const blank = folder(page, 'fresh').locator('.quick-session[aria-current="true"]')
+    await blank.waitFor()
+    assert.equal(await blank.locator('.quick-title').innerText(), '新会话')
+    assert.equal(await blank.locator('.quick-title').getAttribute('data-state'), 'title', 'an ordinary row, no caret')
+    assert.equal(await folder(page, 'fresh').evaluate(el => el.classList.contains('has-current')), true)
+    assert.equal(await page.locator('.quick-loose .quick-session[aria-current="true"]').count(), 0)
+    // The plain + now makes a session outside the project instead of keeping this one.
+    await page.locator('.quick-action[aria-label="新建会话"]').click()
+    await folder(page, 'fresh').locator('.quick-project-note', { hasText: '还没有会话' }).waitFor()
+    assert.equal(await folder(page, 'fresh').locator('.quick-session').count(), 0)
     assert.deepEqual(ui.errors, [])
   } finally { await ui.close() }
 })
@@ -264,7 +302,7 @@ test('sessions drag into folders and out of them; Escape cancels; a click still 
   } finally { await ui.close() }
 })
 
-test('menus: 移到项目 with 新建项目…, 移出项目, and a folder\'s rename and removal', async () => {
+test('menus: 移到项目 with 添加项目…, 移出项目, and a folder\'s rename and removal', async () => {
   const api = projectRuntime()
   const ui = await createObservabilityBrowser(observabilitySnapshot(), api.handle)
   try {
@@ -277,7 +315,7 @@ test('menus: 移到项目 with 新建项目…, 移出项目, and a folder\'s re
     await row(page, 'neo 任务 1').click({ button: 'right' })
     await menu.getByRole('menuitem', { name: '移到项目' }).hover()
     await submenu.waitFor()
-    assert.deepEqual((await submenu.locator('.session-move-name').allTextContents()), ['neoctl', 'CLIProxyAPI', 'eamis', '新建项目…'])
+    assert.deepEqual((await submenu.locator('.session-move-name').allTextContents()), ['neoctl', 'CLIProxyAPI', 'eamis', '添加项目…'])
     assert.equal(await submenu.getByRole('menuitemradio', { name: 'neoctl' }).getAttribute('aria-checked'), 'true')
     const check = await submenu.getByRole('menuitemradio', { name: 'neoctl' }).locator('.chrome-icon').evaluate(el => getComputedStyle(el).color)
     const accent = await page.evaluate(() => { const el = document.createElement('i'); el.style.color = 'var(--chrome-accent)'; document.body.append(el); const c = getComputedStyle(el).color; el.remove(); return c })
@@ -288,20 +326,20 @@ test('menus: 移到项目 with 新建项目…, 移出项目, and a folder\'s re
     assert.deepEqual(moves(api)[0], { sessionId: 'n1', project: null })
     await page.locator('.quick-scroll .quick-loose').locator('.quick-title', { hasText: 'neo 任务 1' }).waitFor()
 
-    // An ungrouped session has no 移出项目; 新建项目… creates the project (web folder picker) and moves it there.
+    // An ungrouped session has no 移出项目; 添加项目… creates the project (web folder picker) and moves it there.
     await row(page, '散会话 1').click({ button: 'right' })
     assert.equal(await menu.getByRole('menuitem', { name: '移出项目' }).count(), 0)
     await menu.getByRole('menuitem', { name: '移到项目' }).click()
-    await submenu.getByRole('menuitem', { name: '新建项目…' }).click()
+    await submenu.getByRole('menuitem', { name: '添加项目…' }).click()
     const picker = page.getByRole('dialog', { name: '选择项目文件夹' })
     await picker.locator('.cwd-tree-row').first().waitFor()
     await picker.getByRole('button', { name: 'app', exact: true }).click()
     await picker.getByRole('button', { name: '选择', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: '新建项目' })
+    const dialog = page.getByRole('dialog', { name: '添加项目' })
     await dialog.waitFor()
     assert.equal(await dialog.locator('#new-project-path').inputValue(), 'D:\\work\\app')
     await dialog.locator('#new-project-name').fill('应用')
-    await dialog.getByRole('button', { name: '创建' }).click()
+    await dialog.getByRole('button', { name: '添加' }).click()
     await until(() => moves(api).length === 2, 'moved into the new project')
     assert.deepEqual(api.calls.filter(c => c.path === '/api/projects').at(-1).body, { path: 'D:\\work\\app', name: '应用' })
     assert.deepEqual(moves(api)[1], { sessionId: 'u1', project: 'D:\\work\\app' })
@@ -348,24 +386,25 @@ test('filters show only folders with matches, opened', async () => {
     await until(async () => JSON.stringify(await page.locator('.quick-project-name').allTextContents()) === '["CLIProxyAPI"]', 'only the matching folder')
     await folder(page, 'CLIProxyAPI').locator('.quick-title', { hasText: 'CPA 凭证' }).waitFor()
     await until(async () => await page.locator('.quick-scroll .quick-loose .quick-session').count() === 0, 'ungrouped list filtered')
-    assert.equal(await page.locator('.quick-scroll .quick-empty').count(), 0, 'no empty-state noise')
+    // The folders reload once typing pauses (250 ms): wait for that settled state, not a moment in between.
+    await page.waitForTimeout(400)
+    await until(async () => await page.locator('.quick-scroll .quick-empty').count() === 0, 'no empty-state noise')
     assert.deepEqual(ui.errors, [])
   } finally { await ui.close() }
 })
 
-test('desktop: 新建项目 and 工作区范围 添加路径 open the system folder dialog', async () => {
+test('desktop: 添加项目 and 工作区范围 添加路径 open the system folder dialog', async () => {
   const api = projectRuntime()
   const ui = await createObservabilityBrowser(observabilitySnapshot(), api.handle)
   try {
     const { page } = ui
     await folder(page, 'neoctl').waitFor()
     await stubDesktop(page, [null, 'D:\\work\\picked'])
-    await page.locator('.quick-projects-label').hover()
-    await page.locator('.quick-projects-label .quick-label-act').click()
+    await plusMenu(page, '添加项目')
     await until(() => page.evaluate(() => window.nativeCalls.length === 1), 'native dialog')
     assert.deepEqual(await page.evaluate(() => window.nativeCalls[0]), { command: 'plugin:local-resources|pick_directory', args: { title: '选择项目文件夹', defaultPath: null } })
     await page.waitForTimeout(100)
-    assert.equal(await page.getByRole('dialog', { name: '新建项目' }).count(), 0, 'cancelled: nothing opens')
+    assert.equal(await page.getByRole('dialog', { name: '添加项目' }).count(), 0, 'cancelled: nothing opens')
     assert.equal(await page.getByRole('dialog', { name: '选择项目文件夹' }).count(), 0, 'never the web picker')
 
     await page.locator('form.composer textarea').focus()
@@ -423,7 +462,7 @@ test('an administrator viewing others reads the list without project actions', a
   try {
     const { page } = ui
     await row(page, 'Alice session').waitFor()
-    assert.equal(await page.locator('.quick-projects-label, .quick-project-new, .quick-project').count(), 0)
+    assert.equal(await page.locator('.quick-projects-label, .quick-project, .quick-action.quick-new').count(), 0)
     await row(page, 'Alice session').click({ button: 'right' })
     const menu = page.getByRole('menu', { name: '会话操作' })
     await menu.waitFor()

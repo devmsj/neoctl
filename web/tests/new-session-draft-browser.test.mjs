@@ -46,13 +46,19 @@ async function openSession(page, title) {
   await page.locator('.quick-session').filter({ hasText: title }).click()
   await page.waitForFunction(t => document.querySelector('.quick-session[aria-current="true"]')?.textContent.includes(t), title)
 }
-const currentId = page => page.evaluate(() => document.querySelector('.quick-session[aria-current="true"]')?.dataset.key || '')
-// A new session holds no list row until something is sent: it is shown once the server made it and no row is current.
+const currentRow = page => page.evaluate(() => {
+  const row = document.querySelector('.quick-session[aria-current="true"]')
+  return row ? { key: row.dataset.key, text: row.textContent.trim() } : null
+})
+// Until something is sent the open new session is a plain 新会话 row: it is shown once the server made it.
 async function createSession(page, api) {
   const before = api.created
   await page.mouse.move(0, 0)
   await page.locator('.quick-action[aria-label="新建会话"]').click()
-  await until(async () => api.created > before && !(await currentId(page)), 'new session shown')
+  await until(async () => {
+    const row = api.created > before && await currentRow(page)
+    return !!row && row.key.endsWith(`:new-${api.created}`) && row.text === '新会话'
+  }, 'new session shown')
   await page.waitForTimeout(150) // let the view apply the new state
 }
 

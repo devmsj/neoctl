@@ -286,19 +286,22 @@ test('flags can be set again after clearing, across sessions; fast toggles land 
   } finally { await slow.close() }
 })
 
-test('a new session holds no row in the list, not even while a draft is typed, and never a placeholder title', async () => {
+test('a new session is a plain 新会话 row until something is sent, even while a draft is typed', async () => {
   const f = await open()
   try {
     const { page } = f
     await page.route('**/api/state**', route => route.fulfill({ json: observabilitySnapshot({ session: { sessionId: 'fresh', createdAt: new Date().toISOString() }, lines: [] }) }))
     await page.getByRole('button', { name: '新建会话', exact: true }).first().click()
-    // The new session is open (empty transcript), the list keeps the earlier sessions and marks none current.
-    await page.waitForFunction(() => !document.querySelector('.quick-session[aria-current="true"]') && !document.querySelector('.transcript [data-line-id]'))
-    assert.equal(await page.locator('.quick-session').count(), 5)
-    assert.equal(await page.locator('.quick-title[data-state="blank"], .quick-title[data-state="draft"]').count(), 0)
+    // The new session is open (empty transcript): one more row, current, named 新会话 in the ordinary title style.
+    await page.waitForFunction(() => document.querySelector('.quick-session[aria-current="true"]')?.textContent.trim() === '新会话' && !document.querySelector('.transcript [data-line-id]'))
+    assert.equal(await page.locator('.quick-session').count(), 6)
+    const current = page.locator('.quick-session[aria-current="true"] .quick-title')
+    assert.equal(await current.getAttribute('data-state'), 'title')
     await page.locator('.composer textarea').fill('Find why cold sessions open slowly')
     await page.waitForTimeout(300)
-    assert.equal(await page.locator('.quick-session[aria-current="true"]').count(), 0)
+    // Typing does not turn the row into an input-like draft.
+    assert.equal((await page.locator('.quick-session[aria-current="true"]').textContent()).trim(), '新会话')
+    assert.equal(await page.locator('.quick-title[data-state="blank"], .quick-title[data-state="draft"]').count(), 0)
     assert.equal(await page.locator('.quick-session').filter({ hasText: 'Find why cold sessions open slowly' }).count(), 0)
     assert.equal(await page.getByText('未命名会话').count(), 0)
     assert.deepEqual(f.errors, [])

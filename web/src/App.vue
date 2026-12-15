@@ -60,7 +60,12 @@ function runtimeUrl(url) { return mainView.value ? mainView.value.runtimeUrl(url
 // A session already shown in a panel is focused there; otherwise it opens in the focused panel.
 function resumeSession(session, options) { return workspace.value?.open(session, options) }
 /** options.project: create it in that project (see SessionView.newSession). */
-function newSession(options) { return mainView.value?.newSession(options?.project ? { project: options.project } : undefined) }
+// A plain new session while an unstarted one is open in a project: a new one outside it, not that one again.
+function newSession(options) {
+  if (options?.project) return mainView.value?.newSession({ project: options.project })
+  const open = sessionState.session?.sessionId
+  return mainView.value?.newSession(open && knownSessionProjects[open] ? { fresh: true } : undefined)
+}
 function fetchState(options) { return mainView.value?.fetchState(options) }
 
 const adminViewing = computed(isIsolationAdmin)
@@ -246,7 +251,7 @@ async function createProject({ path, name }) {
     return project
   } catch (error) { projectError(error); return null }
 }
-// 新建项目: from the 项目 label, the empty row, or a session's 移到项目 › 新建项目… (which then moves it there).
+// 添加项目: from the 项目 label, the empty row, or a session's 移到项目 › 添加项目… (which then moves it there).
 const newProjectRequest = ref(null)
 function openNewProject(anchor, session = null) {
   if (adminViewing.value) return
@@ -1105,7 +1110,7 @@ async function deleteSession(sessionOrId) {
   if (reason) { notify(reason); return }
   const confirmed = await requestConfirmation({
     title: '删除会话？',
-    message: `“${sessionTitleOf(titleSync.apply(session)) || sessionId || '这个会话'}”删除后无法恢复。${isRunningSession(sessionId) ? '会先停止它正在运行的工作。' : ''}${isCurrentSession(sessionId) ? '删除后将打开新会话。' : ''}`,
+    message: `“${sessionTitleOf(titleSync.apply(session)) || sessionId || '这个会话'}”删除后无法恢复。${isRunningSession(sessionId) ? '会先停止它正在运行的工作。' : ''}`,
     confirmLabel: isRunningSession(sessionId) ? '停止并删除' : '确认删除',
     tone: 'danger',
   })
@@ -1120,9 +1125,11 @@ async function deleteSession(sessionOrId) {
     quickList.value?.forget(sessionId)
     if (state.activePanel === 'sessions') state.sessions = state.sessions.filter(item => item.sessionId !== sessionId)
     // The user confirmed: the server stops the session's run, subagents and background terminals before deleting.
-    const result = await postJson('/api/sessions/delete', { sessionId, stop: true })
-    await mainView.value?.sessionDeleted(sessionId, { current, replacementSessionId: result.replacementSessionId })
-    if (!current) workspace.value?.sessionDeleted(sessionId)
+    await postJson('/api/sessions/delete', { sessionId, stop: true })
+    // A split panel showing it closes; the primary panel showing it is left empty (no session, no composer).
+    workspace.value?.sessionDeleted(sessionId)
+    await nextTick()
+    await mainView.value?.sessionDeleted(sessionId, { current: current && isCurrentSession(sessionId) })
     if (state.activePanel === 'sessions') await loadSessionPage(sessionPage.value)
     quickListRevision.value++
     notify('会话已删除')

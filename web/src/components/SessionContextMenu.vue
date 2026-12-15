@@ -24,7 +24,7 @@ function pin() {
   close(true); emit('pin', session, !session.pinned)
 }
 const menu = ref(null), left = ref(0), top = ref(0)
-// 移到项目 opens its projects beside the menu (hover, click or the arrow keys), ending with 新建项目…; butlers are
+// 移到项目 opens its projects beside the menu (hover, click or the arrow keys), ending with 添加项目…; butlers are
 // not grouped.
 const movable = computed(() => props.variant !== 'flag' && Array.isArray(props.projects) && props.target?.session?.mode !== 'butler')
 const moveItem = ref(null), submenu = ref(null), submenuOpen = ref(false), submenuAt = ref({ left: 0, top: 0 })
@@ -152,7 +152,7 @@ onBeforeUnmount(() => {
             <span class="session-move-check"><ChromeIcon v-if="target.session.project === project.path" name="check" /></span><span class="session-move-name">{{ project.name }}</span>
           </button>
           <hr v-if="projects.length" class="session-menu-divider" />
-          <button type="button" role="menuitem" class="session-menu-item session-move-target" @click="newProject"><span class="session-move-check"></span><span class="session-move-name">新建项目…</span></button>
+          <button type="button" role="menuitem" class="session-menu-item session-move-target" @click="newProject"><span class="session-move-check"></span><span class="session-move-name">添加项目…</span></button>
         </div>
         <button v-if="movable && target.session.project" type="button" role="menuitem" class="session-menu-item" @click="move(null)"><ChromeIcon name="incoming" /><span>移出项目</span></button>
         <button type="button" role="menuitem" class="session-menu-item is-danger" :aria-disabled="Boolean(disabledReason)" :data-tooltip="disabledReason || '删除会话'" @click="remove"><ChromeIcon name="trash"/><span>删除</span></button>

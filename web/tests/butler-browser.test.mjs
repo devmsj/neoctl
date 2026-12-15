@@ -256,10 +256,10 @@ test('the current butler paints its first request on the running sync and reveal
   // The list endpoint only knows the untitled session. It cannot supply the request or title.
   const session = butlers[0]
   const row = page.locator('.butler-scroll .quick-session[aria-current="true"]')
-  // Before any input, the row shows the session's time like any untitled row; never a blank.
-  const placeholder = row.locator('.quick-title[data-state="time"] > span')
+  // Before any input, the row is a plain 新管家 row.
+  const placeholder = row.locator('.quick-title[data-state="title"] > span')
   await placeholder.waitFor({ state: 'attached' })
-  assert.match(await placeholder.innerText(), /\d{4}\/\d\d\/\d\d \d\d:\d\d/)
+  assert.equal(await placeholder.innerText(), '新管家')
   sync('B1', { lines: [{ id: 1, kind: 'user', text: '每天检查证书有效期' }], busy: true, runningSessionIds: ['B1'] })
   const naming = row.locator('.quick-title[data-state="naming"] > span')
   await naming.waitFor()

@@ -10,10 +10,14 @@ export function runMenuItems(backgroundTasks) {
     ? choices : choices.slice(0, 2)
 }
 
-// Horizontal slice of the triangle from the last button point to the menu's bottom edge.
+// Horizontal slice of the triangle from the last button point to the menu's near edge: its bottom edge for a
+// menu above the button, its top edge for one below.
 export function inMenuTriangle(point, origin, menu) {
-  if (!origin || !menu || menu.bottom >= origin.y) return false
-  const fraction = (origin.y - point.y) / (origin.y - menu.bottom)
+  if (!origin || !menu) return false
+  const below = Number.isFinite(menu.top) && menu.top > origin.y
+  const edge = below ? menu.top : menu.bottom
+  if (!below && menu.bottom >= origin.y) return false
+  const fraction = (point.y - origin.y) / (edge - origin.y)
   return fraction >= 0 && fraction <= 1
     && point.x >= origin.x + fraction * (menu.left - origin.x)
     && point.x <= origin.x + fraction * (menu.right - origin.x)

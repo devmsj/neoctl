@@ -1073,11 +1073,12 @@ function runtimeStreamHandlers() {
     'session.replaced'(raw) {
       try {
         const payload = JSON.parse(raw)
-        if (payload.deletedSessionId === sessionClient.sessionId && payload.sessionId) void openReplacementSession(payload.sessionId)
+        // Deleted elsewhere: the replacement the server bound is not opened; the view waits like after a local delete.
+        if (payload.deletedSessionId === sessionClient.sessionId) leaveDeletedSession()
       } catch { /* Ignore invalid notifications. */ }
     },
     'session.deleted'(raw) {
-      try { if (JSON.parse(raw).sessionId === sessionClient.sessionId) void replaceDeletedSession() } catch { /* Ignore invalid notifications. */ }
+      try { if (JSON.parse(raw).sessionId === sessionClient.sessionId) leaveDeletedSession() } catch { /* Ignore invalid notifications. */ }
     },
     'client.version'(raw) {
       try {
@@ -1854,7 +1855,8 @@ function sessionUnstarted() {
 let newSessionPending = false
 /**
  * options.project: create the session in that project (a directory). The server decides whether an unstarted
- * session there is reused; without a project an unstarted open session already is the new one.
+ * session there is reused; without a project an unstarted open session already is the new one, unless
+ * options.fresh (it is a project's, so a plain one is made).
  * Resolves true once a new session is open.
  */
 async function newSession(options) {
@@ -1863,7 +1865,7 @@ async function newSession(options) {
   if (host.isDeleting() && sessionClient.sessionId) return false
   if (!await leaveAppearance()) return false
   if (adminViewing.value) return false
-  if (!project && sessionUnstarted() && !state.sessionResumeLoading) { host.showChat(); void nextTick(() => composer.value?.focus({ preventScroll: true })); return false }
+  if (!project && !options?.fresh && sessionUnstarted() && !state.sessionResumeLoading) { host.showChat(); void nextTick(() => composer.value?.focus({ preventScroll: true })); return false }
   newSessionPending = true
   try { return await createNewSession(project) } finally { newSessionPending = false }
 }
@@ -1887,16 +1889,27 @@ async function createNewSession(project = '') {
   switchComposerDraft(PENDING_NEW_SESSION)
   disconnectRuntimeEvents()
   const previousBinding = sessionClient.startNewScope()
+  // From the empty view (no session open) the new session is the first thing loaded.
+  const wasUnopened = awaitingOpen.value
+  awaitingOpen.value = false
   state.sessionResumeLoading = true
   state.pendingResumeSessionId = ''
   opening.start('hot')
   const { connected, error } = await connectNewScope(project)
   if (connected) {
+    if (wasUnopened) void fetchRuntimeContext()
     opening.finish()
     host.showChat()
     host.sessionsChanged()
     notify('已创建新会话')
     connectEvents()
+  } else if (wasUnopened) {
+    // Nothing was open to restore: back to the empty view.
+    opening.cancel()
+    sessionClient.clearSession()
+    state.session = null; runtimeLines.replace([])
+    awaitingOpen.value = true
+    notify(error || '新建会话失败')
   } else {
     opening.cancel()
     const restored = await restoreRuntimeBinding(previousBinding)
@@ -1918,25 +1931,14 @@ function isCurrentSession(sessionId) {
 // First load, or a new session receiving its id: bind the live composer without swapping its content.
 watch(() => state.session?.sessionId, () => composerDrafts.adopt(currentComposerDraftKey()), { immediate: true })
 
-async function replaceDeletedSession() {
+/** The open session was deleted: no session replaces it; the view stays empty (no composer) until one is opened or created. */
+function leaveDeletedSession() {
+  sessionOpenVersion++; sessionOpenController?.abort(); quickPendingKey.value = ''
   disconnectRuntimeEvents()
   sessionClient.clearSession()
   state.session = null; runtimeLines.replace([])
-  // An administrator creates no session: the view empties until one is opened.
-  if (adminViewing.value) { awaitingOpen.value = true; return }
-  await newSession()
-}
-
-async function openReplacementSession(sessionId) {
-  sessionOpenVersion++; sessionOpenController?.abort(); quickPendingKey.value = ''
-  disconnectRuntimeEvents()
-  sessionClient.rememberSession({ sessionId }, true)
-  switchComposerDraft(composerDraftKey(sessionId))
-  state.sessionResumeLoading = true
-  opening.start('hot')
-  host.showChat()
-  try { await fetchState({ silent: true }); host.sessionsChanged(); connectEvents() }
-  finally { state.sessionResumeLoading = false; opening.finish() }
+  input.value = ''; state.attachments = []; resetComposerHeight()
+  awaitingOpen.value = true
 }
 
 // A panel closing hands its unsent drafts (live and stashed) to the view that stays, so they come back when that
@@ -1959,12 +1961,10 @@ function receiveDrafts(entries) {
   }
 }
 
-/** A session was deleted: its unsent draft goes with it; the current one is replaced. */
-async function sessionDeleted(sessionId, { current = false, replacementSessionId } = {}) {
+/** A session was deleted: its unsent draft goes with it; deleting the open one leaves no session open. */
+async function sessionDeleted(sessionId, { current = false } = {}) {
   if (composerDrafts.release(composerDraftKey(sessionId))) { input.value = ''; state.attachments = []; resetComposerHeight() }
-  if (!current) return
-  if (replacementSessionId) await openReplacementSession(replacementSessionId)
-  else await replaceDeletedSession()
+  if (current) leaveDeletedSession()
 }
 
 /** Page layout changed (appearance, side panels): re-measure rows and keep the reading position. */

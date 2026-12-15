@@ -80,15 +80,18 @@ test('columns render independently: transcript/right-panel scrolling and list re
   }finally{await f.close()}
 })
 
-test('current-session deletion confirms, recovers a failure, then opens the replacement without resuming the deleted id',async()=>{
- let snapshot=observabilitySnapshot({session:{sessionId:'obs-session',title:'Current'}}), fail=true, deletes=0;
+test('current-session deletion confirms, recovers a failure, then leaves no session open until one is opened or created',async()=>{
+ let snapshot=observabilitySnapshot({session:{sessionId:'obs-session',title:'Current'}}), fail=true, deletes=0, listed=[snapshot.session];
+ const other={sessionId:'other',title:'Other',updatedAt:new Date(Date.now()-60_000).toISOString()};
  const f=await createObservabilityBrowser(()=>snapshot,async route=>{
-  const path=new URL(route.request().url()).pathname;
-  if(path==='/api/sessions'){await route.fulfill({json:{sessions:[snapshot.session],total:1,page:1,totalPages:1}});return true}
+  const url=new URL(route.request().url()), path=url.pathname;
+  if(path==='/api/sessions'){await route.fulfill({json:{sessions:[...listed,other],total:listed.length+1,page:1,totalPages:1}});return true}
+  if(path==='/api/state'&&url.searchParams.get('sessionId')==='other'){await route.fulfill({json:observabilitySnapshot({session:other})});return true}
   if(path==='/api/sessions/delete'){
    deletes++;
    if(fail){await route.fulfill({json:{ok:false,error:'permission denied'}});return true}
-   snapshot=observabilitySnapshot({session:{sessionId:'replacement',title:'New session'}});
+   listed=[];
+   snapshot=observabilitySnapshot({session:{sessionId:'replacement',createdAt:new Date().toISOString()}});
    await route.fulfill({json:{ok:true,replacementSessionId:'replacement'}});return true
   }
   return false
@@ -96,13 +99,44 @@ test('current-session deletion confirms, recovers a failure, then opens the repl
  try{
   const p=f.page, item=p.locator('.quick-session[aria-current="true"]'), dialog=p.getByRole('alertdialog');
   const open=async()=>{await item.click({button:'right'});await p.getByRole('menuitem',{name:'删除',exact:true}).click();await dialog.waitFor()};
-  await item.waitFor();await open();assert.match(await dialog.innerText(),/删除后将打开新会话/);
+  await item.waitFor();await open();assert.doesNotMatch(await dialog.innerText(),/新会话/);
   await dialog.getByRole('button',{name:'取消',exact:true}).click();assert.equal(deletes,0);
   await open();await dialog.getByRole('button',{name:'确认删除',exact:true}).click();
   await p.getByText('permission denied',{exact:false}).first().waitFor();assert.match(await item.innerText(),/Current/);
   fail=false;await open();await dialog.getByRole('button',{name:'确认删除',exact:true}).click();
-  await p.waitForFunction(()=>document.querySelector('.quick-session[aria-current="true"]')?.textContent.includes('New session'));
-  assert.equal(deletes,2);assert.ok(f.requests.some(r=>r.url.includes('/api/state')&&r.url.includes('replacement')));
-  assert.equal(f.requests.filter(r=>r.url.includes('/api/sessions/resume')).length,0);assert.deepEqual(f.errors,[]);
+  // No session replaces it: the panel is empty, without a composer, and no row is current.
+  await p.locator('.chat-panel.is-unopened').waitFor();
+  assert.equal(await p.locator('form.composer').count(),0);
+  assert.equal(await item.count(),0);
+  assert.equal(deletes,2);
+  assert.equal(f.requests.filter(r=>r.url.includes('/api/state')&&r.url.includes('replacement')).length,0,'the replacement is not opened');
+  assert.equal(f.requests.filter(r=>r.url.includes('/api/sessions/resume')).length,0);
+  // Opening a row from the list leaves the empty state.
+  await p.locator('.quick-session').filter({hasText:'Other'}).click();
+  await p.waitForFunction(()=>document.querySelector('.quick-session[aria-current="true"]')?.textContent.includes('Other'));
+  await p.locator('form.composer').waitFor();
+  assert.equal(await p.locator('.chat-panel.is-unopened').count(),0);
+  assert.deepEqual(f.errors,[]);
+ }finally{await f.close()}
+});
+
+test('after deleting the open session, + creates a new one from the empty state',async()=>{
+ let snapshot=observabilitySnapshot({session:{sessionId:'obs-session',title:'Current'}}), listed=[snapshot.session];
+ const f=await createObservabilityBrowser(()=>snapshot,async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/sessions'){await route.fulfill({json:{sessions:listed,total:listed.length,page:1,totalPages:1}});return true}
+  if(path==='/api/sessions/delete'){listed=[];snapshot=observabilitySnapshot({session:{sessionId:'fresh',createdAt:new Date().toISOString()}});await route.fulfill({json:{ok:true}});return true}
+  return false
+ });
+ try{
+  const p=f.page, item=p.locator('.quick-session[aria-current="true"]'), dialog=p.getByRole('alertdialog');
+  await item.waitFor();await item.click({button:'right'});await p.getByRole('menuitem',{name:'删除',exact:true}).click();await dialog.waitFor();
+  await dialog.getByRole('button',{name:'确认删除',exact:true}).click();
+  await p.locator('.chat-panel.is-unopened').waitFor();
+  await p.locator('.quick-action[aria-label="新建会话"]').click();
+  await p.waitForFunction(()=>document.querySelector('.quick-session[aria-current="true"]')?.textContent.trim()==='新会话');
+  await p.locator('form.composer').waitFor();
+  assert.equal(await p.locator('.chat-panel.is-unopened').count(),0);
+  assert.deepEqual(f.errors,[]);
  }finally{await f.close()}
 });

@@ -11,6 +11,13 @@ test('safe corridor widens from the exit point to the bottom menu corners', () =
   assert.equal(inMenuTriangle(origin, origin, { ...menu, bottom: 50 }), false)
 })
 
+test('the same corridor reaches a menu that opens below the button, to its top corners', () => {
+  const origin = { x: 50, y: 50 }, menu = { left: 0, right: 60, top: 70, bottom: 120 }
+  for (const [x, y, inside] of [[50, 50, true], [25, 60, true], [55, 60, true], [24, 60, false], [56, 60, false], [0, 70, true], [60, 70, true], [50, 49, false], [50, 71, false]]) {
+    assert.equal(inMenuTriangle({ x, y }, origin, menu), inside)
+  }
+})
+
 test('offer stop all only for live agents, not background sessions, terminals or image jobs', () => {
   const others = [{ kind: 'terminal' }, { kind: 'session' }, { kind: 'agent', type: 'image' }]
   assert.deepEqual(runMenuItems(others).map(i => i.path), ['/api/run/pause', '/api/interrupt'])
