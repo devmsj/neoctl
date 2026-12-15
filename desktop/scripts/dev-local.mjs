@@ -36,7 +36,8 @@ await mkdir(path.join(data, 'workspaces'), { recursive: true });
 await mkdir(logs, { recursive: true });
 await cp(nodeSource, path.join(runtime, 'node'), { recursive: true });
 await writeFile(path.join(runtime, 'package.json'), `${JSON.stringify({
-  name: 'neoctl-desktop-local-runtime',
+  // The shell only adopts a runtime directory carrying its own package name (install_path.rs PACKAGE_NAME).
+  name: 'neoctl-desktop-runtime',
   version: '0.0.0',
   private: true,
   dependencies: {
