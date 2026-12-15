@@ -25,6 +25,7 @@ const files = [
   'http-compression.test.mjs',
   'tool-groups.test.mjs',
   'read-write-gate.test.mjs',
+  'package-files.test.mjs',
   'composer-presentation.test.mjs',
   'composer-drafts.test.mjs',
   'session-flag-filter.test.mjs',

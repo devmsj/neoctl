@@ -1,6 +1,6 @@
 {
   "name": "neoctl-web",
-  "version": "0.1.77",
+  "version": "0.1.78",
   "description": "Neo browser workspace with an embedded agent runtime.",
   "type": "module",
   "exports": {
@@ -78,6 +78,7 @@
     "local-resources.mjs",
     "tool-settings.mjs",
     "runtime-workspaces.mjs",
+    "projects-store.mjs",
     "runtime-router-cleanup.mjs",
     "cpa-quota.mjs",
     "memory-monitor.mjs",
