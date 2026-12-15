@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WakeScheduler, type WakeRecipient, type SystemWake } from "../../src/agents/wake-scheduler.js";
@@ -124,4 +124,15 @@ test("a wake that fails before acceptance stays live and is retried without a re
   assert.equal(deliveries, 1); assert.deepEqual(store.list("s").map(r => [r.id, r.status]), [[alarm.id, "scheduled"]]);
   accept = true; time += 29_999; await tick(); assert.equal(deliveries, 1);
   time += 1; await tick(); assert.equal(deliveries, 2); assert.deepEqual(store.list("s").map(r => [r.id, r.status]), [[alarm.id, "fired"]]);
+});
+
+test("a table change before any butler wrote anything creates the butlers root instead of failing", t => {
+  const parent = mkdtempSync(join(tmpdir(), "wake-root-")), root = join(parent, "butlers");
+  const store = new WakeScheduler(root, { recipient: () => ({ status: "pending", reason: "Session is busy." }) }, () => Date.UTC(2026, 0, 1));
+  t.after(() => { store.dispose(); rmSync(parent, { force: true, recursive: true }); });
+  assert.equal(existsSync(root), false);
+  // Deleting a butler nothing was sent to: its counter is dropped although no directory exists yet.
+  store.suppress("fresh");
+  assert.equal(existsSync(join(root, ".butler-wakes.json")), true);
+  assert.doesNotThrow(() => store.forgetSession("fresh"));
 });

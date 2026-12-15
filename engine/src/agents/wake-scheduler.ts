@@ -145,6 +145,9 @@ export class WakeScheduler {
     const draft = structuredClone(this.table);
     change(draft);
     const temp = `${this.file}.${randomUUID()}.tmp`;
+    // The butlers root exists only once a butler has written something; a table change may come first
+    // (deleting a butler that was never sent anything).
+    fs.mkdirSync(this.root, { recursive: true });
     try {
       fs.writeFileSync(temp, JSON.stringify(draft), { flag: "wx", mode: 0o600, flush: true });
       fs.renameSync(temp, this.file);
