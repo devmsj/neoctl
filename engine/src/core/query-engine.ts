@@ -9,7 +9,7 @@ import { PARENT_WAKE_REQUEST_NOTE } from "../agents/parent-wake.js";
 import type { QueryTimingState, TimingRecord, TimingClock } from "./query-timing.js";
 import { InMemoryAppState } from "../app/app-state.js";
 import { InMemoryAppPromptStore, type AppPromptInput, type AppPromptSnapshot, type AppPromptStore } from "../app/app-prompt.js";
-import { AppPromptContextManager, DefaultContextManager, readProjectMemoryDocuments, type ContextManager } from "../context/context-manager.js";
+import { AppPromptContextManager, DefaultContextManager, readProjectMemoryDocumentsAsync, type ContextManager } from "../context/context-manager.js";
 import { AdditionalPromptContextManager } from "../context/context-manager.js";
 import { butlerTools } from "../tools/builtins/butler-tools.js";
 import { wakeHost, type SystemWake } from "../agents/wake-scheduler.js";
@@ -285,7 +285,7 @@ export class QueryEngine {
       context = { ...context, promptSections: sections, systemPrompt: buildEffectiveSystemPrompt(sections) };
     }
     if (!paths) return context;
-    const documents = input.omitProjectMemory ? [] : paths.flatMap(cwd => readProjectMemoryDocuments(cwd));
+    const documents = input.omitProjectMemory ? [] : (await Promise.all(paths.map(cwd => readProjectMemoryDocumentsAsync(cwd)))).flat();
     const { projectMemory, memoryFiles, ...userContext } = context.userContext;
     return {
       ...context,
@@ -1322,7 +1322,7 @@ export class QueryEngine {
       userContext: context.userContext,
       systemContext: context.systemContext,
       userContextPrompt,
-      projectDocuments: this.getWorkspacePaths().flatMap(cwd => readProjectMemoryDocuments(cwd)),
+      projectDocuments: (await Promise.all(this.getWorkspacePaths().map(cwd => readProjectMemoryDocumentsAsync(cwd)))).flat(),
       toolDefinitions,
       commands: [...(this.options.commands ?? [])],
       agents: [...(this.options.agents ?? [])],

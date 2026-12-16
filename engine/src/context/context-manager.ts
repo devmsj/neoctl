@@ -1,5 +1,5 @@
 import { PromptConfigStore } from "./prompt-config.js";
-import { executionExistsSync as existsSync, executionReadFileSync as readFileSync } from "../execution/filesystem.js";
+import { executionExistsSync as existsSync, executionFs, executionReadFileSync as readFileSync } from "../execution/filesystem.js";
 import { join, resolve } from "node:path";
 import type { AppPromptStore } from "../app/app-prompt.js";
 import type { ToolUseContext } from "../tools/tool.js";
@@ -120,15 +120,16 @@ export class DefaultContextManager implements ContextManager {
     ];
 
     const systemPrompt = buildEffectiveSystemPrompt(promptSections, input);
-    const userContext = input.omitProjectMemory ? stripProjectMemory(this.getUserContext(cwd)) : this.getUserContext(cwd);
+    // Omitted memory is not read at all (workspace sessions read their paths' documents themselves).
+    const userContext = input.omitProjectMemory ? {} : await this.getUserContext(cwd);
     const sessionDir = input.toolUseContext?.session?.sessionDir;
     const systemContext = this.getSystemContext(cwd, sessionDir ? resolve(sessionDir) : undefined);
 
     return { systemPrompt, promptSections, userContext, systemContext };
   }
 
-  private getUserContext(cwd: string): UserContext {
-    const memory = readProjectMemory(cwd, this.options.memoryFileNames ?? DEFAULT_MEMORY_FILE_NAMES);
+  private async getUserContext(cwd: string): Promise<UserContext> {
+    const memory = await readProjectMemory(cwd, this.options.memoryFileNames ?? DEFAULT_MEMORY_FILE_NAMES);
     return {
       ...(memory.content ? { projectMemory: memory.content, memoryFiles: memory.files } : {}),
     };
@@ -200,16 +201,28 @@ export function readProjectMemoryDocuments(cwd: string, memoryFileNames: readonl
   return documents;
 }
 
-function readProjectMemory(cwd: string, memoryFileNames: readonly string[]): { content?: string; files?: string[] } {
-  const documents = readProjectMemoryDocuments(cwd, memoryFileNames);
+/**
+ * Same documents as readProjectMemoryDocuments, read concurrently without blocking the event loop. With the container
+ * backend every probe is a round trip to the container, so a synchronous probe per candidate name stalls the server.
+ */
+export async function readProjectMemoryDocumentsAsync(cwd: string, memoryFileNames: readonly string[] = DEFAULT_MEMORY_FILE_NAMES): Promise<ProjectMemoryDocument[]> {
+  const contents = await Promise.all(memoryFileNames.map(async (name) => {
+    const path = join(cwd, name);
+    try { return { name, path, content: (await executionFs.readFile(path, "utf8")).trim() }; }
+    catch (error) {
+      const code = (error as { code?: unknown }).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+      throw error;
+    }
+  }));
+  return contents.filter((document): document is ProjectMemoryDocument => !!document?.content);
+}
+
+async function readProjectMemory(cwd: string, memoryFileNames: readonly string[]): Promise<{ content?: string; files?: string[] }> {
+  const documents = await readProjectMemoryDocumentsAsync(cwd, memoryFileNames);
   const parts = documents.map((document) => `### ${document.name}\n${document.content}`);
   const files = documents.map((document) => document.path);
   return parts.length ? { content: parts.join("\n\n"), files } : {};
-}
-
-function stripProjectMemory(context: UserContext): UserContext {
-  const { projectMemory: _projectMemory, memoryFiles: _memoryFiles, ...rest } = context;
-  return rest;
 }
 
 function formatAppPromptSectionName(title: string | undefined): string {
