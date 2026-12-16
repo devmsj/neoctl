@@ -32,7 +32,8 @@ fn uninstaller_next_to(executable: &Path) -> Result<PathBuf, String> {
     Ok(uninstaller)
 }
 
-fn confirm_and_uninstall(app: &AppHandle) -> Result<(), String> {
+/// The launcher confirms in-page before invoking; this only runs the uninstall.
+fn run_uninstaller(app: &AppHandle) -> Result<(), String> {
     if UNINSTALL_ACTIVE
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
@@ -40,16 +41,6 @@ fn confirm_and_uninstall(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     let _guard = UninstallGuard;
-    let confirmed = rfd::MessageDialog::new()
-        .set_title("卸载 Neo Desktop")
-        .set_description("仅卸载 Neo Desktop 程序，保留数据目录、工作区、配置和日志，不会更改系统的 npm / nvm。\n\n继续后将打开官方卸载向导，并停止本应用托管的服务、退出当前窗口。您仍可在卸载向导中取消卸载；取消后可重新启动 Neo Desktop。\n\n是否继续？")
-        .set_level(rfd::MessageLevel::Warning)
-        .set_buttons(rfd::MessageButtons::OkCancel)
-        .show();
-    if confirmed != rfd::MessageDialogResult::Ok {
-        return Ok(());
-    }
-
     let state = app.state::<crate::DesktopState>();
     let _operation = state
         .operation
@@ -74,28 +65,25 @@ fn confirm_and_uninstall(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Shared by the bootstrap UI and the frontend application menu.
+/// Called by the launcher after its own in-page confirmation. Errors go back
+/// to the page; the application menu only opens the launcher (see open_launcher).
 #[tauri::command]
 pub async fn uninstall_desktop(app: AppHandle) -> Result<(), String> {
-    let result = tauri::async_runtime::spawn_blocking(move || confirm_and_uninstall(&app))
+    tauri::async_runtime::spawn_blocking(move || run_uninstaller(&app))
         .await
         .map_err(|error| format!("卸载任务异常结束：{error}"))
-        .and_then(|result| result);
-    if let Err(error) = &result {
-        rfd::AsyncMessageDialog::new()
-            .set_title("无法卸载 Neo Desktop")
-            .set_description(error)
-            .set_level(rfd::MessageLevel::Error)
-            .set_buttons(rfd::MessageButtons::Ok)
-            .show()
-            .await;
-    }
-    result
+        .and_then(|result| result)
 }
 
 pub fn return_start_page(app: &AppHandle) -> Result<(), String> {
+    open_launcher(app, None)
+}
+
+/// Navigate the main window to the launcher; the launcher acts on the intent
+/// itself (with its own confirmation), nothing is started from here.
+pub fn open_launcher(app: &AppHandle, intent: Option<crate::bootstrap_page::Intent>) -> Result<(), String> {
     let state = app.state::<crate::DesktopState>();
-    let url = crate::bootstrap_page::url();
+    let url = crate::bootstrap_page::url_with_intent(intent);
     state.manual_start.store(true, Ordering::Release);
     app.get_webview_window("main").ok_or("Main window unavailable")?
         .navigate(url).map_err(|error| error.to_string())

@@ -53,6 +53,10 @@ enum WindowAction {
     TogglePin,
     PinState,
     Close,
+    /// The page received `neo:close-requested` and shows its own close panel.
+    ClosePrompt,
+    HideToTray,
+    ExitApp,
     Drag,
     State,
 }
@@ -61,6 +65,19 @@ enum WindowAction {
 async fn window_action(window: WebviewWindow, action: WindowAction) -> Result<bool, String> {
     authorize(&window)?;
     match action {
+        WindowAction::ClosePrompt => {
+            crate::tray::acknowledge_close_prompt();
+            Ok(())
+        }
+        WindowAction::HideToTray => {
+            window.hide().map_err(|error| format!("无法最小化到托盘：{error}"))?;
+            return Ok(false);
+        }
+        // Refusals (operation running, backend not stopped) go back to the page.
+        WindowAction::ExitApp => {
+            crate::tray::exit(window.app_handle())?;
+            return Ok(false);
+        }
         WindowAction::Minimize => window.minimize(),
         WindowAction::ToggleMaximize => {
             if window.is_maximized().map_err(|error| error.to_string())? {
@@ -76,7 +93,7 @@ async fn window_action(window: WebviewWindow, action: WindowAction) -> Result<bo
             return window.is_always_on_top().map_err(|error| error.to_string());
         }
         WindowAction::PinState => return window.is_always_on_top().map_err(|error| error.to_string()),
-        // Keep the existing tray/exit confirmation and managed-process cleanup.
+        // CloseRequested asks the page for its close panel (tray.rs), with managed-process cleanup on exit.
         WindowAction::Close => window.close(),
         WindowAction::Drag => window.start_dragging(),
         WindowAction::State => Ok(()),
@@ -201,10 +218,35 @@ async fn application_action(
     action: ApplicationAction,
 ) -> Result<(), String> {
     authorize(&window)?;
+    use crate::bootstrap_page::Intent;
+    // Update and uninstall are shown and confirmed by the launcher itself.
     match action {
         ApplicationAction::StartPage => crate::uninstall::return_start_page(&app),
-        ApplicationAction::CheckUpdates => crate::updates::check_package_updates(app).await,
-        ApplicationAction::Uninstall => crate::uninstall::uninstall_desktop(app).await,
+        ApplicationAction::CheckUpdates => crate::uninstall::open_launcher(&app, Some(Intent::Update)),
+        ApplicationAction::Uninstall => crate::uninstall::open_launcher(&app, Some(Intent::Uninstall)),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Tone {
+    Info,
+    Error,
+}
+
+fn notice_script(text: &str, tone: Tone) -> String {
+    let detail = serde_json::json!({
+        "text": text,
+        "tone": match tone { Tone::Info => "info", Tone::Error => "error" },
+    });
+    format!("window.dispatchEvent(new CustomEvent('neo:desktop-notice', {{ detail: {detail} }}))")
+}
+
+/// In-page notice shown by the window chrome, instead of a native message box.
+pub fn notify(app: &AppHandle, text: &str, tone: Tone) {
+    if let Some(window) = app.get_webview_window("main") {
+        if let Err(error) = window.eval(notice_script(text, tone)) {
+            eprintln!("Desktop notice failed: {error}");
+        }
     }
 }
 
@@ -266,5 +308,17 @@ mod tests {
                 "{value}"
             );
         }
+    }
+    #[test]
+    fn notice_text_is_json_escaped() {
+        let text = "已保存到：C:\\下载\\a'b\".txt\n')</script>";
+        let script = notice_script(text, Tone::Error);
+        let detail = script
+            .strip_prefix("window.dispatchEvent(new CustomEvent('neo:desktop-notice', { detail: ")
+            .and_then(|rest| rest.strip_suffix(" }))"))
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(detail).unwrap();
+        assert_eq!(value, serde_json::json!({ "text": text, "tone": "error" }));
+        assert!(notice_script("x", Tone::Info).contains("\"tone\":\"info\""));
     }
 }

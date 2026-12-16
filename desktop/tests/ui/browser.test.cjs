@@ -15,7 +15,7 @@ const os = require('node:os');
         window.__TAURI__={core:{invoke:async(name,args)=>{
           window.calls.push(name);window.lastArgs=args;
           if(name==='bootstrap_state')return {installed,auto_launch:false,install_dir:installed?'D:\\Runtime':null,default_install_dir:'D:\\Runtime',web_version:'0.1.23',core_version:'0.2.47'};
-          if(name==='runtime_status')return window.running;
+          if(name==='runtime_status')return window.running;if(name==='check_updates')return {web:{current:'0.1.23',latest:'0.1.24',available:true},core:{current:'0.2.47',latest:'0.2.48',available:true}};
           if(name==='start_backend')window.running=true;
           if(name==='stop_backend')window.running=false;
           if(name==='install_runtime'||name==='update_runtime')return new Promise((resolve,reject)=>{window.finishOperation={resolve,reject}});
@@ -41,7 +41,7 @@ const os = require('node:os');
         assert.equal(await page.locator('#runtimeIndicator').getAttribute('data-running'),'true');
         // Entry navigates away after 2s; tested separately in spotlight-browser.
 
-        await page.locator('#stopBackend').click();await page.waitForFunction(()=>document.querySelector('#runtimeIndicator').dataset.running==='false');
+        await page.locator('#stopBackend').click();await page.locator('#stopBackend').click();await page.waitForFunction(()=>document.querySelector('#runtimeIndicator').dataset.running==='false');
         assert.equal(await page.locator('#runtimeIndicator').getAttribute('data-running'),'false');
         await page.locator('#updateRuntime').click();
       } else {
@@ -52,8 +52,11 @@ const os = require('node:os');
       await page.waitForFunction(()=>!!window.finishOperation);
       await page.evaluate(()=>testEvents['install-progress']({payload:{percent:42,stage:'安装依赖',message:'正在安装…',log:'[runtime] preparing dependencies\n[download] verified package\n<raw text remains safe>'}}));
       assert.equal(await page.locator('#progressTrack').getAttribute('aria-valuenow'),'42');
-      assert.equal(await page.locator('#logDetails').evaluate(e=>e.open),false);
-       await page.locator('#logDetails summary').click();
+      // A live tail: a few lines while running, no disclosure to open.
+      assert.equal(await page.locator('#logDetails').getAttribute('data-expanded'),'false');
+      assert.ok(await page.locator('#installLog').evaluate(e=>e.clientHeight<=60));
+      await page.locator('#installLog').hover();await page.waitForTimeout(600);
+      assert.ok(await page.locator('#installLog').evaluate(e=>e.clientHeight>54||e.scrollHeight<=54));
       assert.equal(await page.locator('#installLog raw').count(),0);
       await page.setViewportSize({width:888,height:700});await page.waitForTimeout(320);
       await page.screenshot({path:path.join(os.tmpdir(),`neo-launcher-progress-${installed?'update':'install'}.png`)});
@@ -66,10 +69,8 @@ const os = require('node:os');
       assert.match(await page.locator('#installLog').innerText(),/Network unavailable/);
       await page.setViewportSize({width:520,height:420});
       await page.screenshot({path:path.join(os.tmpdir(),`neo-launcher-error-${installed?'update':'install'}.png`)});
-      await page.locator('#logDetails summary').focus();await page.keyboard.press('Space');
-      assert.equal(await page.locator('#logDetails').evaluate(e=>e.open),false);
-      await page.keyboard.press('Space');
-      assert.equal(await page.locator('#logDetails').evaluate(e=>e.open),true);
+      assert.equal(await page.locator('#logDetails').getAttribute('data-expanded'),'true','a failure opens the full log');
+      assert.equal(await page.locator('#logDetails summary').count(),0);
       await page.locator('#sourceButton').click();
       assert.equal(await page.locator('#sourceMenu').isVisible(),true);
       assert.equal(await page.locator('#sourceMenu button').count(),3);

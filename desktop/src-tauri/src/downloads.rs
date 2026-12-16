@@ -63,18 +63,12 @@ fn handle(webview: Webview, event: DownloadEvent<'_>) -> bool {
             } else {
                 "下载未完成或已取消，请检查链接是否过期及网络状态后重试。".into()
             };
-            tauri::async_runtime::spawn(async move {
-                rfd::AsyncMessageDialog::new()
-                    .set_title(if success {
-                        "下载完成"
-                    } else {
-                        "下载未完成"
-                    })
-                    .set_description(description)
-                    .set_buttons(rfd::MessageButtons::Ok)
-                    .show()
-                    .await;
-            });
+            use crate::desktop_chrome::{notify, Tone};
+            notify(
+                webview.app_handle(),
+                &description,
+                if success { Tone::Info } else { Tone::Error },
+            );
             true
         }
         _ => false,

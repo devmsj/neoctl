@@ -48,14 +48,21 @@
       .app svg { width:17px; height:17px; }
       /* Same computed surface, rows and divider as the web session context menu (web/src/components/SessionContextMenu.vue),
          from the tokens the page passes in; the light-DOM sharp-corner reset does not reach this shadow root, so corners are set here. */
-      .menu { position:absolute; left:12px; bottom:52px; width:208px; padding:5px; border:var(--appearance-border-width, 1px) solid var(--chrome-line, #8884); border-radius:0; background:var(--neo-menu-background, var(--chrome-surface, #fff)); box-shadow:0 6px 20px #0003; color:var(--chrome-text, var(--ink, #333)); font:12px/1.5 var(--chrome-sans, system-ui, sans-serif); pointer-events:auto; }
-      .menu button { display:flex; justify-content:flex-start; gap:9px; width:100%; min-height:32px; padding:7px 10px; border-radius:0; color:var(--chrome-text, var(--ink, #333)); text-align:left; transition:none; }
-      .menu button:focus-visible { background:var(--chrome-hover, #8882); outline:2px solid var(--line, var(--chrome-line, #8884)); outline-offset:3px; }
+      .menu { position:absolute; left:12px; bottom:52px; }
+      .menu, .close-menu { width:208px; padding:5px; border:var(--appearance-border-width, 1px) solid var(--chrome-line, #8884); border-radius:0; background:var(--neo-menu-background, var(--chrome-surface, #fff)); box-shadow:0 6px 20px #0003; color:var(--chrome-text, var(--ink, #333)); font:12px/1.5 var(--chrome-sans, system-ui, sans-serif); pointer-events:auto; }
+      .menu button, .close-menu button { display:flex; justify-content:flex-start; gap:9px; width:100%; min-height:32px; padding:7px 10px; border-radius:0; color:var(--chrome-text, var(--ink, #333)); text-align:left; transition:none; }
+      .menu button:focus-visible, .close-menu button:focus-visible { background:var(--chrome-hover, #8882); outline:2px solid var(--line, var(--chrome-line, #8884)); outline-offset:3px; }
       .menu [data-theme-cycle] { color:var(--chrome-accent); }
       .menu hr { border:0; border-top:1px solid var(--chrome-line-soft, var(--chrome-line, #8884)); margin:4px 2px; }
       .menu { max-height:calc(100dvh - 64px); overflow-y:auto; }
-      .menu button:last-child { color:var(--chrome-danger, #b66d7b); }
-      .error { position:absolute; left:52px; bottom:14px; max-width:min(420px, calc(100vw - 72px)); padding:7px 10px; border:1px solid var(--chrome-line, #8884); border-radius:5px; background:var(--chrome-surface, var(--surface, #fff)); color:var(--chrome-danger, #b66d7b); pointer-events:auto; line-height:1.6; }
+      .menu button:last-child, .close-menu button:last-child { color:var(--chrome-danger, #b66d7b); }
+      /* Close choices, anchored under the window close button. */
+      .close-menu { position:absolute; top:36px; right:6px; }
+      .close-menu .heading { min-height:32px; padding:7px 10px; color:var(--chrome-muted, var(--muted, #737983)); }
+      .close-menu button span { display:grid; }
+      .close-menu small { color:var(--chrome-muted, var(--muted, #737983)); font-size:12px; }
+      .notice { position:absolute; left:52px; bottom:14px; max-width:min(420px, calc(100vw - 72px)); padding:7px 10px; border:1px solid var(--chrome-line, #8884); border-radius:5px; background:var(--chrome-surface, var(--surface, #fff)); color:var(--chrome-text, var(--ink, #333)); pointer-events:auto; line-height:1.6; cursor:default; }
+      .notice[data-tone=error] { color:var(--chrome-danger, #b66d7b); }
       @media(max-width:820px) { .app { bottom:auto; top:4px; left:8px; width:28px; height:28px; } .drag { left:42px; } .menu { top:38px; bottom:auto; left:8px; } }
       /* A folded or hidden session list leaves no footer to hold the app button: it moves to the title bar. */
       :host-context([data-controls-left=false]) .app, :host-context([data-navigation-collapsed]) .app { bottom:auto; top:4px; left:8px; width:28px; height:28px; }
@@ -70,7 +77,12 @@
       <button type="button" class="accent-control" data-pin-action hidden aria-pressed="false" data-tooltip="窗口置顶" aria-label="窗口置顶">${svg('pin')}</button>
       <button type="button" data-window="minimize" data-tooltip="最小化" aria-label="最小化">${svg('minimize')}</button>
       <button type="button" data-window="toggle_maximize" data-tooltip="最大化" aria-label="最大化">${svg('maximize')}</button>
-      <button type="button" class="close" data-window="close" data-tooltip="关闭" aria-label="关闭">${svg('close')}</button>
+      <button type="button" class="close" data-window="close" data-tooltip="关闭" aria-label="关闭" aria-expanded="false">${svg('close')}</button>
+    </div>
+    <div class="close-menu" role="menu" aria-label="关闭 Neo" hidden>
+      <div class="heading" aria-hidden="true">关闭 Neo</div>
+      <button type="button" role="menuitem" data-close="hide_to_tray"><span>最小化到托盘<small>后台任务继续运行</small></span></button>
+      <button type="button" role="menuitem" data-close="exit_app"><span>退出应用<small>停止后台与进行中的任务</small></span></button>
     </div>
     <button class="app" type="button" aria-label="应用菜单" data-tooltip="应用" aria-haspopup="menu" aria-expanded="false">${svg('app')}</button>
     <div class="menu" role="menu" aria-label="应用" hidden>
@@ -81,12 +93,14 @@
       <button type="button" role="menuitem" data-theme-cycle hidden></button>
       <hr data-workspace-menu hidden />
       <button type="button" role="menuitem" data-app="start_page">${svg('home')}<span>返回启动页</span></button>
-      <button type="button" role="menuitem" data-app="check_updates">${svg('update')}<span>检查核心与 Web 更新</span></button>
+      <button type="button" role="menuitem" data-app="check_updates">${svg('update')}<span>检查更新</span></button>
       <button type="button" role="menuitem" data-app="uninstall">${svg('uninstall')}<span>卸载 Neo Desktop</span></button>
-    </div><div class="error" role="status" hidden></div>`;
+    </div><div class="notice" role="status" hidden></div>`;
     document.body.append(host);
-    const menu = shadow.querySelector('.menu'), app = shadow.querySelector('.app'), error = shadow.querySelector('.error');
-    const setOpen = open => { menu.hidden = !open; app.setAttribute('aria-expanded', String(open)); };
+    const menu = shadow.querySelector('.menu'), app = shadow.querySelector('.app'), notice = shadow.querySelector('.notice');
+    const closeMenu = shadow.querySelector('.close-menu'), closeButton = shadow.querySelector('[data-window=close]');
+    const setCloseOpen = open => { closeMenu.hidden = !open; closeButton.setAttribute('aria-expanded', String(open)); };
+    const setOpen = open => { if (open) setCloseOpen(false); menu.hidden = !open; app.setAttribute('aria-expanded', String(open)); };
     const settingsAction = shadow.querySelector('[data-settings-action]');
     settingsAction.addEventListener('click', () => { setOpen(false); window.dispatchEvent(new Event('neo:open-settings')); });
     shadow.querySelectorAll('[data-navigate]').forEach(button => button.addEventListener('click', () => {
@@ -132,8 +146,18 @@
     });
     new MutationObserver(syncThemeAction).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-appearance-mode', 'data-neo-theme-ready', 'data-neo-panel', 'data-controls-open', 'data-controls-left'] });
     syncThemeAction();
-    let errorTimer, resizeTimer;
-    const showError = value => { error.textContent = String(value); error.hidden = false; clearTimeout(errorTimer); errorTimer = setTimeout(() => { error.hidden = true; }, 7000); };
+    let noticeTimer, resizeTimer;
+    const showNotice = (value, tone) => {
+      notice.textContent = String(value); notice.dataset.tone = tone === 'error' ? 'error' : 'info'; notice.hidden = false;
+      clearTimeout(noticeTimer); noticeTimer = setTimeout(() => { notice.hidden = true; }, 7000);
+    };
+    const showError = value => showNotice(value, 'error');
+    notice.addEventListener('click', () => { clearTimeout(noticeTimer); notice.hidden = true; });
+    // Desktop events (downloads, tray exit refusals) arrive as in-page notices, never native message boxes.
+    window.addEventListener('neo:desktop-notice', event => {
+      const { text, tone } = event.detail || {};
+      if (text) showNotice(text, tone);
+    });
     const setPinned = value => {
       pinAction.setAttribute('aria-pressed', String(value));
       pinAction.dataset.tooltip = pinAction.ariaLabel = value ? '取消置顶' : '窗口置顶';
@@ -178,7 +202,22 @@
       try { setMaximized(await invoke('plugin:desktop-chrome|window_action', { action })); }
       catch (e) { showError(e); }
     };
-    shadow.querySelectorAll('[data-window]').forEach(button => button.addEventListener('click', () => windowAction(button.dataset.window)));
+    shadow.querySelectorAll('[data-window]').forEach(button => button.addEventListener('click', () => {
+      // A second click on close cancels the open close panel.
+      if (button === closeButton && !closeMenu.hidden) { setCloseOpen(false); return; }
+      void windowAction(button.dataset.window);
+    }));
+    // The shell asks before closing; acknowledge at once so it skips its fallback dialog.
+    window.addEventListener('neo:close-requested', () => {
+      invoke('plugin:desktop-chrome|window_action', { action: 'close_prompt' }).catch(showError);
+      setOpen(false); setCloseOpen(true);
+      closeMenu.querySelector('button').focus();
+    });
+    closeMenu.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', async () => {
+      setCloseOpen(false);
+      try { await invoke('plugin:desktop-chrome|window_action', { action: button.dataset.close }); }
+      catch (e) { showError(e); }
+    }));
     const drag = shadow.querySelector('.drag');
     drag.addEventListener('mousedown', event => { if (event.button === 0 && event.detail === 1) { event.preventDefault(); void windowAction('drag'); } });
     drag.addEventListener('dblclick', event => { if (event.button === 0) void windowAction('toggle_maximize'); });
@@ -186,15 +225,28 @@
     app.addEventListener('keydown', event => { if (event.key === 'ArrowDown') { event.preventDefault(); event.stopPropagation(); setOpen(true); menu.querySelector('button:not([hidden])').focus(); } });
     shadow.querySelectorAll('[data-app]').forEach(button => button.addEventListener('click', async () => {
       setOpen(false); button.disabled = true;
+      // Every entry opens the launcher (update and uninstall are confirmed there).
       try {
         const action = button.dataset.app;
-        if (action === 'start_page' || action === 'uninstall') await guardedLeave(action, () => invoke('plugin:desktop-chrome|application_action', { action }));
-        else await invoke('plugin:desktop-chrome|application_action', { action });
+        await guardedLeave(action, () => invoke('plugin:desktop-chrome|application_action', { action }));
       }
       catch (e) { showError(e); }
       finally { button.disabled = false; }
     }));
-    document.addEventListener('pointerdown', event => { if (!event.composedPath().includes(host)) setOpen(false); });
+    document.addEventListener('pointerdown', event => {
+      const path = event.composedPath();
+      if (!path.includes(host)) setOpen(false);
+      if (!path.includes(closeMenu) && !path.includes(closeButton)) setCloseOpen(false);
+    });
+    // Runs before page handlers: Escape here only cancels closing (it must not also reach the workspace).
+    window.addEventListener('keydown', event => {
+      if (closeMenu.hidden || event.isComposing || event.keyCode === 229) return;
+      if (!['Escape', 'ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault(); event.stopImmediatePropagation();
+      if (event.key === 'Escape') { setCloseOpen(false); closeButton.focus(); return; }
+      const items = [...closeMenu.querySelectorAll('button')], index = items.indexOf(shadow.activeElement);
+      items[event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : index < 0 ? 0 : (index + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+    }, true);
     document.addEventListener('keydown', event => {
       if (menu.hidden || event.isComposing || event.keyCode === 229 || event.target?.composing) return;
       if (event.key === 'Escape') { setOpen(false); app.focus(); }

@@ -27,8 +27,8 @@ pub fn inspect(path: &Path) -> Result<DirectoryState, String> {
     })
 }
 
-/// Only invoked after the native dialog explicitly lists this exact directory
-/// and warns that sessions, settings and workspaces in it will be deleted.
+/// Only invoked after the launcher's in-page confirmation explicitly lists this
+/// exact directory and warns that sessions, settings and workspaces in it will be deleted.
 pub fn clear_confirmed(path: &Path) -> Result<(), String> {
     super::install_path::validate_location(path)?;
     let _gate = super::directory_gate::acquire(path)?;

@@ -34,9 +34,10 @@ function harness(options = {}) {
   document.querySelectorAll = () => ['readyView', 'progressView', 'launchView'].map(element);
   const window = element('window');
   window.__TAURI__ = options.noApi ? undefined : {
-    core: { async invoke(name, args) { calls.push({ name, args }); if (options.invoke) { const result = options.invoke(name, args); if (result !== undefined) return result; } if (name === 'bootstrap_state') return options.state || { default_install_dir: 'C:\\Neo', installed: false }; return null; } },
+    core: { async invoke(name, args) { calls.push({ name, args }); if (options.invoke) { const result = options.invoke(name, args); if (result !== undefined) return result; } if (name === 'bootstrap_state') return options.state || { default_install_dir: 'C:\\Neo', installed: false }; if (name === 'check_updates') return options.updates || { web: { current: '0.1.10', latest: '0.1.11', available: true }, core: { current: '0.2.36', latest: '0.2.37', available: true } }; return null; } },
     event: { async listen(name, fn) { if (options.listen) await options.listen(name); events.set(name, fn); return () => { events.delete(name); removals++; }; } },
   };
+  if (options.search) window.location = { search: options.search, pathname: '/index.html' };
   const intervals = new Set();
   const setInterval = (fn) => { intervals.add(fn); return fn; };
   const clearInterval = (fn) => intervals.delete(fn);
@@ -58,7 +59,7 @@ test('install event estimate, bounded values, collapsed logs, failure and retry'
   const job = deferred();
   const h = harness({ invoke: (name) => name === 'install_runtime' ? job.promise : undefined }); await tick();
   const pending = h.element('installForm').emit('submit');
-  assert.equal(h.element('logDetails').open, false);
+  assert.equal(h.element('logDetails').dataset.expanded, 'false');
   h.events.get('install-progress')({ payload: { percent: 42, stage: '安装依赖', log: '<b>raw</b>' } });
   assert.equal(h.element('progressBar').style.transform, 'scaleX(0.42)');
   assert.match(h.element('progressTrack').attributes['aria-valuetext'], /安装依赖，42%/);
@@ -171,12 +172,13 @@ test('installed startup page updates Web and Core with backend stopped', async (
   assert.equal(h.document.body.dataset.state, 'ready');
   assert.match(h.element('versionStatus').textContent, /Web 0\.1\.11 \/ Core 0\.2\.37/);
 });
-test('running backend can request update; native command owns confirmation and restart', async () => {
+test('running backend can update; the page states the restart up front instead of a native confirmation', async () => {
   const h = harness({ state: { installed: true, auto_launch: false, install_dir: 'D:\\Existing' }, invoke(name) {
     if (name === 'runtime_status') return true;
     if (name === 'update_runtime') return { web_version: '1.0.0', core_version: '2.0.0', cleanup_pending: [] };
   } }); await tick();
   assert.equal(h.element('updateRuntime').disabled, false);
+  assert.equal(h.element('updateNote').hidden, false);
   await h.element('updateRuntime').emit('click');
   assert.equal(h.calls.filter(c => c.name === 'update_runtime').length, 1);
   assert.equal(h.element('enterButton').disabled, false);
@@ -210,7 +212,7 @@ test('startup retries interrupted cleanup without invoking install or update', a
 test('first install explains latest Web and compatible Core before invoking installation', async () => {
   const job = deferred();
   const h = harness({ invoke: (name) => name === 'install_runtime' ? job.promise : undefined }); await tick();
-  assert.match(h.element('readyMessage').textContent, /^首次安装需联网。$/);
+  assert.match(h.element('readyMessage').textContent, /^首次安装需要联网/);
   assert.equal(h.element('backendControls').hidden, true);
   const pending = h.element('installForm').emit('submit');
   assert.equal(h.document.body.dataset.state, 'installing');
@@ -329,6 +331,10 @@ test('nonempty default directory requires explicit clearing and verifies empty b
   assert.equal(h.element('installButton').disabled, true);
   assert.equal(h.element('clearInstallDirectory').hidden, false);
   assert.equal(h.calls.some(c => c.name === 'install_runtime'), false);
+  // The first click only states the consequence; the second one clears.
+  await h.element('clearInstallDirectory').emit('click');
+  assert.equal(h.calls.some(c => c.name === 'clear_install_directory'), false);
+  assert.match(h.element('clearLabel').textContent, /永久删除/);
   await h.element('clearInstallDirectory').emit('click');
   assert.equal(h.element('installButton').disabled, false);
   assert.match(h.element('readyMessage').textContent, /已验证目录为空且可写/);
@@ -340,12 +346,38 @@ test('cancelled or failed clear never enables installation or reports success', 
       if (name === 'clear_install_directory') return typeof failure === 'function' ? failure() : failure;
     } }); await tick();
     await h.element('clearInstallDirectory').emit('click');
+    await h.element('clearInstallDirectory').emit('click');
     assert.equal(h.element('installButton').disabled, true);
     assert.equal(h.calls.some(c => c.name === 'install_runtime'), false);
     assert.doesNotMatch(h.element('readyMessage').textContent, /已验证目录为空/);
   }
 });
 
+test('workbench intents open the launcher on updates or uninstall instead of auto-entering', async () => {
+  const installed = { installed: true, auto_launch: true, install_dir: 'D:\\Existing', web_version: '0.1.10', core_version: '0.2.36' };
+  const update = harness({ search: '?intent=update', state: installed }); await tick();
+  assert.equal(update.calls.some(c => c.name === 'launch_runtime'), false);
+  assert.equal(update.calls.filter(c => c.name === 'check_updates').length, 1);
+  assert.match(update.element('webVersion').textContent, /0\.1\.10\s+→\s+0\.1\.11/);
+  assert.equal(update.element('updateRuntime').hidden, false);
+  const latest = harness({ state: { ...installed, auto_launch: false }, updates: { web: { current: '0.1.10', latest: '0.1.10', available: false }, core: { current: '0.2.36', latest: '0.2.36', available: false } } }); await tick();
+  assert.equal(latest.element('updateStatus').textContent, '已是最新版本');
+  assert.equal(latest.element('updateRuntime').hidden, true);
+  const remove = harness({ search: '?intent=uninstall', state: installed, invoke: name => name === 'uninstall_desktop' ? Promise.reject('未找到卸载器') : undefined }); await tick();
+  assert.equal(remove.document.body.dataset.state, 'uninstall');
+  assert.equal(remove.calls.some(c => ['launch_runtime', 'uninstall_desktop'].includes(c.name)), false);
+  await remove.element('confirmUninstall').emit('click');
+  assert.match(remove.element('uninstallMessage').textContent, /未找到卸载器/);
+  await remove.element('cancelUninstall').emit('click');
+  assert.equal(remove.document.body.dataset.state, 'ready');
+});
+test('stopping the backend takes a second click that states the consequence', async () => {
+  const h = harness({ state: { installed: true, auto_launch: false, install_dir: 'D:\\Existing' }, invoke: name => name === 'runtime_status' ? true : undefined }); await tick();
+  await h.element('stopBackend').emit('click');
+  assert.equal(h.calls.some(c => c.name === 'stop_backend'), false);
+  await h.element('stopBackend').emit('click');
+  assert.equal(h.calls.filter(c => c.name === 'stop_backend').length, 1);
+});
 test('ready branding is Neo Desktop and removed management UI has no handlers', () => {
  const html=readFileSync(__dirname+'/../../ui/index.html','utf8');
  assert.doesNotMatch(html,/id="(?:managementMenu|dataLocation|versionBadges)"/);

@@ -207,6 +207,7 @@ fn inspect_install_directory(
     Ok(result)
 }
 
+/// The launcher lists the directory contents and confirms in-page before invoking.
 #[tauri::command]
 async fn clear_install_directory(app: AppHandle, install_dir: String) -> Result<bool, String> {
     if read_optional_desktop_config(&app)?.is_some() {
@@ -216,12 +217,6 @@ async fn clear_install_directory(app: AppHandle, install_dir: String) -> Result<
     let contents = install_preflight::inspect(&root)?;
     if !contents.nonempty {
         return Ok(true);
-    }
-    let accepted=rfd::AsyncMessageDialog::new().set_title("清空后重新安装")
-        .set_description(format!("将永久删除此目录内的全部内容：\n{}\n\n包括会话、配置、工作区及其他文件，无法恢复。请先备份。\n现有内容：{}\n\n如需保留内容请选择取消并换一个目录。确认清空？",root.display(),contents.entries.iter().take(12).cloned().collect::<Vec<_>>().join("、")))
-        .set_buttons(rfd::MessageButtons::OkCancel).show().await==rfd::MessageDialogResult::Ok;
-    if !accepted {
-        return Ok(false);
     }
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<DesktopState>();
@@ -262,19 +257,7 @@ fn validate_registry_mode(value: Option<String>) -> Result<String, String> {
 async fn update_runtime(app: AppHandle, registry_mode: Option<String>, retry: Option<bool>) -> Result<RuntimeVersions, String> {
     let registry_mode = validate_registry_mode(registry_mode)?;
     if runtime_control::attached_target(&app).is_some() { return Err("开发服务不能从调试壳更新".into()); }
-    if runtime_control::runtime_status(app.clone()).await
-        && rfd::AsyncMessageDialog::new()
-            .set_title("更新 Web 和 Core")
-            .set_description(
-                "下载期间后台保持运行。新版本准备完成后将停止后台任务并重启，确认更新？",
-            )
-            .set_buttons(rfd::MessageButtons::OkCancel)
-            .show()
-            .await
-            != rfd::MessageDialogResult::Ok
-    {
-        return Err("已取消更新，后台未停止".into());
-    }
+    // The launcher confirms in-page (backend restarts after download) before invoking.
     tauri::async_runtime::spawn_blocking(move || {
         let config = read_desktop_config(&app)?;
         install_runtime_blocking(
@@ -1039,7 +1022,7 @@ pub fn run() {
             cleanup_runtime,
             launch_runtime,
             uninstall::uninstall_desktop,
-            updates::check_package_updates,
+            updates::check_updates,
             runtime_control::runtime_status,
             runtime_control::start_backend,
             runtime_control::stop_backend,

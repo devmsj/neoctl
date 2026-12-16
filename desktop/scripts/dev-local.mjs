@@ -30,7 +30,11 @@ await pack(engineRoot, enginePackage);
 await pack(webRoot, webPackage);
 
 console.log(`[desktop:dev] preparing isolated runtime at ${runtimeRoot}`);
-await rm(runtime, { recursive: true, force: true });
+// A leftover release pointer from an earlier in-app update would make the shell run that release
+// and delete this fresh runtime as legacy, so all release state is reset with it.
+for (const name of ['runtime', 'releases', '.neo-updater', '.runtime-staging', '.runtime-previous']) {
+  await rm(path.join(runtimeRoot, name), { recursive: true, force: true });
+}
 await mkdir(runtime, { recursive: true });
 await mkdir(path.join(data, 'workspaces'), { recursive: true });
 await mkdir(logs, { recursive: true });

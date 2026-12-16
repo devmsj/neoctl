@@ -53,16 +53,7 @@ pub async fn start_backend(app: AppHandle, window: WebviewWindow) -> Result<(), 
 #[tauri::command]
 pub async fn stop_backend(app: AppHandle) -> Result<(), String> {
     if attached_target(&app).is_some() { return Err("不能从调试壳停止外部开发服务".into()); }
-    if rfd::AsyncMessageDialog::new()
-        .set_title("关闭核心和后台")
-        .set_description("正在运行的任务会中断，关闭后不能进入应用。是否继续？")
-        .set_buttons(rfd::MessageButtons::OkCancel)
-        .show()
-        .await
-        != rfd::MessageDialogResult::Ok
-    {
-        return Ok(());
-    }
+    // The launcher confirms in-page (running tasks are interrupted) before invoking.
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<crate::DesktopState>();
         let _guard = state.operation.lock().map_err(|_| "操作锁错误")?;

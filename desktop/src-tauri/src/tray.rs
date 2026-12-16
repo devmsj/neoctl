@@ -1,12 +1,40 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
 use tauri::{
     menu::MenuBuilder,
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager,
 };
+use crate::desktop_chrome::{notify, Tone};
+// Set while a close request is waiting for the page or the fallback dialog,
+// so repeated close clicks never stack prompts.
 static PROMPT_OPEN: AtomicBool = AtomicBool::new(false);
+static CLOSE_ACK: AtomicBool = AtomicBool::new(false);
+const CLOSE_EVENT: &str = "window.dispatchEvent(new Event('neo:close-requested'))";
+const CLOSE_ACK_TIMEOUT: Duration = Duration::from_millis(1500);
+const BUSY: &str = "正在安装、更新或清理，请完成后退出；可以最小化到托盘。";
 const MINIMIZE: &str = "最小化到托盘";
 const EXIT: &str = "直接退出";
+
+/// The window chrome shows its own close panel (`window_action` `close_prompt`).
+pub fn acknowledge_close_prompt() {
+    CLOSE_ACK.store(true, Ordering::Release);
+}
+
+fn wait_for_close_ack(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if CLOSE_ACK.load(Ordering::Acquire) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
 
 #[derive(Debug, PartialEq)]
 enum CloseAction {
@@ -38,26 +66,25 @@ fn restore(app: &AppHandle) {
         let _ = window.set_focus();
     }
 }
-fn exit(app: &AppHandle) {
+/// Stop the managed backend and exit. A refusal is returned for the caller to show.
+pub fn exit(app: &AppHandle) -> Result<(), String> {
     if let Some(state) = app.try_state::<crate::DesktopState>() {
         let Ok(_operation) = state.operation.try_lock() else {
-            rfd::MessageDialog::new()
-                .set_title("操作尚未完成")
-                .set_description("正在安装、更新或清理，请完成后退出；可以最小化到托盘。")
-                .show();
-            return;
+            return Err(BUSY.into());
         };
-        if let Err(error) = crate::stop_existing_child(&state.child) {
-            rfd::MessageDialog::new()
-                .set_title("后台尚未停止")
-                .set_description(error)
-                .show();
-            return;
-        }
+        crate::stop_existing_child(&state.child)
+            .map_err(|error| format!("后台尚未停止：{error}"))?;
         app.exit(0);
-        return;
+        return Ok(());
     }
     app.exit(0);
+    Ok(())
+}
+fn exit_from_tray(app: &AppHandle) {
+    if let Err(error) = exit(app) {
+        restore(app);
+        notify(app, &error, Tone::Error);
+    }
 }
 pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
     let menu = MenuBuilder::new(app)
@@ -71,7 +98,7 @@ pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-open" => restore(app),
-            "tray-exit" => exit(app),
+            "tray-exit" => exit_from_tray(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -149,6 +176,23 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         let app = window.app_handle().clone();
         tauri::async_runtime::spawn(async move {
             let _guard = PromptGuard;
+            // Ask the page first; the window chrome acknowledges and shows its
+            // close panel. A page that is not loaded or hung never answers.
+            CLOSE_ACK.store(false, Ordering::Release);
+            let asked = app.get_webview_window("main").is_some_and(|window| {
+                if window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(true) {
+                    restore(&app);
+                }
+                window.eval(CLOSE_EVENT).is_ok()
+            });
+            if asked
+                && tauri::async_runtime::spawn_blocking(|| wait_for_close_ack(CLOSE_ACK_TIMEOUT))
+                    .await
+                    .unwrap_or(false)
+            {
+                return;
+            }
+            // Fallback only: without it an unresponsive page could never be closed.
             let result = rfd::AsyncMessageDialog::new()
                 .set_title("关闭 Neo")
                 .set_description(
@@ -173,7 +217,15 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
                         }
                     }
                 }
-                CloseAction::Exit => exit(&app),
+                CloseAction::Exit => {
+                    if let Err(error) = exit(&app) {
+                        rfd::AsyncMessageDialog::new()
+                            .set_title("无法退出")
+                            .set_description(error)
+                            .show()
+                            .await;
+                    }
+                }
                 CloseAction::Cancel => {}
             }
         });
@@ -200,5 +252,18 @@ mod tests {
         assert_eq!(close_action(No), CloseAction::Exit);
         assert_eq!(close_action(Cancel), CloseAction::Cancel);
         assert_eq!(close_action(Ok), CloseAction::Cancel);
+    }
+    #[test]
+    fn close_request_waits_for_page_acknowledgement_then_falls_back() {
+        CLOSE_ACK.store(false, Ordering::Release);
+        let started = Instant::now();
+        assert!(!wait_for_close_ack(Duration::from_millis(80)));
+        assert!(started.elapsed() >= Duration::from_millis(80));
+        let waiter = std::thread::spawn(|| wait_for_close_ack(Duration::from_secs(5)));
+        std::thread::sleep(Duration::from_millis(30));
+        acknowledge_close_prompt();
+        assert!(waiter.join().unwrap());
+        CLOSE_ACK.store(false, Ordering::Release);
+        assert!(CLOSE_EVENT.contains("'neo:close-requested'"));
     }
 }

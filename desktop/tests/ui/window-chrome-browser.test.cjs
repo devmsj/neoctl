@@ -92,6 +92,72 @@ const path = require('node:path');
     await frame.evaluate(()=>{window.__TAURI_INTERNALS__={invoke:async()=>false}});
     await frame.addScriptTag({path:path.join(__dirname,'../../ui/window-chrome.js')});
     assert.deepEqual(await frame.evaluate(()=>({chrome:document.querySelectorAll('neo-window-chrome').length,desktop:'neoDesktop' in document.documentElement.dataset,padding:document.body.style.paddingTop})),{chrome:0,desktop:false,padding:''});
-    console.log('PASS desktop chrome commands, menu keyboard, responsive hit areas, none in embedded frames');
+    // In-page close panel and notices replace native message boxes.
+    const closePage=await browser.newPage({viewport:{width:888,height:788}});
+    await closePage.setContent('<main id="app"></main>');
+    await closePage.evaluate(()=>{
+      const root=document.documentElement.style;root.setProperty('--chrome-text','rgb(10, 20, 30)');root.setProperty('--chrome-danger','rgb(200, 0, 0)');root.setProperty('--chrome-muted','rgb(90, 90, 90)');
+      window.calls=[];window.pageKeys=0;window.leaveAllowed=false;
+      window.addEventListener('keydown',()=>window.pageKeys++);
+      window.addEventListener('neo:before-leave',e=>e.detail.waitUntil(Promise.resolve(window.leaveAllowed)));
+      window.__TAURI_INTERNALS__={invoke:async(command,args)=>{window.calls.push({command,...args});if(args.action==='exit_app')throw '正在安装、更新或清理，请完成后退出；可以最小化到托盘。';return false}};
+    });
+    await closePage.addScriptTag({path:path.join(__dirname,'../../ui/window-chrome.js')});
+    const shadowEval=fn=>closePage.evaluate(`(${fn})(document.querySelector('neo-window-chrome').shadowRoot)`);
+    const actions=()=>closePage.evaluate(()=>window.calls.map(c=>c.action).filter(Boolean));
+    const panelOpen=()=>shadowEval(s=>!s.querySelector('.close-menu').hidden);
+    const requestClose=()=>closePage.evaluate(()=>window.dispatchEvent(new Event('neo:close-requested')));
+    await requestClose();
+    assert.ok((await actions()).includes('close_prompt'),'the page acknowledges the close request');
+    assert.equal(await panelOpen(),true);
+    const panel=await shadowEval(s=>{const m=s.querySelector('.close-menu'),c=s.querySelector('[data-window=close]').getBoundingClientRect(),r=m.getBoundingClientRect(),rows=[...m.querySelectorAll('button')],st=getComputedStyle(m),row=getComputedStyle(rows[0]);
+      return {text:m.innerText.replace(/\s+/g,' ').trim(),below:r.top>=c.bottom,right:Math.round(innerWidth-r.right),focus:s.activeElement?.dataset.close,expanded:s.querySelector('[data-window=close]').getAttribute('aria-expanded'),
+        radius:st.borderRadius,shadow:st.boxShadow,font:st.fontSize,row:[row.minHeight,row.padding].join(' '),colors:rows.map(b=>getComputedStyle(b).color),heading:getComputedStyle(m.querySelector('.heading')).color}});
+    assert.deepEqual(panel,{text:'关闭 Neo 最小化到托盘 后台任务继续运行 退出应用 停止后台与进行中的任务',below:true,right:6,focus:'hide_to_tray',expanded:'true',
+      radius:'0px',shadow:'rgba(0, 0, 0, 0.2) 0px 6px 20px 0px',font:'12px',row:'32px 7px 10px',colors:['rgb(10, 20, 30)','rgb(200, 0, 0)'],heading:'rgb(90, 90, 90)'});
+    await closePage.keyboard.press('ArrowDown');
+    assert.equal(await shadowEval(s=>s.activeElement?.dataset.close),'exit_app');
+    await closePage.keyboard.press('ArrowDown');
+    assert.equal(await shadowEval(s=>s.activeElement?.dataset.close),'hide_to_tray');
+    await closePage.keyboard.press('Escape');
+    assert.equal(await panelOpen(),false);
+    assert.equal(await shadowEval(s=>s.activeElement?.dataset.window),'close');
+    assert.equal(await closePage.evaluate(()=>window.pageKeys),0,'panel keys never reach the page');
+    // Clicking close again cancels, without another close request.
+    await requestClose();
+    const closes=(await actions()).filter(a=>a==='close').length;
+    await closePage.getByRole('button',{name:'关闭',exact:true}).click();
+    assert.equal(await panelOpen(),false);
+    assert.equal((await actions()).filter(a=>a==='close').length,closes);
+    await requestClose();await closePage.mouse.click(400,400);
+    assert.equal(await panelOpen(),false,'outside click cancels');
+    // An exit refusal comes back as an error notice.
+    await requestClose();
+    await closePage.locator('neo-window-chrome [data-close=exit_app]').click();
+    assert.equal(await panelOpen(),false);
+    assert.deepEqual(await shadowEval(s=>{const n=s.querySelector('.notice');return {hidden:n.hidden,text:n.textContent,tone:n.dataset.tone,color:getComputedStyle(n).color}}),
+      {hidden:false,text:'正在安装、更新或清理，请完成后退出；可以最小化到托盘。',tone:'error',color:'rgb(200, 0, 0)'});
+    await requestClose();
+    await closePage.locator('neo-window-chrome [data-close=hide_to_tray]').click();
+    assert.deepEqual((await actions()).filter(a=>['hide_to_tray','exit_app'].includes(a)),['exit_app','hide_to_tray']);
+    await closePage.evaluate(()=>window.dispatchEvent(new CustomEvent('neo:desktop-notice',{detail:{text:'已保存到：C:\\下载\\a.txt',tone:'info'}})));
+    assert.deepEqual(await shadowEval(s=>{const n=s.querySelector('.notice');return {hidden:n.hidden,text:n.textContent,tone:n.dataset.tone,color:getComputedStyle(n).color}}),
+      {hidden:false,text:'已保存到：C:\\下载\\a.txt',tone:'info',color:'rgb(10, 20, 30)'});
+    await closePage.locator('neo-window-chrome .notice').click();
+    assert.equal(await shadowEval(s=>s.querySelector('.notice').hidden),true,'a click dismisses the notice');
+    // Update and uninstall leave the workspace: both go through the themed leave guard.
+    for(const action of ['check_updates','uninstall']){
+      await closePage.evaluate(()=>{window.leaveAllowed=false});
+      await closePage.getByRole('button',{name:'应用菜单',exact:true}).click();
+      await closePage.locator(`neo-window-chrome [data-app=${action}]`).click();
+      await closePage.waitForTimeout(50);
+      assert.ok(!(await actions()).includes(action),`${action} waits for the leave guard`);
+      await closePage.evaluate(()=>{window.leaveAllowed=true});
+      await closePage.getByRole('button',{name:'应用菜单',exact:true}).click();
+      await closePage.locator(`neo-window-chrome [data-app=${action}]`).click();
+      await closePage.waitForFunction(a=>window.calls.some(c=>c.command==='plugin:desktop-chrome|application_action'&&c.action===a),action);
+    }
+    assert.equal(await shadowEval(s=>s.querySelector('[data-app=check_updates]').textContent),'检查更新');
+    console.log('PASS desktop chrome commands, menu keyboard, responsive hit areas, none in embedded frames, close panel and notices');
   } finally {await browser.close()}
 })().catch(error=>{console.error(error);process.exitCode=1});
