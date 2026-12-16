@@ -305,7 +305,7 @@
   font-family: var(--appearance-ui-font, var(--chrome-sans)) !important;
   box-shadow: none !important;
 }
-:root[data-theme] :is(.panel-page, [role='dialog']) :is(.prompt-config-textarea, .project-context-document) { font-family: var(--appearance-code-font, var(--mono)) !important; }
+:root[data-theme] :is(.panel-page, [role='dialog']) .prompt-config-textarea { font-family: var(--appearance-code-font, var(--mono)) !important; }
 :root[data-theme] :is(.panel-page, [role='dialog']) :is(input, textarea):focus-within { border-color: var(--chrome-accent) !important; box-shadow: none !important; }
 :root[data-theme] :is(.panel-page, [role='dialog'], [role='alertdialog']) :is(.ghost, .primary, .mini-button, .session-actions button, .session-pagination button) { min-height: 34px; padding: 6px 12px; font-size: calc(12px * var(--appearance-ui-scale, 1)); }
 :root[data-theme] :is(.panel-page, [role='dialog'], [role='alertdialog']) button.danger { color: var(--chrome-danger) !important; background: transparent !important; border-color: var(--chrome-line) !important; }
@@ -326,7 +326,7 @@
 :root[data-theme] [role='dialog'] :is(.tool-result-modal-close, .runtime-context-modal-head > button, .cwd-picker-head > button) { min-height: 30px; min-width: 30px; border: 0 !important; }
 :root[data-theme] [role='dialog'] :is(.runtime-plugin-row, .runtime-context-index-item, .cwd-picker-locations, .background-task-index) { border-color: var(--chrome-line-soft) !important; background: transparent !important; }
 :root[data-theme] [role='dialog'] :is(.cwd-picker-path, .cwd-picker-shortcuts, .cwd-picker-actions, .tool-result-modal-footer) { border-color: var(--chrome-line-soft) !important; background: transparent !important; }
-:root[data-theme] [role='dialog'] :is(.runtime-context-detail-content pre, .project-context-document, .background-task-command, .terminal-output-body) { background: var(--chrome-panel) !important; border-color: var(--chrome-line-soft) !important; color: var(--chrome-text) !important; box-shadow: none !important; }
+:root[data-theme] [role='dialog'] :is(.runtime-context-detail-content pre, .background-task-command, .terminal-output-body) { background: var(--chrome-panel) !important; border-color: var(--chrome-line-soft) !important; color: var(--chrome-text) !important; box-shadow: none !important; }
 :root[data-theme] [role='dialog'] :is(.session-model-option.selected, .session-reasoning-options .selected, .background-task-index-item.active) { background: var(--chrome-accent-soft) !important; border-color: var(--chrome-line) !important; }
 :root[data-theme] .topbar { background: var(--chrome-panel) !important; border-bottom: var(--appearance-border-width, 1px) solid var(--chrome-line) !important; }
 :root[data-theme] .toast { background: var(--chrome-raised) !important; color: var(--chrome-text); border: var(--appearance-border-width, 1px) solid var(--chrome-line); border-radius: var(--appearance-radius, 5px) !important; box-shadow: none !important; }

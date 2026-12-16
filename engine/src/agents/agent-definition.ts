@@ -21,7 +21,6 @@ export interface AgentDefinition {
   initialPrompt?: string;
   memory?: "user" | "project" | "local";
   isolation?: AgentIsolation;
-  omitProjectMemory?: boolean;
   /** Require an authoritative final result via subagent_report instead of normal assistant text. */
   requiresReport?: boolean;
   /** Report tool name used when requiresReport is enabled. Defaults to subagent_report. */

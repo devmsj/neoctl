@@ -15,8 +15,6 @@ export function createSessionState(lines = []) {
     runtimeContextError: '',
     runtimeContextModal: '',
     runtimeContextDetail: undefined,
-    projectContextOpen: false,
-    projectContextDocument: undefined,
     sessionPlugins: { items: [], busy: false, loading: false },
     sessionTools: { items: [], busy: false, loading: false },
     fastMode: false,

@@ -49,7 +49,7 @@ test('legacy registry migrates current directory only, not historical scope',asy
   assert.equal((await registry.entry('history')).materialized,false);
 });
 
-test('scope and project documents stay dynamic without changing the cache prefix',async t=>{
+test('scope stays dynamic without changing the cache prefix; project instruction files are never read',async t=>{
   const root=await mkdtemp(path.join(os.tmpdir(),'neo-scope-cache-'));t.after(()=>rm(root,{recursive:true,force:true}));
   const a=path.join(root,'a'),b=path.join(root,'b');await mkdir(a);await mkdir(b);await writeFile(path.join(a,'AGENTS.md'),'FIRST MEMORY');await writeFile(path.join(b,'AGENTS.md'),'SECOND MEMORY');
   const engine=new QueryEngine({tools:new ToolRegistry(),cwd:a,workspacePaths:[a],modelGateway:{async *stream(){}},session:{enabled:false}});
@@ -60,15 +60,14 @@ test('scope and project documents stay dynamic without changing the cache prefix
   const one=applyRuntimeContextForPromptCache([message],first.userContext,first.systemContext),two=applyRuntimeContextForPromptCache([message],second.userContext,second.systemContext);
   assert.equal(first.systemPrompt,second.systemPrompt);assert.deepEqual(one[0].blocks,two[0].blocks);
   const dynamic=JSON.stringify(two.filter(m=>m.metadata?.cacheStableRuntimeContext===false));
-  assert.match(dynamic,/Workspace paths/);assert.match(dynamic,/SECOND MEMORY/);assert.doesNotMatch(dynamic,/FIRST MEMORY/);
-  assert.equal(two.find(m=>JSON.stringify(m.blocks).includes('SECOND MEMORY'))?.role,'user');
+  assert.match(dynamic,/Workspace paths/);assert.doesNotMatch(JSON.stringify([one,two]),/FIRST MEMORY|SECOND MEMORY/);
   assert.equal(two.find(m=>JSON.stringify(m.blocks).includes('Workspace paths'))?.role,'system');
-  assert.deepEqual(second.systemContext['Workspace paths'],[b]);assert.equal(second.userContext.projectMemory,undefined);
-  engine.setWorkspacePaths([]);const empty=await engine.buildWorkspaceContext(input);assert.equal(empty.systemContext.workspaceMemory,undefined);assert.deepEqual(empty.systemContext['Workspace paths'],[]);
+  assert.deepEqual(second.systemContext['Workspace paths'],[b]);assert.deepEqual(first.userContext,{});assert.deepEqual(second.userContext,{});
+  engine.setWorkspacePaths([]);const empty=await engine.buildWorkspaceContext(input);assert.deepEqual(empty.systemContext['Workspace paths'],[]);
   await assert.rejects(engine.updateWorkspacePaths([a],async()=>{throw Error('disk failure')}));assert.deepEqual(engine.getWorkspacePaths(),[]);
   const exported = await engine.promptExportSnapshot();
   assert.deepEqual(exported.systemContext['Workspace paths'], []);
-  assert.deepEqual(exported.projectDocuments, []);
+  assert.equal('projectDocuments' in exported, false);
 });
 
 test('accepted scope persistence completes before the next model request and remains visible on later turns',async t=>{

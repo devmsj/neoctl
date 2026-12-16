@@ -164,11 +164,8 @@ export function applyRuntimeContextForPromptCache<TUser extends object, TSystem 
   const { stableSystemContext, dynamicSystemContext } = splitSystemContextForPromptCache(systemContext);
   const stable = createRuntimeContextMessage({}, stableSystemContext);
   const result = stable ? [{ ...stable, metadata: { ...stable.metadata, cacheStableRuntimeContext: true } }, ...messages] : [...messages];
-  // Legacy/custom context managers may still supply a date or workspace documents
-  // in the wrong bucket. Never promote project instructions to system authority.
+  // Legacy/custom context managers may still supply a date in user context.
   const user = Object.fromEntries(Object.entries(userContext).filter(([key]) => key !== "currentDate"));
-  if (dynamicSystemContext.workspaceMemory !== undefined) user.workspaceMemory = dynamicSystemContext.workspaceMemory;
-  delete dynamicSystemContext.workspaceMemory;
   for (const [kind, values] of [["user", user], ["system", dynamicSystemContext]] as const) {
     const previous = [...messages].reverse().find(message => message.metadata?.runtimeContextUpdate === kind);
     let message = kind === "user" ? createUserContextMessage(values) : createRuntimeContextMessage({}, values);
@@ -208,7 +205,7 @@ export function appendSystemContext<T extends object>(systemPrompt: string, syst
 }
 
 /** Facts that change during a session: never part of the cached stable prefix, only appended as updates. */
-const DYNAMIC_SYSTEM_CONTEXT_KEYS = ["cwd", "Workspace paths", "Scratch directory", "workspaceMemory"];
+const DYNAMIC_SYSTEM_CONTEXT_KEYS = ["cwd", "Workspace paths", "Scratch directory"];
 
 function splitSystemContextForPromptCache<TSystem extends object>(systemContext: TSystem): { stableSystemContext: Record<string, unknown>; dynamicSystemContext: Record<string, unknown> } {
   const entries = Object.entries(systemContext).filter(([key, value]) => key !== "currentDate" && value !== undefined);

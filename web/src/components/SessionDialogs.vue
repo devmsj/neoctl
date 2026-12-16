@@ -98,28 +98,6 @@ export default {
   </div>
 </Teleport>
 <Teleport :to="teleportTo" :defer="teleportTo !== 'body'">
-  <div v-if="state.projectContextOpen" class="runtime-context-modal-backdrop" @click.self="closeProjectContext">
-    <section class="runtime-context-modal" @keydown="toolDetailKeydown" role="dialog" aria-modal="true" aria-label="项目上下文">
-      <header class="runtime-context-modal-head">
-        <div>
-          <span v-if="state.projectContextDocument" class="runtime-context-kicker">{{ state.projectContextDocument.path }}</span>
-          <strong>{{ state.projectContextDocument?.name || '项目上下文' }}</strong>
-        </div>
-        <button type="button" :aria-label="state.projectContextDocument ? '返回' : '关闭'" @click="closeProjectContext"><ChromeIcon name="close" /></button>
-      </header>
-      <div class="runtime-context-modal-content">
-        <div v-if="!state.projectContextDocument" class="runtime-context-index">
-          <button v-for="document in runtimeProjectDocuments" :key="document.path" type="button" class="runtime-context-index-item" @click="openProjectContextDocument(document)">
-            <span><strong>{{ document.name }}</strong><small>{{ compactNumber(document.chars || 0) }} 字符</small></span>
-            <b>›</b>
-          </button>
-        </div>
-        <pre v-else class="project-context-document">{{ state.projectContextDocument.content }}</pre>
-      </div>
-    </section>
-  </div>
-</Teleport>
-<Teleport :to="teleportTo" :defer="teleportTo !== 'body'">
   <div v-if="state.modelModalOpen" class="context-window-backdrop" @click.self="closeModelModal">
     <section class="context-window-modal session-model-modal" role="dialog" aria-modal="true" aria-label="选择模型" @keydown="trapSettingsFocus">
       <form @submit.prevent="saveSessionModel">

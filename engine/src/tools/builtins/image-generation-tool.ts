@@ -1,7 +1,6 @@
-import { executionFs, executionExistsSync } from "../../execution/filesystem.js";
+import { executionFs, executionExists } from "../../execution/filesystem.js";
 import { dockerEnabled, executionCwd } from "../../execution/docker.js";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { assertModelNotRemoved } from "../../model/context-window.js";
@@ -501,8 +500,8 @@ async function persistGeneratedImages(
     const label = uniqueGeneratedImageLabel(requestedBase, context.messages, allocatedLabels);
     let binaryPath = path.resolve(
       input.outputPath && images.length === 1
-        ? uniqueOutputPath(dockerEnabled() ? path.posix.resolve(executionCwd(context.appState.snapshot().cwd), input.outputPath) : input.outputPath, label, extension)
-        : uniqueOutputPath(path.join(outputDir, `${sanitizeFilename(label)}.${extension}`), label, extension),
+        ? await uniqueOutputPath(dockerEnabled() ? path.posix.resolve(executionCwd(context.appState.snapshot().cwd), input.outputPath) : input.outputPath, label, extension)
+        : await uniqueOutputPath(path.join(outputDir, `${sanitizeFilename(label)}.${extension}`), label, extension),
     );
     await outputFs.mkdir(path.dirname(binaryPath), { recursive: true });
     // Exclusive creation also prevents collisions between concurrently running tool calls.
@@ -512,7 +511,7 @@ async function persistGeneratedImages(
         break;
       } catch (error) {
         if (!isRecord(error) || error.code !== "EEXIST") throw error;
-        binaryPath = uniqueOutputPath(binaryPath, label, extension);
+        binaryPath = await uniqueOutputPath(binaryPath, label, extension);
       }
     }
 
@@ -565,15 +564,14 @@ function collectExistingImageLabels(messages: readonly Message[] | undefined): S
   return labels;
 }
 
-function uniqueOutputPath(requestedPath: string, label: string, extension: string): string {
+async function uniqueOutputPath(requestedPath: string, label: string, extension: string): Promise<string> {
   const resolved = path.resolve(requestedPath.trim());
   const directory = path.dirname(resolved);
   const ext = `.${extension}`;
   const base = sanitizeFilename(label);
   let candidate = path.join(directory, `${base}${ext}`);
   let suffix = 2;
-  const exists = dockerEnabled() ? executionExistsSync : existsSync;
-  while (exists(candidate) || exists(`${candidate}.base64.txt`)) {
+  while ((await Promise.all([executionExists(candidate), executionExists(`${candidate}.base64.txt`)])).some(Boolean)) {
     candidate = path.join(directory, `${base}-${suffix}${ext}`);
     suffix += 1;
   }

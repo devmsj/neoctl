@@ -26,15 +26,15 @@ test("time is one concise English UTC line at second precision; default user con
   assert.equal(message.role, "system");
   assert.equal(message.isMeta, true);
   assert.equal(text(message), "Current time: 2026-11-03T12:34:56Z");
-  const context = await new DefaultContextManager({ memoryFileNames: [], currentDate: () => "obsolete" }).build({ agentId: "test", messages: [] });
+  const context = await new DefaultContextManager({ currentDate: () => "obsolete" }).build({ agentId: "test", messages: [] });
   assert.equal(context.userContext.currentDate, undefined);
 });
 
-test("runtime facts stay system; project documents stay user; changes append without editing history", () => {
-  const first = applyRuntimeContextForPromptCache([createTextMessage("user", "start")], { currentDate: "old", projectMemory: "USER_DOC" }, { cwd: "A", platform: "win32", workspaceMemory: [{ content: "WORKSPACE_DOC" }] });
+test("runtime facts stay system; custom user context stays user; changes append without editing history", () => {
+  const first = applyRuntimeContextForPromptCache([createTextMessage("user", "start")], { currentDate: "old", projectMemory: "USER_DOC" }, { cwd: "A", platform: "win32" });
   assert.equal(first[0].role, "system");
   assert.doesNotMatch(JSON.stringify(first), /currentDate/);
-  assert(first.filter(m => /USER_DOC|WORKSPACE_DOC/.test(text(m))).every(m => m.role === "user"));
+  assert(first.filter(m => /USER_DOC/.test(text(m))).every(m => m.role === "user"));
   const history = [...first.slice(1), createTextMessage("assistant", "done"), createTextMessage("user", "next")];
   const second = applyRuntimeContextForPromptCache(history, {}, { cwd: "B", platform: "win32" });
   assert.deepEqual(second.slice(1, history.length + 1), history);

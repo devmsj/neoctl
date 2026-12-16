@@ -29,13 +29,6 @@ export default {
 <template>
 <div class="transcript-pane">
 <div ref="transcript" @scroll.passive="onTranscriptHistoryScroll" class="transcript" :class="{'rows-transcript':historyView==='rows','agent-view-switching':agentView.switching,'agent-view-entering':agentView.entering,'mode-leaving':modeMotion==='leave','mode-entering':modeMotion==='enter','is-opening-dimmed':openingContent==='dimmed','is-opening-hidden':openingContent==='hidden','is-entering':state.opening.entering}" tabindex="0" :aria-label="state.observing ? `子代理对话记录（只读）：${agentDisplayName(state.observing)}` : '对话记录'" :aria-busy="agentView.switching">
-  <section v-if="runtimeProjectDocuments.length" class="runtime-context-bar project-context-bar">
-    <div class="runtime-context-bar-title"><ChromeIcon name="document" /><strong>项目上下文</strong></div>
-    <div class="runtime-context-bar-actions">
-      <button type="button" :data-tooltip="'项目文档 ' + runtimeProjectDocuments.length" :aria-label="'项目文档 ' + runtimeProjectDocuments.length" @click="openProjectContext"><ChromeIcon name="document" /><strong>{{ runtimeProjectDocuments.length }}</strong></button>
-    </div>
-  </section>
-
   <div v-if="historyStatus.error" class="history-retry" role="status"><button type="button" @click="loadEarlierHistory">历史加载失败，点击重试</button></div>
   <div ref="messageList" class="virtual-message-list" :class="{'rows-history':historyView==='rows'}" :style="{ height: `${virtualMessageTotalHeight}px` }">
   <ToolTurnConnector v-if="historyView==='rows'" :connections="turnConnections" :host="messageList" />

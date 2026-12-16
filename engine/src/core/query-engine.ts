@@ -9,7 +9,7 @@ import { PARENT_WAKE_REQUEST_NOTE } from "../agents/parent-wake.js";
 import type { QueryTimingState, TimingRecord, TimingClock } from "./query-timing.js";
 import { InMemoryAppState } from "../app/app-state.js";
 import { InMemoryAppPromptStore, type AppPromptInput, type AppPromptSnapshot, type AppPromptStore } from "../app/app-prompt.js";
-import { AppPromptContextManager, DefaultContextManager, readProjectMemoryDocumentsAsync, type ContextManager } from "../context/context-manager.js";
+import { AppPromptContextManager, DefaultContextManager, type ContextManager } from "../context/context-manager.js";
 import { AdditionalPromptContextManager } from "../context/context-manager.js";
 import { butlerTools } from "../tools/builtins/butler-tools.js";
 import { wakeHost, type SystemWake } from "../agents/wake-scheduler.js";
@@ -277,7 +277,7 @@ export class QueryEngine {
 
   private async buildWorkspaceContext(input: Parameters<ContextManager["build"]>[0]) {
     const paths = this.options.workspacePaths ? this.getWorkspacePaths() : undefined;
-    let context = await this.baselineContextManager.build({ ...input, cwd: this.options.cwd, omitProjectMemory: paths ? true : input.omitProjectMemory });
+    let context = await this.baselineContextManager.build({ ...input, cwd: this.options.cwd });
     if (this.sessionStore?.mode === "butler") {
       const content = readFileSync(new URL("../context/butler.md", import.meta.url), "utf8");
       const sections = context.promptSections.map(section => section.source === "global" ? { ...section, content } : section);
@@ -285,11 +285,8 @@ export class QueryEngine {
       context = { ...context, promptSections: sections, systemPrompt: buildEffectiveSystemPrompt(sections) };
     }
     if (!paths) return context;
-    const documents = input.omitProjectMemory ? [] : (await Promise.all(paths.map(cwd => readProjectMemoryDocumentsAsync(cwd)))).flat();
-    const { projectMemory, memoryFiles, ...userContext } = context.userContext;
     return {
       ...context,
-      userContext: { ...userContext, ...(documents.length ? { workspaceMemory: documents.map(doc => ({ path: doc.path, content: doc.content })) } : {}) },
       systemContext: {
         ...context.systemContext,
         "Workspace paths": paths,
@@ -1322,7 +1319,6 @@ export class QueryEngine {
       userContext: context.userContext,
       systemContext: context.systemContext,
       userContextPrompt,
-      projectDocuments: (await Promise.all(this.getWorkspacePaths().map(cwd => readProjectMemoryDocumentsAsync(cwd)))).flat(),
       toolDefinitions,
       commands: [...(this.options.commands ?? [])],
       agents: [...(this.options.agents ?? [])],

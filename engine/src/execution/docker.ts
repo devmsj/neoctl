@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import path from "node:path";
 
 /** Deployment-owned configuration. Never accept a container name from tool input. */
@@ -44,10 +44,6 @@ export function dockerRun(args: string[], input?: string | Buffer, maxBuffer = 3
     child.stdin?.on("error", () => {});
     child.stdin?.end(input);
   });
-}
-
-export function dockerRunSync(args: string[], input?: string | Buffer): Buffer {
-  return execFileSync("docker", args, { input, env: dockerHostEnv(), maxBuffer: 32 * 1024 * 1024, timeout: 60_000, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
 }
 
 export async function verifyDockerBackend(): Promise<void> {

@@ -22,7 +22,7 @@ for (const agent of [GENERAL_PURPOSE_AGENT, custom]) {
   for (const inheritedContext of [false, true]) {
     test(`${agent.agentType}: coordination rules reach model with ${inheritedContext ? "inherited" : "default"} context and remain stable on resume`, async () => {
       const requests: ModelRequest[] = [];
-      const base = new DefaultContextManager({ memoryFileNames: [] });
+      const base = new DefaultContextManager();
       let history = [createTextMessage("user", "Existing scoped task")];
       for (let run = 0; run < 2; run++) {
         const stream = runAgent({

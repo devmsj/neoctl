@@ -780,7 +780,6 @@ const virtualMessageRows = computed(() => messageVirtualizer.value.getVirtualIte
 const virtualMessageTotalHeight = computed(() => messageVirtualizer.value.getTotalSize())
 const runtimePromptSections = computed(() => Array.isArray(state.runtimeContext?.prompt?.sections) ? state.runtimeContext.prompt.sections : [])
 const runtimeTools = computed(() => Array.isArray(state.runtimeContext?.tools) ? state.runtimeContext.tools : [])
-const runtimeProjectDocuments = computed(() => Array.isArray(state.runtimeContext?.project?.documents) ? state.runtimeContext.project.documents : [])
 const effectiveSessionPluginCount = computed(() => state.sessionPlugins.items.filter((item) => item.effectiveEnabled).length)
 const effectiveSessionToolCount = computed(() => state.sessionTools.items.filter((item) => item.effectiveEnabled).length)
 const toolDetailLine = computed(() => state.lines.find((line) => String(line.id) === String(state.toolDetailLineId)) || null)
@@ -1123,13 +1122,6 @@ function applyRuntimeContext(payload) {
   const sameSession = !payload.sessionId || !state.runtimeContext?.sessionId || payload.sessionId === state.runtimeContext.sessionId
   if (sameSession && incomingRevision < currentRevision) return
   state.runtimeContext = payload
-  if (state.projectContextDocument && !runtimeProjectDocuments.value.some((document) => document.path === state.projectContextDocument.path)) {
-    state.projectContextDocument = undefined
-  }
-  if (state.projectContextOpen && runtimeProjectDocuments.value.length === 0) {
-    state.projectContextOpen = false
-    document.body.classList.remove('runtime-context-open')
-  }
   state.runtimeContextLoading = false
   state.runtimeContextError = ''
 }
@@ -2159,7 +2151,7 @@ async function fetchCompactionDetailPage(before, limit) {
 function closeCompactionDetail() {
   restoreContextFocus('.compaction-detail-modal')
   state.compactionDetailLineId = undefined
-  if (!state.runtimeContextModal && !state.runtimeContextDetail && !state.projectContextOpen) document.body.classList.remove('runtime-context-open')
+  if (!state.runtimeContextModal && !state.runtimeContextDetail) document.body.classList.remove('runtime-context-open')
 }
 
 function shouldCollapseToolLine(line) {
@@ -2659,25 +2651,6 @@ function closeRuntimeContextModal() {
 function closeRuntimeContextDetail() {
   restoreContextFocus('.runtime-context-detail-modal')
   state.runtimeContextDetail = undefined
-}
-
-function openProjectContext() {
-  state.projectContextOpen = true
-  state.projectContextDocument = undefined
-  document.body.classList.add('runtime-context-open')
-}
-
-function openProjectContextDocument(document) {
-  state.projectContextDocument = document
-}
-
-function closeProjectContext() {
-  if (state.projectContextDocument) {
-    state.projectContextDocument = undefined
-    return
-  }
-  state.projectContextOpen = false
-  document.body.classList.remove('runtime-context-open')
 }
 
 async function openWorkspaceScope() {
@@ -3537,11 +3510,6 @@ function handleGlobalKeydown(event) {
     closeBackgroundTaskDetail()
     return
   }
-  if (event.key === 'Escape' && state.projectContextOpen) {
-    event.preventDefault()
-    closeProjectContext()
-    return
-  }
   if (event.key === 'Escape' && state.cwdPicker.open) {
     event.preventDefault()
     closeCwdPicker()
@@ -4330,7 +4298,7 @@ defineExpose(api)
 provide(SESSION_VIEW, {
   // Shared by multiple parts
   adminViewing, agentDisplayName, agentView, compactNumber, composerActionPending, env, isImageCreateResultLine,
-  lineTitle, observeAgent, runtimeProjectDocuments, runtimeTools, runtimeUrl, state, toggleRunPause,
+  lineTitle, observeAgent, runtimeTools, runtimeUrl, state, toggleRunPause,
   toolResultStatus, transport, showModeToggle, transcriptMode, toggleTranscriptMode, farFromBottom, jumpToBottom,
   // Transcript
   activityEntranceIds, activityObserved, activityPaused, activityPinned, activityPinnedAnchor,
@@ -4343,7 +4311,7 @@ provide(SESSION_VIEW, {
   isTerminalToolLine, isToolGroup, lineElapsedText, lineFileAttachments, lineImagePreviews, lineResources,
   lineText, linkedLineResources, liveFoldKey, loadEarlierHistory, measureObservationRow,
   measureVirtualMessageElement, messageList, modeMotion, observationFeed, observationImages,
-  onRuntimeContextClick, onTranscriptHistoryScroll, openCompactionDetail, openingContent, openingCovers, openProjectContext,
+  onRuntimeContextClick, onTranscriptHistoryScroll, openCompactionDetail, openingContent, openingCovers,
   openRuntimeContextModal, openToolDetail, pinnedActivityLine, pluginResourceHeight, pluginResourceUrl,
   removeOmittedImageDetails, renderAgentCommMarkdown, renderImageCreateStage, renderLine, renderLineResources,
   renderMarkdownFragment, resourceActionTitle, retrySeconds, runtimePromptSections, setActivityPinnedAnchor,
@@ -4369,11 +4337,11 @@ provide(SESSION_VIEW, {
   SESSION_PLUGIN_MODE_OPTIONS, allBackgroundTasks, backgroundTaskDisplayTitle, backgroundTaskElapsed,
   backgroundTaskKey, backgroundTaskPrompt, backgroundTaskTitle, browseCwd, closeBackgroundTaskDetail,
   closeCompactionDetail, closeContextWindowModal, closeCwdPicker, closeImagePreview, closeModelModal,
-  closeProjectContext, closeRuntimeContextDetail, closeRuntimeContextModal, closeToolDetail,
+  closeRuntimeContextDetail, closeRuntimeContextModal, closeToolDetail,
   closeWorkspaceScope, compactionDetailLine, compactionModeText, createCwdDirectory, deleteCwdDirectory,
   effectiveSessionToolCount, fetchCompactionDetailPage, filteredModelOptions, formatSessionTime,
   modelReasoningOptions, normalizeContextWindowDraft, onPromptConfigSaved, openBackgroundTaskDetail,
-  addWorkspacePath, openCwdPicker, openImagePreview, openProjectContextDocument, openRuntimeToolDetail, removeWorkspacePath,
+  addWorkspacePath, openCwdPicker, openImagePreview, openRuntimeToolDetail, removeWorkspacePath,
   renderCompactionMarkdown, renderToolDetail, saveContextWindow, saveSessionModel, scopedImageUrl, selectCwd,
   selectCwdTreeNode, toggleCwdTree, toolDetailKeydown, toolDetailLine, toolResultSummary, trapSettingsFocus,
   updateSessionPlugin, applySessionToolChanges,

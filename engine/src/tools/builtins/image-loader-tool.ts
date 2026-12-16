@@ -1,4 +1,4 @@
-import { executionReadFileSync as readFileSync, executionStatSync as statSync } from "../../execution/filesystem.js";
+import { executionFs } from "../../execution/filesystem.js";
 import { dockerEnabled, executionCwd } from "../../execution/docker.js";
 import path from "node:path";
 import { validateImageInput, validateImageBytes } from "../../core/image-input.js";
@@ -61,7 +61,7 @@ function isExternalFilePath(ref: string): boolean {
   return ext in SUPPORTED_EXTENSIONS;
 }
 
-function loadExternalImage(filePath: string): { base64: string; mimeType: string; label: string } | { error: string } {
+async function loadExternalImage(filePath: string): Promise<{ base64: string; mimeType: string; label: string } | { error: string }> {
   const resolved = path.resolve(filePath);
   const ext = path.extname(resolved).toLowerCase();
   const mimeType = SUPPORTED_EXTENSIONS[ext];
@@ -69,10 +69,10 @@ function loadExternalImage(filePath: string): { base64: string; mimeType: string
     return { error: `Unsupported image format: ${ext}. Supported: ${Object.keys(SUPPORTED_EXTENSIONS).join(", ")}` };
   }
   try {
-    const stat = statSync(resolved);
+    const stat = await executionFs.stat(resolved);
     if (!stat.isFile()) return { error: `Not a file: ${resolved}` };
     if (stat.size > MAX_FILE_SIZE) return { error: `File too large: ${(stat.size / 1024 / 1024).toFixed(1)}MB (max ${MAX_FILE_SIZE / 1024 / 1024}MB)` };
-    const buffer = readFileSync(resolved);
+    const buffer = await executionFs.readFile(resolved);
     return {
       base64: buffer.toString("base64"),
       mimeType: validateImageBytes(buffer),
@@ -230,7 +230,7 @@ export function createLoadImageTool(): Tool<LoadImageToolInput> {
 
         if (isExternalFilePath(ref)) {
           const externalPath = dockerEnabled() ? path.posix.resolve(executionCwd(context.appState.snapshot().cwd), ref) : ref;
-          const result = loadExternalImage(externalPath);
+          const result = await loadExternalImage(externalPath);
           if ("error" in result) {
             failedRefs.push(`${ref} (${result.error})`);
             continue;

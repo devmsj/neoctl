@@ -287,7 +287,6 @@ function createAgentContextManager(options: RunAgentOptions): ContextManager {
       const runtime = await parent.build({
         ...input,
         cwd: options.workspaceCwd ?? input.cwd,
-        omitProjectMemory: options.agent.omitProjectMemory ?? input.omitProjectMemory,
         agentPrompt: buildSubagentSystemPrompt(options.agent, options.parentContext),
         agentPromptMode: "replace",
       });

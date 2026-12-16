@@ -20,7 +20,6 @@ const payload = createWebRuntimeContextPayload({
   plugins: [],
   userContext: { currentDate: "2026-08-31" },
   systemContext: { cwd: "C:/workspace", platform: "win32" },
-  projectDocuments: [{ name: "AGENTS.md", path: "C:/workspace/AGENTS.md", content: "Project rules" }],
 }, {
   revision: 3,
   sessionId: "session-1",
@@ -38,7 +37,6 @@ assert.equal(payload.prompt.sections[1].content, "dynamic");
 assert.equal(payload.tools[0].inputSchema.properties?.path.type, "string");
 assert.deepEqual(payload.tools[0].presentation, { family: "filesystem", action: "read", label: "读取文件", visibility: "primary" });
 assert.deepEqual(payload.capabilities.skills, ["documents"]);
-assert.equal(payload.project.injected, true);
-assert.equal(payload.project.documents[0]?.name, "AGENTS.md");
+assert.equal("project" in payload, false, "project instruction files are not read or reported");
 
 console.log("runtime context protocol smoke ok");

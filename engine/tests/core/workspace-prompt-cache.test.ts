@@ -23,7 +23,7 @@ async function fixture(t: test.TestContext) {
   t.after(() => rm(root, { recursive: true, force: true }));
   const [a, b, c] = ["261215093012", "project-b", "project-c"].map(name => path.join(root, name));
   for (const dir of [a, b, c]) await mkdir(dir);
-  // Project documents are user context in the dynamic bucket; one here proves a move swaps them without touching the prefix.
+  // Project instruction files are never read for the model: this one must not appear in any request.
   await writeFile(path.join(b, "AGENTS.md"), "B PROJECT NOTES");
   const requests: ModelRequest[] = [];
   const tools = new ToolRegistry();
@@ -102,8 +102,7 @@ test("turns and repeated moves (A→B→C→A) keep every earlier request as the
     assertPrefix(before, requests.at(-1)!);
     assert.equal(appendedSystemUpdates(before, requests.at(-1)!).length, 0);
   }
-  // Project documents moved with the primary dir as user context: dynamic, appended, never in the prefix.
-  assert.match(JSON.stringify(requests[2]!.messages.slice(requests[1]!.messages.length)), /B PROJECT NOTES/);
+  assert.doesNotMatch(JSON.stringify(requests.map(wire)), /B PROJECT NOTES/, "project instruction files are not read");
   // Every move is a new transcript record; earlier ones stay.
   const records = (await readFile(transcript, "utf8")).trim().split("\n").map(line => JSON.parse(line)).filter(entry => entry.type === "workspace");
   assert.deepEqual(records.map(entry => entry.cwd), [a, b, c, a]);

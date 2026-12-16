@@ -1372,20 +1372,6 @@ dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-s
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.project-context-document {
-  margin: 0;
-  min-height: 240px;
-  padding: 18px;
-  overflow: auto;
-  border: var(--appearance-border-width, 1px) solid var(--line);
-  background: var(--panel-soft);
-  color: var(--text);
-  font-family: var(--appearance-code-font, var(--mono));
-  font-size: calc(12px * var(--appearance-ui-scale, 1));
-  line-height: 1.65;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
 .message.context-compaction {
   grid-template-columns: minmax(0, 1fr);
   padding: 10px 0 14px 36px;
