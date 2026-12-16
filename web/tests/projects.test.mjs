@@ -200,7 +200,7 @@ test('lists group by primary directory with registry fallback, hidden projects a
   assert.deepEqual((await f.request('/api/sessions?tabId=a&mode=butler')).body.sessions, []);
 });
 
-test('moving sessions: loaded or not, into projects and out of them, never while running', async t => {
+test('moving sessions: loaded or not, into projects and out of them; a running session switches once idle', async t => {
   const f = await fixture(t, async dirs => {
     const registry = {};
     await legacySession(dirs, 'cold', registry, dirs.q);
@@ -241,16 +241,52 @@ test('moving sessions: loaded or not, into projects and out of them, never while
   assert.equal((await f.request('/api/sessions/move?tabId=a', { sessionId: live, project: f.dirs.p })).body.ok, true);
   assert.equal(await projectOf(live), f.dirs.p);
 
-  // Refused while running; unknown sessions and bad input are refused.
+  // Never refused while running: the move is recorded and listed at once; the running turn keeps its directory and
+  // the switch happens when the session is idle. The latest recorded move wins.
   const repl = await f.router.get({ sessionId: live });
+  const pendingOf = async () => JSON.parse(await fs.readFile(f.registryFile, 'utf8'))[live].pendingMove;
+  const settle = async expected => { for (let i = 0; i < 100 && (repl.snapshot().cwd !== expected || await pendingOf()); i++) { repl.broadcastSync(); await new Promise(resolve => setTimeout(resolve, 20)); } };
   repl.busy = true;
-  assert.equal((await f.request('/api/sessions/move?tabId=a', { sessionId: live, project: f.dirs.q })).body.errorCode, 'SESSION_RUNNING');
-  assert.equal((await f.request('/api/sessions/move?tabId=a', { sessionId: live, project: null })).body.errorCode, 'SESSION_RUNNING');
+  assert.deepEqual((await f.request('/api/sessions/move?tabId=a', { sessionId: live, project: f.dirs.q })).body, { ok: true, sessionId: live, project: f.dirs.q });
+  assert.equal(await projectOf(live), f.dirs.q, 'listed in the new project before the switch');
+  assert.equal(repl.snapshot().cwd, f.dirs.p, 'the running turn keeps its directory');
+  repl.broadcastSync(); await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(repl.snapshot().cwd, f.dirs.p, 'nothing switches while it runs');
   repl.busy = false;
+  await settle(f.dirs.q);
+  assert.equal(repl.snapshot().cwd, f.dirs.q, 'idle: the recorded move is applied');
+  assert.equal(await pendingOf(), undefined);
+  repl.busy = true;
+  assert.equal((await f.request('/api/sessions/move?tabId=a', { sessionId: live, project: null })).body.ok, true);
+  assert.equal(await projectOf(live), null);
+  assert.equal((await f.request('/api/sessions/move?tabId=a', { sessionId: live, project: f.dirs.p })).body.ok, true);
+  repl.busy = false;
+  await settle(f.dirs.p);
+  assert.equal(repl.snapshot().cwd, f.dirs.p);
   assert.equal(await projectOf(live), f.dirs.p);
+  // Unknown sessions and bad input are refused.
   assert.equal((await f.request('/api/sessions/move?tabId=a', { sessionId: 'no-such-session', project: f.dirs.q })).body.errorCode, 'SESSION_NOT_FOUND');
   assert.equal((await f.request('/api/sessions/move?tabId=a', { sessionId: live })).body.errorCode, 'INVALID_REQUEST');
   assert.equal((await f.request('/api/sessions/move?tabId=a', { sessionId: live, project: path.join(f.root, 'missing') })).body.errorCode, 'PROJECT_INVALID');
+});
+
+test('a move recorded before a restart is listed at once and applied before the first turn after it', async t => {
+  const f = await fixture(t, async dirs => {
+    const registry = {};
+    await legacySession(dirs, 'r1', registry, dirs.p);
+    registry.r1.pendingMove = { project: dirs.q };
+    await fs.mkdir(dirs.data, { recursive: true });
+    await fs.writeFile(path.join(dirs.data, 'session-workspaces.json'), JSON.stringify(registry));
+  });
+  const listed = (await f.request('/api/sessions?tabId=a')).body.sessions.find(session => session.sessionId === 'r1');
+  assert.equal(listed.project, f.dirs.q, 'listed in the recorded project before the session loads');
+  const repl = await f.router.get({ sessionId: 'r1' });
+  assert.equal(repl.snapshot().cwd, f.dirs.p, 'loaded where it was');
+  // What submit runs before starting a turn, even when no sync has happened yet.
+  await repl.applyPendingMoveBeforeTurn();
+  assert.equal(repl.snapshot().cwd, f.dirs.q);
+  assert.equal(JSON.parse(await fs.readFile(f.registryFile, 'utf8')).r1.pendingMove, undefined);
+  assert.deepEqual((await workspaceRecords(path.join(f.dirs.sessions, 'r1', 'transcript.jsonl'))).map(entry => entry.cwd).at(-1), f.dirs.q);
 });
 
 test('isolation: projects belong to one user; project paths follow the workspace rules; moves stay owned', async t => {

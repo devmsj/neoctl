@@ -38,7 +38,7 @@ export function createProjectApi({ get, post }) {
       await post('/api/projects/remove', { path })
       return true
     },
-    /** -> { sessionId, project } (the session may get a new id). A running session is refused (SESSION_RUNNING). */
+    /** -> { sessionId, project } (the session may get a new id). A running session moves at once in the list; its directory switches when idle. */
     async move(sessionId, projectPath) {
       const body = await post('/api/sessions/move', { sessionId, project: projectPath })
       return { sessionId: body?.sessionId || sessionId, project: body?.project ?? projectPath }

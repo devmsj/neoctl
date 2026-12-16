@@ -1212,21 +1212,32 @@ export class WebRuntimeRouter {
 
   /**
    * Makes `project` the primary directory of one of this router's sessions (loaded or not); `null` moves it out of
-   * its project into a fresh scratch directory. Refused while the session runs anywhere. The session's hub does the
-   * change, so every view of it follows.
+   * its project into a fresh scratch directory. Never refused for running: a working session records the move and its
+   * hub switches the directory once idle. The session's hub does the change, so every view of it follows.
    */
   async moveSession(scope: WebRuntimeScope, sessionId: string, project: unknown): Promise<WebActionResult<{ sessionId: string; project: string | null }>> {
     if (!sessionId) return actionFailure("INVALID_REQUEST", "sessionId is required");
     if (project !== null && (typeof project !== "string" || !project.trim())) return actionFailure("INVALID_REQUEST", "project must be an absolute directory or null");
     if (this.deletingSessions.has(sessionId) || this.deletedSessions.has(sessionId)) return actionFailure("SESSION_NOT_FOUND", "会话已删除或正在删除");
-    const live = (await Promise.allSettled([...this.repls.values()])).flatMap(entry => entry.status === "fulfilled" ? [entry.value] : []);
-    if (live.some(repl => repl.runningSessionIds().includes(sessionId))) return actionFailure("SESSION_RUNNING", "运行中的会话不能移动");
+    type Mover = WebRepl & {
+      moveSessionToProject?: (project: string | null) => Promise<WebActionResult<{ project: string | null }>>;
+      deferSessionMove?: (sessionId: string, project: string | null) => Promise<WebActionResult<{ project: string | null }>>;
+    };
     const loaded = this.owners.get(sessionId)?.deref();
+    if (loaded?.currentSessionId() !== sessionId) {
+      // Running in another runtime's background (not its current session): record the move without loading a second copy.
+      const live = (await Promise.allSettled([...this.repls.values()])).flatMap(entry => entry.status === "fulfilled" ? [entry.value] : []);
+      if (live.some(repl => repl.runningSessionIds().includes(sessionId))) {
+        const own = await this.get(scope) as Mover;
+        if (!own.deferSessionMove) return actionFailure("CWD_NOT_CONFIGURED", "projects are not configured");
+        const deferred = await own.deferSessionMove(sessionId, project);
+        return deferred.ok ? { ok: true, sessionId, project: deferred.project } : deferred;
+      }
+    }
     const owner = loaded?.currentSessionId() === sessionId ? loaded : await this.get({ sessionId });
     if (owner.currentSessionId() !== sessionId || (owner !== loaded && !owner.isSessionWritten())) return actionFailure("SESSION_NOT_FOUND", `session not found: ${sessionId}`);
     if (owner.currentSessionMode() === "butler") return actionFailure("INVALID_REQUEST", "管家会话不属于项目");
-    if (owner.isProcessing() || owner.backgroundTaskCount || owner.hasPendingWake()) return actionFailure("SESSION_RUNNING", "运行中的会话不能移动");
-    const target = owner as WebRepl & { moveSessionToProject?: (project: string | null) => Promise<WebActionResult<{ project: string | null }>> };
+    const target = owner as Mover;
     if (!target.moveSessionToProject) return actionFailure("CWD_NOT_CONFIGURED", "projects are not configured");
     const result = await target.moveSessionToProject(project);
     return result.ok ? { ok: true, sessionId, project: result.project } : result;

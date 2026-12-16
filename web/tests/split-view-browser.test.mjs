@@ -181,6 +181,9 @@ test('panels resize, maximize, swap by head and close; closing the primary takes
     const primary = page.locator('.split-panel[data-panel-key="main"]')
     await primary.hover(); await primary.getByRole('button', { name: '关闭面板' }).click()
     await page.waitForFunction(() => document.querySelectorAll('.split-panel').length === 2)
+    // The layout follows the primary view's session, which only switches once resumeSession lands; under CPU load
+    // the old session can show for a moment, so let the takeover settle before asserting the end state.
+    await page.waitForFunction(() => [...document.querySelectorAll('.split-panel')].every(el => el.dataset.sessionId !== 'obs-session'), null, { timeout: 5000 }).catch(() => {})
     assert.deepEqual(await panelSessions(page), ['beta', 'alpha'])
     assert.equal(await page.locator('.split-panel[data-panel-key="main"]').getAttribute('data-session-id'), 'alpha')
     assert.ok(f.requests.some(r => r.url.includes('/api/state') && r.url.includes('sessionId=alpha')))

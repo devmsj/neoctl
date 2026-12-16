@@ -63,6 +63,11 @@ export function createWorkspaceRuntimeManager(options) {
     return cwd;
   });
 
+  const clearPendingMove = async (sessionId) => {
+    const entry = await registry.entry(sessionId);
+    if (entry?.pendingMove) await registry.set(sessionId, entry.cwd, { pendingMove: null });
+  };
+
   const markCwdNoticeConsumed = async (sessionId) => {
     const entry = await registry.entry(sessionId);
     if (entry?.cwdNoticePending) await registry.set(sessionId, entry.cwd, { ...entry, cwdNoticePending: false });
@@ -99,6 +104,7 @@ export function createWorkspaceRuntimeManager(options) {
 
     async submit(text, attachments = []) {
       if (this.isDemo?.() || (!String(text || '').trim() && attachments.length === 0)) return super.submit(text, attachments);
+      await this.applyPendingMoveBeforeTurn().catch(() => undefined);
       await this.materializeCurrentWorkspace();
       return super.submit(text, attachments);
     }
@@ -217,12 +223,14 @@ export function createWorkspaceRuntimeManager(options) {
      * out of its project into a fresh scratch directory, reserved like a new session's and created only when needed.
      */
     async moveSessionToProject(value) {
-      if (this.isProcessing() || this.backgroundTaskCount) return { ok: false, errorCode: 'SESSION_RUNNING', error: '运行中的会话不能移动' };
+      const sessionId = this.runtime.engine.snapshot().session?.sessionId;
+      if (sessionId && this.moveBlocked()) return this.deferSessionMove(sessionId, value);
       const operation = this.scopeMutation.then(async () => {
         const engine = this.runtime.engine;
-        if (this.isProcessing() || this.backgroundTaskCount) return { ok: false, errorCode: 'SESSION_RUNNING', error: '运行中的会话不能移动' };
+        const id = engine.snapshot().session?.sessionId;
+        if (id && this.moveBlocked()) return this.deferSessionMove(id, value);
         const previous = currentEngineCwd(engine, projectRoot);
-        if (value === null && isScratchDirectory(previous)) return { ok: true, project: null, unchanged: true };
+        if (value === null && isScratchDirectory(previous)) { if (id) await clearPendingMove(id); return { ok: true, project: null, unchanged: true }; }
         let project;
         try { project = value === null ? await reserveWorkspacePath() : await this.resolveProjectDirectory(value); } catch (error) { return projectFailure(error); }
         try {
@@ -237,15 +245,74 @@ export function createWorkspaceRuntimeManager(options) {
           }
           const current = engine.getWorkspacePaths();
           if (projectKey(previous) === projectKey(project) && current.length === paths.length && current.every((item, index) => projectKey(item) === projectKey(paths[index]))) {
+            await clearPendingMove(sessionId);
             return { ok: true, project, unchanged: true };
           }
-          if (this.isProcessing() || engine !== this.runtime.engine) return { ok: false, errorCode: 'SESSION_RUNNING', error: '运行中的会话不能移动' };
+          if (this.moveBlocked() || engine !== this.runtime.engine) return this.deferSessionMove(sessionId, value);
           await this.switchPrimaryWorkspace(sessionId, previous, project, paths);
+          await clearPendingMove(sessionId);
           return { ok: true, project: value === null ? null : project };
         } catch (error) { return workspaceFailure('SESSION_MOVE_FAILED', error); }
       });
       this.scopeMutation = operation.catch(() => undefined);
       return operation;
+    }
+
+    /** A run, a background task or a pending wake uses the current engine; the directory switch replaces it. */
+    moveBlocked() { return Boolean(this.isProcessing() || this.backgroundTaskCount || this.hasPendingWake?.()); }
+
+    /**
+     * Records a move for a working session (validated now, shown in the list at once); the switch itself happens when
+     * the session is next idle in a hub (applyPendingMove), so a running turn keeps its engine and directory.
+     */
+    async deferSessionMove(sessionId, value) {
+      let project = null;
+      if (value !== null) { try { project = await this.resolveProjectDirectory(value); } catch (error) { return projectFailure(error); } }
+      const entry = await registry.entry(sessionId);
+      if (!entry) return workspaceFailure('SESSION_MOVE_FAILED', new Error('会话尚未保存，发送消息后再移动'));
+      await registry.set(sessionId, entry.cwd, { pendingMove: { project } });
+      if (this.currentSessionId() === sessionId) this.pendingMoveSession = sessionId;
+      return { ok: true, project, pending: true };
+    }
+
+    /** Applies a recorded move once the current session is idle; checked on state syncs, registry read once per session. */
+    schedulePendingMove() {
+      // Runs on every sync (also while streaming): cheap checks first, the registry is read once per session.
+      const sessionId = this.currentSessionId();
+      if (!sessionId || this.pendingMoveRun) return;
+      if (this.pendingMoveChecked === sessionId && this.pendingMoveSession !== sessionId) return;
+      if (this.moveBlocked()) return;
+      this.pendingMoveRun = new Promise(resolve => setImmediate(resolve)).then(() => this.applyPendingMove(sessionId));
+    }
+
+    /** One application at a time; a failure is retried on the next sync. */
+    async applyPendingMove(sessionId) {
+      try {
+        this.pendingMoveChecked = sessionId;
+        const pending = (await registry.entry(sessionId))?.pendingMove;
+        if (!pending) { if (this.pendingMoveSession === sessionId) this.pendingMoveSession = undefined; return; }
+        this.pendingMoveSession = sessionId;
+        if (this.moveBlocked() || this.currentSessionId() !== sessionId || this.currentSessionMode?.() === 'butler') return;
+        const result = await this.moveSessionToProject(pending.project);
+        if (!result.pending) {
+          this.pendingMoveSession = undefined;
+          // A move that can no longer happen (project folder removed) is dropped instead of retried forever.
+          if (!result.ok) await clearPendingMove(sessionId);
+        }
+      } catch { /* retried on the next sync */ } finally { this.pendingMoveRun = undefined; }
+    }
+
+    /**
+     * A new turn never starts in the old directory: after a restart the recorded move is applied before the first
+     * message (a sync may not have run yet), and an application already under way is awaited.
+     */
+    async applyPendingMoveBeforeTurn() {
+      const sessionId = this.currentSessionId();
+      if (!sessionId) return;
+      if (this.pendingMoveRun) await this.pendingMoveRun;
+      if (this.moveBlocked() || (this.pendingMoveChecked === sessionId && this.pendingMoveSession !== sessionId)) return;
+      this.pendingMoveRun = this.applyPendingMove(sessionId);
+      await this.pendingMoveRun;
     }
 
     /** Normal sessions gain `workspace` (primary dir: latest transcript record, else the registry) and `project`. */
@@ -254,7 +321,9 @@ export function createWorkspaceRuntimeManager(options) {
       const [items, saved] = await Promise.all([registry.load(), projects.load()]);
       return sessions.map((session) => {
         const mapped = items[session.sessionId];
-        const recorded = session.workspace || (typeof mapped === 'string' ? mapped : mapped?.cwd);
+        // A recorded move shows at once, before the working session switches its directory.
+        const pending = typeof mapped === 'object' && mapped?.pendingMove ? mapped.pendingMove : undefined;
+        const recorded = pending ? (pending.project || undefined) : session.workspace || (typeof mapped === 'string' ? mapped : mapped?.cwd);
         const { workspace: _workspace, ...rest } = session;
         const workspace = recorded ? path.resolve(recorded) : undefined;
         const project = workspace && !isScratchDirectory(workspace) && !saved.get(projectKey(workspace))?.hidden ? workspace : null;
@@ -392,6 +461,7 @@ export function createWorkspaceRuntimeManager(options) {
     }
 
     broadcastSync() {
+      this.schedulePendingMove();
       if (this.syncScheduled) return;
       this.syncScheduled = true;
       setImmediate(() => {
@@ -554,6 +624,7 @@ export class SessionWorkspaceRegistry {
       materialized: typeof value === 'string' ? true : value.materialized !== false,
       cwdHistory: normalizeCwdHistory(typeof value === 'string' ? undefined : value.cwdHistory, cwd),
       cwdNoticePending: typeof value === 'string' ? false : value.cwdNoticePending === true,
+      ...(typeof value === 'object' && value.pendingMove ? { pendingMove: { project: typeof value.pendingMove.project === 'string' ? path.resolve(value.pendingMove.project) : null } } : {}),
     };
   }
 
@@ -574,6 +645,10 @@ export class SessionWorkspaceRegistry {
         ? previousObject.cwdNoticePending === true
         : options.cwdNoticePending === true,
     };
+    if (options.pendingMove !== undefined) {
+      if (options.pendingMove) items[id].pendingMove = { project: options.pendingMove.project ?? null };
+      else delete items[id].pendingMove;
+    }
     this.writeQueue = this.writeQueue.then(async () => {
       await localMkdir(path.dirname(this.file), { recursive: true });
       // Atomic: a reader (or a crash) never sees a half-written registry.

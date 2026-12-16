@@ -46,7 +46,9 @@ test('pause/continue SVG actions and sending a new instruction after interruptio
     assert.equal(await clock.innerText(), '12s', 'paused clock must freeze')
     assert.equal(await clock.locator('.clock-hand').getAttribute('style'), hand)
     await sync({ busy: true, status: { phase: 'calling_model' }, runControl: { state: 'running', canResume: false, canPause: true, timer: { elapsedMs: 12500, running: true } } })
-    await f.page.waitForTimeout(1200)
+    // The view ticks once per second; poll instead of one read after a fixed wait so CPU load
+    // (parallel runs) cannot land the read just before the tick that crosses 13s.
+    await f.page.waitForFunction(() => /^1[3-9]s$/.test(document.querySelector('.message-loading-body .elapsed-clock-value')?.textContent || ''), null, { timeout: 3000 }).catch(() => {})
     assert.match(await clock.innerText(), /^1[3-9]s$/, 'continued clock must grow without resetting')
     await sync({ ...paused, runControl: { ...paused.runControl, timer: { elapsedMs: 0, running: false } } })
     await f.page.waitForFunction(() => document.querySelector('.message-loading-body .elapsed-clock-value')?.textContent === '0s')

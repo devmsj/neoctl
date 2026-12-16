@@ -36,7 +36,8 @@
     "test": "node tests/run-unit-tests.mjs",
     "test:unit": "node tests/run-unit-tests.mjs",
     "test:observability": "node tests/run-observability-checks.mjs",
-    "test:server": "node --test tests/server-startup.test.mjs"
+    "test:server": "node --test tests/server-startup.test.mjs",
+    "test:browser": "node tests/run-browser-tests.mjs"
   },
   "dependencies": {
     "@tanstack/vue-virtual": "^3.13.36",

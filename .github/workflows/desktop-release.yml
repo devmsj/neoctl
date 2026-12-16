@@ -1,8 +1,8 @@
 name: Desktop Release
 
-# Build-only release: code is tested before tagging, so this run only verifies versions, builds the
-# installer and publishes it. The Rust build reuses the cache that desktop-rust-cache.yml keeps warm on
-# main (tag runs cannot share caches with each other).
+# Build-only release: code is tested locally before tagging (see TESTING.md, "CI"), so this run only verifies
+# versions, builds the installer and publishes it, in one job to keep the total time short. The Rust build reuses
+# the cache that desktop-rust-cache.yml keeps warm on main (tag runs cannot share caches with each other).
 
 on:
   push:
@@ -29,17 +29,19 @@ concurrency:
 
 env:
   NEO_RELEASE_PAYLOAD: registry
+  NODE_RUNTIME_VERSION: "22.12.0"
   RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
   # A dry run builds the dispatching commit; a release builds its tag.
   SOURCE_REF: ${{ inputs.dry_run && github.sha || inputs.release_tag || github.ref }}
+  CARGO_TERM_COLOR: always
 
 defaults:
   run:
     shell: pwsh
 
 jobs:
-  desktop:
-    name: Build and verify Windows NSIS installer
+  release:
+    name: Build, verify and publish Windows installer
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -55,21 +57,39 @@ jobs:
           $packageVersion = (Get-Content desktop/package.json -Raw | ConvertFrom-Json).version
           $tauriVersion = (Get-Content desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           $cargoVersion = (Select-String -Path desktop/src-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          Write-Host "tag=$tagVersion package=$packageVersion tauri=$tauriVersion cargo=$cargoVersion"
           if ($packageVersion -ne $tagVersion -or $tauriVersion -ne $tagVersion -or $cargoVersion -ne $tagVersion) {
             throw "Version mismatch: tag=$tagVersion package=$packageVersion tauri=$tauriVersion cargo=$cargoVersion"
           }
           "VERSION=$tagVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "### Neo Desktop $tagVersion`n`nSource: ``$(git rev-parse --short HEAD)``$(if ('${{ inputs.dry_run }}' -eq 'true') { ' (dry run, not published)' })" |
+            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22.12.0"
+          node-version: ${{ env.NODE_RUNTIME_VERSION }}
           registry-url: https://registry.npmjs.org
           cache: npm
           cache-dependency-path: desktop/package-lock.json
 
       - name: Verify npm latest Web and Core match source
         run: node desktop/scripts/verify-release-versions.mjs
+
+      - name: Install Desktop dependencies
+        run: npm ci --prefix desktop --registry=https://registry.npmjs.org --no-audit --no-fund
+
+      - name: Restore bundled Node download
+        uses: actions/cache@v4
+        with:
+          path: desktop/.cache/node-v${{ env.NODE_RUNTIME_VERSION }}-win-x64.zip
+          key: node-runtime-${{ env.NODE_RUNTIME_VERSION }}-win-x64
+
+      - name: Prepare bundled Node runtime (checksum verified)
+        run: npm run runtime --prefix desktop
+
+      - name: Fetch published Web payload
+        run: npm run payload --prefix desktop
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -83,88 +103,76 @@ jobs:
           shared-key: desktop-release
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Install Desktop dependencies
-        run: npm ci --prefix desktop --registry=https://registry.npmjs.org
-
-      - name: Prepare published Web payload and bundled Node
-        run: npm run bundle:prepare --prefix desktop
-
-      - name: Prepare independent updater
+      - name: Build independent updater
         run: npm run updater --prefix desktop
 
       - name: Check Desktop layout
         run: npm run check --prefix desktop
 
-      - name: Build NSIS installer from verified payload
+      - name: Build NSIS installer
         working-directory: desktop
         run: node node_modules/@tauri-apps/cli/tauri.js build --bundles nsis --ci
 
-      - name: Verify GUI subsystem and packaged updater identity
+      - name: Verify GUI subsystem
         run: |
           node desktop/scripts/check-windows-subsystem.cjs desktop/src-tauri/target/release/neoctl-desktop.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node desktop/scripts/check-windows-subsystem.cjs desktop/resources/updater/neoctl-updater.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Verify packaged updater identity
+        run: |
           $built = (Get-FileHash desktop/src-tauri/target/release/neoctl-updater.exe).Hash
           $bundled = (Get-FileHash desktop/resources/updater/neoctl-updater.exe).Hash
+          Write-Host "built=$built bundled=$bundled"
           if ($built -ne $bundled) { throw 'Bundled updater differs from release executable' }
 
-      - name: Collect installer and reverify npm latest versions
+      - name: Collect installer and checksum
         run: |
           $installers = @(Get-ChildItem desktop/src-tauri/target/release/bundle/nsis -Filter '*-setup.exe')
           if ($installers.Count -ne 1) { throw "Expected one NSIS installer, found $($installers.Count)" }
           New-Item -ItemType Directory -Force desktop/artifacts | Out-Null
           $releaseName = "Neo-Desktop-$env:VERSION-x64-setup.exe"
           Copy-Item $installers[0].FullName "desktop/artifacts/$releaseName"
-          (Get-FileHash "desktop/artifacts/$releaseName" -Algorithm SHA256).Hash.ToLowerInvariant() + "  $releaseName" |
-            Set-Content "desktop/artifacts/$releaseName.sha256" -Encoding ascii
-          node desktop/scripts/verify-release-versions.mjs desktop/artifacts/release-versions.json
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash "desktop/artifacts/$releaseName" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $releaseName" | Set-Content "desktop/artifacts/$releaseName.sha256" -Encoding ascii
           Copy-Item desktop/resources/payload/payload-manifest.json desktop/artifacts/payload-manifest.json
           git rev-parse HEAD | Set-Content desktop/artifacts/source-commit.txt -Encoding ascii
+          $size = [math]::Round((Get-Item "desktop/artifacts/$releaseName").Length / 1MB, 1)
+          Write-Host "$releaseName  $size MB  sha256=$hash"
+          "`n| Installer | Size | SHA-256 |`n|---|---|---|`n| $releaseName | $size MB | ``$hash`` |" |
+            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 
-      - name: Upload verified workflow artifact
+      - name: Reverify npm latest Web and Core
+        run: |
+          node desktop/scripts/verify-release-versions.mjs desktop/artifacts/release-versions.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $versions = Get-Content desktop/artifacts/release-versions.json -Raw
+          "`nBundled versions: ``$($versions -replace '\s+', ' ')``" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - name: Upload dry-run artifact
+        if: ${{ inputs.dry_run }}
         uses: actions/upload-artifact@v4
         with:
           name: neo-desktop-${{ env.VERSION }}-windows-x64
           path: desktop/artifacts/*
           if-no-files-found: error
-          retention-days: 30
-
-  publish:
-    name: Publish GitHub Release
-    needs: [desktop]
-    if: ${{ !inputs.dry_run }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Check out release source
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ env.SOURCE_REF }}
-          # Some regressions compare against earlier commits.
-          fetch-depth: 0
-
-      - name: Download verified installer
-        uses: actions/download-artifact@v4
-        with:
-          pattern: neo-desktop-*-windows-x64
-          path: desktop/artifacts
-          merge-multiple: true
+          retention-days: 7
 
       - name: Publish GitHub Release
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ($env:RELEASE_TAG -notmatch '^desktop-v(\d+\.\d+\.\d+)$') { throw 'Invalid desktop release tag' }
-          $version = $Matches[1]
           $assets = @(Get-ChildItem desktop/artifacts -File | ForEach-Object { $_.FullName })
-          if (-not ($assets | Where-Object { $_ -like "*Neo-Desktop-$version-x64-setup.exe" })) { throw 'Verified installer missing' }
+          if (-not ($assets | Where-Object { $_ -like "*Neo-Desktop-$env:VERSION-x64-setup.exe" })) { throw 'Verified installer missing' }
           gh release view $env:RELEASE_TAG --repo "${{ github.repository }}" *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $env:RELEASE_TAG @assets --clobber --repo "${{ github.repository }}"
           } else {
             gh release create $env:RELEASE_TAG @assets --repo "${{ github.repository }}" `
-              --title "Neo Desktop $version" --notes-file desktop/RELEASE_NOTES.md --verify-tag
+              --title "Neo Desktop $env:VERSION" --notes-file desktop/RELEASE_NOTES.md --verify-tag
           }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "`nPublished: https://github.com/${{ github.repository }}/releases/tag/$env:RELEASE_TAG" |
+            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
