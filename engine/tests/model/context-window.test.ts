@@ -45,7 +45,7 @@ for (const model of ["gpt-6-sol", "gpt-6.1-sol"]) {
   });
 }
 
-for (const model of ["gpt-6.2-astra", "gpt-6.2-sol"]) {
+for (const model of ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"]) {
   test(`${model} has a 1.05M context and reasoning that cannot be disabled`, () => {
     const window = resolveContextWindowTokens(model, {});
     assert.equal(window.source, "known");
