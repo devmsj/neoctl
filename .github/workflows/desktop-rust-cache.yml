@@ -11,6 +11,10 @@ on:
     paths:
       - "desktop/src-tauri/**"
       - ".github/workflows/desktop-rust-cache.yml"
+      # The payload step checks the source versions against npm latest: a release commit that bumps them (after
+      # publishing Core and Web) warms the cache for the release tag that follows.
+      - "engine/package.json"
+      - "web/package.json"
   workflow_dispatch:
 
 concurrency:
