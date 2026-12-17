@@ -18,7 +18,8 @@ export function createTranscriptHistory({ fetchPage, changed = () => {} }) {
     return [...prefix, ...lines]
   }
   async function prefetch() {
-    if (!hasMore || ready || pending) return pending
+    // Scroll events and repeated snapshots must not retry a failed cursor.
+    if (!hasMore || ready || pending || error) return pending
     const generation = version, id = session, cursor = before, currentEpoch = epoch
     controller = new AbortController(); const signal = controller.signal
     error = ''
@@ -37,7 +38,8 @@ export function createTranscriptHistory({ fetchPage, changed = () => {} }) {
     pending = operation; changed(state())
     return operation
   }
-  async function take() {
+  async function take({ retry = false } = {}) {
+    if (retry) error = ''
     const generation = version
     if (!ready) await prefetch()
     if (generation !== version || !ready) return []

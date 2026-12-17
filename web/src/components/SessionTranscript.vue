@@ -29,7 +29,7 @@ export default {
 <template>
 <div class="transcript-pane">
 <div ref="transcript" @scroll.passive="onTranscriptHistoryScroll" class="transcript" :class="{'rows-transcript':historyView==='rows','agent-view-switching':agentView.switching,'agent-view-entering':agentView.entering,'mode-leaving':modeMotion==='leave','mode-entering':modeMotion==='enter','is-opening-dimmed':openingContent==='dimmed','is-opening-hidden':openingContent==='hidden','is-entering':state.opening.entering}" tabindex="0" :aria-label="state.observing ? `子代理对话记录（只读）：${agentDisplayName(state.observing)}` : '对话记录'" :aria-busy="agentView.switching">
-  <div v-if="historyStatus.error" class="history-retry" role="status"><button type="button" @click="loadEarlierHistory">历史加载失败，点击重试</button></div>
+  <div v-if="historyStatus.error" class="history-retry" role="status">历史加载失败<button type="button" @click="loadEarlierHistory(true)">重试</button></div>
   <div ref="messageList" class="virtual-message-list" :class="{'rows-history':historyView==='rows'}" :style="{ height: `${virtualMessageTotalHeight}px` }">
   <ToolTurnConnector v-if="historyView==='rows'" :connections="turnConnections" :host="messageList" />
   <template v-for="(virtualRow, rowIndex) in virtualMessageRows" :key="virtualRow.key">

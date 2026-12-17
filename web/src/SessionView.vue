@@ -221,12 +221,12 @@ const transcriptHistory = createTranscriptHistory({
   },
 })
 let historyInserting = false
-async function loadEarlierHistory() {
-  if (historyInserting || !historyStatus.value.hasMore) return
+async function loadEarlierHistory(retry = false) {
+  if (historyInserting || !historyStatus.value.hasMore || (historyStatus.value.error && !retry)) return
   historyInserting = true
   const sessionId = state.session?.sessionId
   try {
-    const rows = await transcriptHistory.take()
+    const rows = await transcriptHistory.take({ retry })
     if (state.session?.sessionId !== sessionId) return
     if (!rows.length) {
       if (historyStatus.value.hasMore && !historyStatus.value.error) requestAnimationFrame(() => loadEarlierHistory())

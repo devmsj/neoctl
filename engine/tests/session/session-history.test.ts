@@ -77,6 +77,26 @@ test("history reset hides prior entries, invalid cursors fail, active appends ke
   assert.deepEqual(restored.getDisplayEntries(), store.getDisplayEntries());
 }));
 
+test("history paging ignores a changing birth time on append but respects reset", t => fixture(async rootDir => {
+  const store = await SessionStore.open({ rootDir, agentId: 'main', sessionId: 's', lazyDisplay: true });
+  for (const text of ['first', 'second']) store.recordMessage(createTextMessage('user', text));
+  const first = store.getDisplayPage(undefined, 1);
+  store.recordMessage(createTextMessage('assistant', 'new reply'));
+  // Simulate a filesystem reporting ctime as birth time, even on Windows.
+  const stat = fs.stat;
+  t.mock.method(fs, 'stat', async (file: string) => {
+    const info = await stat(file);
+    info.birthtimeMs += 1000;
+    return info;
+  });
+  const older = await store.getDisplayPageAsync(first.before);
+  assert.equal(older.epoch, first.epoch);
+  assert.equal(older.entries.length, 1);
+  store.reset();
+  assert.notEqual(store.getDisplayPage().epoch, first.epoch);
+  await store.flushResumeCache();
+}));
+
 test("page edges keep parallel tool uses and results together", () => fixture(async rootDir => {
   const store = await SessionStore.open({ rootDir, agentId: 'main', sessionId: 's', lazyDisplay: true });
   const use = createTextMessage('assistant', '');

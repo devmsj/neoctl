@@ -1105,6 +1105,24 @@ dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-s
   overscroll-behavior-y: contain;
   scrollbar-gutter: stable;
 }
+.history-retry {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--chrome-muted, var(--muted));
+  font-size: 12px;
+}
+.history-retry button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--chrome-accent, var(--appearance-accent));
+  font: inherit;
+  padding: 6px;
+  cursor: pointer;
+}
+.history-retry button:hover { text-decoration: underline; }
 .virtual-message-list {
   position: relative;
   width: 100%;

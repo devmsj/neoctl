@@ -1182,7 +1182,9 @@ function displayPageCollector(transcriptPath: string, agentId: string, displaySt
   };
 }
 
-const pageEpoch = (stat: fs.Stats | undefined, displayStart: number) => `${stat?.ino ?? 0}:${stat?.birthtimeMs ?? 0}:${displayStart}`;
+// On filesystems without birth time Node may report ctime, which changes on every append.
+// File identity and the last reset boundary stay stable as the transcript grows.
+const pageEpoch = (stat: fs.Stats | undefined, displayStart: number) => `${stat?.dev ?? 0}:${stat?.ino ?? 0}:${displayStart}`;
 
 function readDisplayPage(transcriptPath: string, agentId: string, displayStart: number, before?: number, limit = 100, maxBytes = 512 * 1024): SessionDisplayPage {
   const stat = fs.existsSync(transcriptPath) ? fs.statSync(transcriptPath) : undefined;

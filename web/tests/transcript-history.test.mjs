@@ -31,7 +31,11 @@ test('failed pages retain cursor and are retryable; reset epoch discards stale p
   const history = createTranscriptHistory({ fetchPage: async () => { if (!calls++) throw new Error('offline'); return page } })
   history.sync('s', metadata, tail)
   assert.deepEqual(await history.take(), []); assert.equal(history.state.error, 'offline'); assert.equal(history.state.hasMore, true)
-  assert.deepEqual(await history.take(), page.lines)
+  history.sync('s', metadata, tail)
+  await history.prefetch(); assert.deepEqual(await history.take(), [])
+  assert.equal(calls, 1, 'scroll and sync do not retry a failed cursor')
+  assert.deepEqual(await history.take({ retry: true }), page.lines)
+  assert.equal(calls, 2)
   assert.deepEqual(history.sync('s', { ...metadata, epoch: 'reset' }, tail), tail)
 })
 
