@@ -11,7 +11,7 @@ import SystemNotice from './SystemNotice.vue'
 import ToolActivityRow from "./ToolActivityRow.vue"
 import ToolActivityIcon from "./ToolActivityIcon.vue"
 import AgentCommCard from './AgentCommCard.vue'
-import StreamingMarkdown from './StreamingMarkdown.vue'
+import AssistantMarkdown from './AssistantMarkdown.vue'
 import ObservationFeed from "./ObservationFeed.vue"
 import ToolObservation from "./ToolObservation.vue"
 import ElapsedClock from './ElapsedClock.vue'
@@ -21,7 +21,7 @@ import AgentCountBadge from './AgentCountBadge.vue'
 
 export default {
   name: 'SessionTranscript',
-  components: { ChromeIcon, LoadingRing, ToolTurnConnector, ProcessFoldRow, SystemNotice, ToolActivityRow, ToolActivityIcon, AgentCommCard, StreamingMarkdown, ObservationFeed, ToolObservation, ElapsedClock, ExecutionSignal, SessionOpening, AgentCountBadge },
+  components: { ChromeIcon, LoadingRing, ToolTurnConnector, ProcessFoldRow, SystemNotice, ToolActivityRow, ToolActivityIcon, AgentCommCard, AssistantMarkdown, ObservationFeed, ToolObservation, ElapsedClock, ExecutionSignal, SessionOpening, AgentCountBadge },
   setup() { return inject(SESSION_VIEW) },
 }
 </script>
@@ -263,9 +263,8 @@ export default {
           </div>
           <div v-if="linkedLineResources(line).length" class="message-text markdown" v-html="renderLineResources(line)"></div>
         </template>
-        <div v-else-if="line.kind === 'assistant' && line.live" class="message-text markdown streaming-markdown">
-          <StreamingMarkdown :text="line.text || ''" :exposed-resources="exposedResourcesBeforeLine(line)" />
-        </div>
+        <AssistantMarkdown v-else-if="line.kind === 'assistant' && !['plain', 'ansi', 'diff'].includes(line.format)"
+          :key="state.session?.sessionId" :line="line" :paused="activityPaused" :render-line="renderLine" :resources="exposedResourcesBeforeLine(line)" />
         <div v-else-if="!removeOmittedImageDetails(line)" class="message-text markdown" v-html="renderLine(line)"></div>
         <div v-if="lineFileAttachments(line).length" class="message-file-attachments">
           <span v-for="file in lineFileAttachments(line)" :key="file.url" class="message-file-attachment">{{ file.name }}</span>

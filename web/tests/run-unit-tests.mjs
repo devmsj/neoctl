@@ -87,6 +87,7 @@ const files = [
   'terminal-ansi.test.mjs',
   'transcript-follow.test.mjs',
   'transcript-history.test.mjs',
+  'visual-markdown.test.mjs',
   'transcript-lookup.test.mjs',
   'model-tests.test.mjs',
   'upload-progress.test.mjs',
