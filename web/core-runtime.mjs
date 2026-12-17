@@ -28,7 +28,7 @@ export const WebRuntimeRouter = webModule.WebRuntimeRouter;
 // This capability belongs to the Web renderer, not to the CLI or a tool.
 const visualMarkdown = {
   name: 'Inline visuals', source: 'runtime', cacheStable: true,
-  content: 'Inline visuals are preferred when they clarify an explanation. Top-level `neo` fences render offline HTML/SVG fragments progressively; scripts run after closure. `neo left` and `neo right` wrap text. Neo favors open layouts, subtle dividers and one accent. Typography and controls are themed; CSS variables: --accent, --accent-soft, --text, --muted, --line, --bg.',
+  content: 'Neo strongly favors inline `neo` visuals over text alone. Top-level `neo` fences render offline HTML/SVG fragments progressively; scripts run after closure. `neo left` and `neo right` wrap text. Neo favors open layouts, subtle dividers and one accent. Typography and controls are themed; CSS variables: --accent, --accent-soft, --text, --muted, --line, --bg.',
 };
 export function createWebRuntime(options = {}) {
   return webModule.createWebRuntime({ ...options, externalPromptSections: [...(options.externalPromptSections ?? []), visualMarkdown] });
