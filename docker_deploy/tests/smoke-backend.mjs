@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { dockerRun, dockerArgs, verifyDockerBackend } from '../../engine/dist/execution/docker.js';
 import { executionFs as files } from '../../engine/dist/execution/filesystem.js';
+import { runShellProbe } from '../../engine/dist/agents/wake-scheduler.js';
 import { executionLaunch } from '../../engine/dist/execution/process.js';
 
 if (process.env.NEO_EXECUTION_BACKEND !== 'docker') throw new Error('Set NEO_EXECUTION_BACKEND=docker');
@@ -37,6 +38,12 @@ try {
   assert.equal((await files.stat(`${work}/test.txt`)).isFile(), true);
   assert.equal((await files.readdir(work, { withFileTypes: true }))[0].isFile(), true);
   await assert.rejects(files.readFile(canary));
+  // No matching host workspace exists. The scheduler must see the same relative files as the terminal.
+  await assert.rejects(fs.stat(work), { code: 'ENOENT' });
+  const probe = cmd => runShellProbe({ cmd, cwd: work, when: 'changed' });
+  assert.deepEqual(await probe('test -z "$NEO_CANARY_SECRET" && cat ./test.txt'), { ok: true, output: 'alpha\nbeta' });
+  assert.equal((await probe('false | cat')).ok, false, 'a filter must not hide upstream failure');
+  assert.equal((await runShellProbe({ cmd: 'echo ok', cwd: `${work}/missing`, when: 'changed' })).ok, false);
   const result = await command('id -u; pwd; printf "%s" "${NEO_CANARY_SECRET-unset}"; test ! -S /var/run/docker.sock');
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, /^0\n/);

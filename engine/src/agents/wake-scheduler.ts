@@ -1,4 +1,7 @@
 import { DutyStore, type Duty } from "./duty-store.js";
+import { exec, execFile } from "node:child_process";
+import { dockerEnabled, executionCwd } from "../execution/docker.js";
+import { executionLaunch } from "../execution/process.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -88,16 +91,37 @@ export function alarmAgenda(records: WakeRecord[], now: number, recovered = fals
     + (budget ? `\nAlarm wakes in the last hour: ${budget.used} of ${budget.limit}. Beyond the limit, alarms wait; use a probe for anything watched closely.` : ""), ...(linked.length ? { duties: linked } : {}) };
 }
 
-/** Default probe: a shell command in the recorded working directory, bounded in time and output. */
+/** Local probes retain Node's platform shell. Docker probes must never interpret the command on the host. */
 export const runShellProbe: ProbeRunner = async (probe) => {
-  const { exec } = await import("node:child_process");
+  const cwd = executionCwd(probe.cwd);
+  // Use terminal_run's container launcher (including its environment allowlist and process group).
+  // pipefail prevents a failed upstream check from being masked by a successful filter such as sha256sum.
+  const launch = dockerEnabled() ? executionLaunch("bash", ["-o", "pipefail", "-lc", probe.cmd], cwd, {}) : undefined;
+  const options = { timeout: 30_000, maxBuffer: 256 * 1024, windowsHide: true, killSignal: "SIGKILL" as const };
   return new Promise((resolve) => {
-    exec(probe.cmd, { cwd: probe.cwd, timeout: 30_000, maxBuffer: 256 * 1024, windowsHide: true }, (error, stdout, stderr) => {
-      const output = `${stdout ?? ""}${stderr ? `\n${stderr}` : ""}`.trim();
-      resolve({ ok: !error, output: cut(error && !output ? String(error.message) : output, 2000) });
-    });
+    const done = (error: import("node:child_process").ExecFileException | null, stdout: string, stderr: string) => {
+      const overflow = error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+      // Killing the docker client alone would leave its process running inside the container.
+      if (error?.killed || overflow) launch?.signal?.("SIGKILL");
+      const output = `${stdout}${stderr ? `\n${stderr}` : ""}`.trim();
+      // execFile errors may contain the entire Docker invocation (runner, random marker and credentials).
+      const failure = overflow ? "Probe output exceeded 256 KiB" : error?.killed ? "Probe timed out after 30 s"
+        : error ? `Probe failed (${error.code ?? error.signal ?? "unknown error"})` : "";
+      resolve({ ok: !error, output: cut((overflow || error?.killed) ? failure : output || failure, 2000) });
+    };
+    const child = launch
+      ? execFile(launch.file, launch.args, { ...options, cwd: launch.cwd, env: launch.env }, done)
+      : exec(probe.cmd, { ...options, cwd }, done);
+    child.stdin?.end();
   });
 };
+
+function changedReason(previous: WakeProbe["last"], ok: boolean, output: string): string | undefined {
+  if (!ok && previous?.ok !== false) return "the command failed";
+  if (ok && previous?.ok === false) return "the command recovered";
+  if (previous && previous.output !== output) return "output changed since the previous run";
+  return undefined;
+}
 
 export class WakeScheduler {
   private table: Table;
@@ -401,9 +425,13 @@ export class WakeScheduler {
     // A reserved slot is kept only while a batch is deliverable now; a future wake must not hold it until it is due.
     this.delivery.sweep?.(id => !((this.table.counters[`session:${id}`]?.retryAt ?? 0) > now)
       && this.table.records.some(r => r.sessionId === id && live(r) && Date.parse(r.dueAt) <= now));
-    // A running probe re-arms the timer itself when it completes; a probe held by a stopped session waits for input.
-    const future = this.table.records.filter(r => r.status === "scheduled" && !this.inflight.has(r.sessionId) && !this.probing.has(r.id)
-      && !(r.probe && !r.probe.trigger && suppressed(r.sessionId))).map(r => Date.parse(r.dueAt));
+    // A long model turn blocks another delivery, not the next probe. Once triggered, the result waits
+    // for that turn to finish; do not spin on the overdue delivery or overwrite its pending result.
+    const future = this.table.records.filter(r => {
+      if (r.status !== "scheduled" || this.probing.has(r.id)) return false;
+      if (r.probe && !r.probe.trigger) return !suppressed(r.sessionId);
+      return !this.inflight.has(r.sessionId);
+    }).map(r => Date.parse(r.dueAt));
     for (const [key, c] of Object.entries(this.table.counters)) {
       // Alarms held by the hourly cap come back when the oldest counted wake leaves the hour.
       const recent = (c.wakes ?? []).filter(at => at > now - 3_600_000);
@@ -428,7 +456,7 @@ export class WakeScheduler {
       const now = this.now(), when = current.probe.when, output = cut(result.output, 2000);
       const previous = current.probe.last;
       const reason = when === "failed" ? (!result.ok ? "the command failed" : undefined)
-        : when === "changed" ? (previous && previous.output !== output ? "output changed since the previous run" : undefined)
+        : when === "changed" ? changedReason(previous, result.ok, output)
         : new RegExp(when.match).test(output) ? `output matched /${when.match}/` : undefined;
       const next = nextDue(current, now);
       this.commit(current.sessionId, t => {

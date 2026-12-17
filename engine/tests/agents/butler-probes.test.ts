@@ -74,6 +74,52 @@ test("a changed-probe wakes only when output differs; the first run is the basel
   const budget = f.store.overview("s"); assert.deepEqual(budget.attention, []);
 });
 
+test("changed reports initial failure and recovery even with identical output, not every failed slot", async t => {
+  const f = fixture(t);
+  f.store.schedule("s", f.time + MIN, "Check service.", undefined, { every: 60, probe: { cmd: "check", when: "changed" } });
+  for (const [ok, count] of [[false, 1], [false, 1], [true, 2], [true, 2], [false, 3], [false, 3]] as const) {
+    f.output("same output", ok);
+    f.advance(MIN); await f.tick();
+    assert.equal(f.agendas.length, count);
+    assert.equal(live(f.store)[0]?.probe?.last?.ok, ok);
+  }
+  assert.match(f.agendas[0]!.agenda, /Triggered: the command failed/);
+  assert.match(f.agendas[1]!.agenda, /Triggered: the command recovered/);
+  assert.match(f.agendas[2]!.agenda, /Triggered: the command failed/);
+  f.output("a different error", false); f.advance(MIN); await f.tick();
+  assert.equal(f.agendas.length, 4);
+  assert.match(f.agendas[3]!.agenda, /output changed since the previous run/);
+});
+
+test("an accepted long turn does not disarm the next probe or allow concurrent wakes", async t => {
+  const root = mkdtempSync(join(tmpdir(), "probe-busy-"));
+  let now = Date.UTC(2026, 0, 1), runs = 0, deliveries = 0;
+  let release!: () => void;
+  const busy = new Promise<void>(resolve => { release = resolve; });
+  const store = new WakeScheduler(root, { recipient: () => ({ status: "ready", deliver: async (_, accept) => {
+    deliveries++; accept();
+    if (deliveries === 1) await busy;
+  } }) }, () => now, async () => ({ ok: ++runs !== 1, output: "same" }));
+  t.after(() => { store.close(); release(); rmSync(root, { force: true, recursive: true }); });
+  store.schedule("s", now + 1, "Watch.", undefined, { every: 60, probe: { cmd: "check", when: "changed" } });
+  now++; store.tick();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  // Arm the real timer 10 ms before the next scheduled slot. No further tick from the test.
+  now += MIN - 10; store.tick();
+  assert.equal(deliveries, 1);
+  now += 10;
+  const waitUntil = async (condition: () => boolean) => {
+    for (let i = 0; i < 100 && !condition(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(condition());
+  };
+  await waitUntil(() => runs === 2);
+  assert.equal(deliveries, 1);
+  assert.equal(live(store)[0]?.probe?.trigger, "the command recovered");
+  release();
+  await waitUntil(() => deliveries === 2);
+  assert.equal(runs, 2);
+});
+
 test("failed and match conditions trigger on exit status or pattern", async t => {
   const f = fixture(t), start = f.time + 1000;
   f.store.schedule("s", start, "Health.", undefined, { every: 15, until: start + 10 * MIN, probe: { cmd: "curl -f http://x", when: "failed" } });
